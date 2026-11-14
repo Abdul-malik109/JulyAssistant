@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">July Assistant</string>
+    <string name="accessibility_description">Lets July open apps, tap and type by voice command</string>
+</resources>
