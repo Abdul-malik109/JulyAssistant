@@ -14,8 +14,10 @@ have · **P3** later.
 - Unit tests pass: `gradlew.bat :app:testDebugUnitTest`
 - Groq `openai/gpt-oss-120b` verified with the configured key: tool calls and
   safety refusals work.
+- Android lint passes: `gradlew.bat :app:lintDebug`
 - No device/emulator run yet (arm64 APK, x86_64 emulator only).
-- The newest code is uncommitted at the time of writing (check `git status`).
+- Committed as `dc8b7ee` ("Complete July Assistant: voice control with hard
+  safety policy"). Start any new work from that commit.
 
 ---
 
