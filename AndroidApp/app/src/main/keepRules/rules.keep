@@ -8,5 +8,5 @@
 # and specify the fully qualified class name to the JavaScript interface
 # class:
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep the JNI bridge: native code binds by class name, R8 must not rename it
+-keep class com.july.assistant.NeedleBridge { *; }

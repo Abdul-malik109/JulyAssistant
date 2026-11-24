@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">July Assistant</string>
-    <string name="accessibility_description">Lets July open apps, tap and type by voice command</string>
+    <string name="accessibility_label">July Assistant Access</string>
+    <string name="accessibility_description">Lets July open apps and tap or type by voice, while refusing password, banking and payment screens.</string>
 </resources>
