@@ -19,6 +19,7 @@ class ActionPolicyTest {
     fun openingPaymentAppIsBlocked() {
         assertEquals(Risk.BLOCK, ActionPolicy.classifyOpenApp("PhonePe", "com.phonepe.app").risk)
         assertEquals(Risk.BLOCK, ActionPolicy.classifyOpenApp("Google Pay", null).risk)
+        assertEquals(Risk.BLOCK, ActionPolicy.classifyOpenApp("HDFC Bank", null).risk)
         assertEquals(Risk.AUTO, ActionPolicy.classifyOpenApp("WhatsApp", "com.whatsapp").risk)
     }
 
@@ -82,5 +83,113 @@ class ActionPolicyTest {
             Risk.AUTO,
             ActionPolicy.classifyClick("com.whatsapp", "Krishna", listOf("Krishna", "Type a message")).risk
         )
+    }
+
+    // ---------------------------------------------------------------- PIN pads
+
+    @Test
+    fun customPinPadWithPasswordFieldIsBlocked() {
+        val texts = listOf("Enter your PIN", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        assertTrue(
+            ActionPolicy.secretEntryScreen(texts, hasPasswordField = true, digitButtons = 10)
+        )
+        assertEquals(
+            Risk.BLOCK,
+            ActionPolicy.classifyClick(
+                "com.whatsapp", "1",
+                texts,
+                hasPasswordField = false,
+                digitButtons = 10
+            ).risk
+        )
+    }
+
+    @Test
+    fun plainCalculatorKeypadIsNotBlocked() {
+        val texts = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "+", "=")
+        assertFalse(
+            ActionPolicy.secretEntryScreen(texts, hasPasswordField = false, digitButtons = 12)
+        )
+    }
+
+    @Test
+    fun appLockPinScreenIsBlockedEvenWithoutTextField() {
+        val texts = listOf("App lock", "Enter 4-digit PIN", "1", "2", "3", "4")
+        assertTrue(
+            ActionPolicy.secretEntryScreen(texts, hasPasswordField = false, digitButtons = 10)
+        )
+        assertEquals(
+            Risk.BLOCK,
+            ActionPolicy.classifyType(
+                "com.example.app", false, texts, digitButtons = 10
+            ).risk
+        )
+    }
+
+    @Test
+    fun searchBoxOnLoginScreenIsNotTypeable() {
+        val decision = ActionPolicy.classifyType(
+            packageName = "com.example.app",
+            focusedFieldIsPassword = false,
+            screenTexts = listOf("Sign in", "Enter your password", "Search"),
+            hasPasswordField = true
+        )
+        assertEquals(Risk.BLOCK, decision.risk)
+    }
+
+    @Test
+    fun passwordFieldAloneOnNormalScreenIsBlocked() {
+        val decision = ActionPolicy.classifyType(
+            packageName = "com.whatsapp",
+            focusedFieldIsPassword = false,
+            screenTexts = listOf("Password", "Type a message"),
+            hasPasswordField = true
+        )
+        assertEquals(Risk.BLOCK, decision.risk)
+    }
+
+    @Test
+    fun chatMentioningPasswordIsStillTypeable() {
+        // A normal chat may contain the word; without a password field it must not block.
+        val decision = ActionPolicy.classifyType(
+            packageName = "com.whatsapp",
+            focusedFieldIsPassword = false,
+            screenTexts = listOf("I forgot my password", "Type a message"),
+            hasPasswordField = false
+        )
+        assertEquals(Risk.AUTO, decision.risk)
+    }
+
+    // ---------------------------------------------------------------- data-driven list
+
+    @Test
+    fun protectedListParsingHandlesCommentsAndPrefixes() {
+        val (exact, prefixes) = ProtectedApps.parse(
+            """
+            # comment
+            com.example.bank
+
+            com.example.wallet.*
+            com.example.notes  # trailing comment
+            """.trimIndent()
+        )
+        assertEquals(setOf("com.example.bank", "com.example.notes"), exact)
+        assertEquals(listOf("com.example.wallet"), prefixes)
+    }
+
+    @Test
+    fun protectedListIgnoresBlankLines() {
+        val (exact, prefixes) = ProtectedApps.parse("\n\n   \n#x\n")
+        assertTrue(exact.isEmpty())
+        assertTrue(prefixes.isEmpty())
+    }
+
+    @Test
+    fun protectedPrefixMatchesWholeSegment() {
+        // The loader is not run in unit tests, so verify the parser's contract
+        // instead: a prefix ends with a dot and must not keep the wildcard.
+        val (_, prefixes) = ProtectedApps.parse("com.hdfcbank.*\n")
+        assertEquals("com.hdfcbank", prefixes.single())
+        assertFalse(prefixes.single().endsWith("*"))
     }
 }

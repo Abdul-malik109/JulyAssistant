@@ -34,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class MainActivity : ComponentActivity() {
 
     private val accessibilityEnabled = MutableStateFlow(false)
+    private val notificationAccess = MutableStateFlow(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -69,10 +71,14 @@ class MainActivity : ComponentActivity() {
                     Home(
                         modifier = Modifier.padding(innerPadding),
                         accessibilityEnabled = accessibilityEnabled.collectAsState().value,
+                        notificationAccess = notificationAccess.collectAsState().value,
                         onStart = { ensurePermissionsAndStart() },
                         onStop = { stopService(Intent(this, AssistantService::class.java)) },
                         onOpenAccessibility = {
                             startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onOpenNotificationAccess = {
+                            startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         }
                     )
                 }
@@ -84,6 +90,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         accessibilityEnabled.value = isAccessibilityEnabled()
+        notificationAccess.value = JulyNotificationListener.isEnabled(this)
     }
 
     private fun hasMic() = ContextCompat.checkSelfPermission(
@@ -124,9 +131,11 @@ class MainActivity : ComponentActivity() {
 private fun Home(
     modifier: Modifier = Modifier,
     accessibilityEnabled: Boolean,
+    notificationAccess: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onOpenAccessibility: () -> Unit
+    onOpenAccessibility: () -> Unit,
+    onOpenNotificationAccess: () -> Unit
 ) {
     val running by AssistantState.serviceRunning.collectAsState()
     val modelsReady by AssistantState.modelsReady.collectAsState()
@@ -238,11 +247,53 @@ private fun Home(
                     checked = settings.speakReplies,
                     onChange = { on -> AppSettings.update { it.copy(speakReplies = on) } }
                 )
-                if (BuildConfig.GROQ_API_KEY.isEmpty()) {
+
+                val scope = rememberCoroutineScope()
+                val groqStatus by GroqHealth.status.collectAsState()
+                val groqDetail by GroqHealth.detail.collectAsState()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { GroqHealth.check(scope) },
+                        enabled = groqStatus != GroqHealth.Status.CHECKING
+                    ) {
+                        Text(
+                            when (groqStatus) {
+                                GroqHealth.Status.CHECKING -> "Checking…"
+                                else -> "Test Groq"
+                            }
+                        )
+                    }
                     Text(
-                        "No Groq key configured, so July is fully on-device.",
+                        when (groqStatus) {
+                            GroqHealth.Status.UNKNOWN ->
+                                if (BuildConfig.GROQ_API_KEY.isEmpty()) "No key configured"
+                                else "Not tested yet"
+                            GroqHealth.Status.OK -> "Connection OK"
+                            GroqHealth.Status.NO_KEY -> "No key configured"
+                            GroqHealth.Status.AUTH_ERROR -> "Key rejected"
+                            GroqHealth.Status.RATE_LIMITED -> "Rate limited"
+                            GroqHealth.Status.NETWORK_ERROR -> "Network problem"
+                            GroqHealth.Status.CHECKING -> "Checking…"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
+                        color = when (groqStatus) {
+                            GroqHealth.Status.OK -> MaterialTheme.colorScheme.primary
+                            GroqHealth.Status.AUTH_ERROR,
+                            GroqHealth.Status.NO_KEY,
+                            GroqHealth.Status.NETWORK_ERROR -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                if (groqDetail.isNotBlank()) {
+                    Text(
+                        groqDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -269,6 +320,74 @@ private fun Home(
                         else "Open accessibility settings"
                     )
                 }
+                Text(
+                    "Protected apps: ${ProtectedApps.count()} extra rules loaded, plus July's built-in " +
+                        "banking and payment blocks. July refuses those apps, PIN/OTP screens and " +
+                        "payment buttons even if you ask.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Notifications (optional)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (notificationAccess) {
+                        "Notification access is on. July can read recent notifications aloud, but skips " +
+                            "codes, passwords, OTPs and banking alerts automatically."
+                    } else {
+                        "Allow notification access so July can read new notifications on request. " +
+                            "This is optional and never sends anything off the phone."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(onClick = onOpenNotificationAccess) {
+                    Text(
+                        if (notificationAccess) "Notification access settings"
+                        else "Open notification access settings"
+                    )
+                }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("What you can say", style = MaterialTheme.typography.titleMedium)
+                listOf(
+                    "\"Open WhatsApp\"",
+                    "\"Message Krishna on WhatsApp saying I will be late\"",
+                    "\"Call Amma\"",
+                    "\"Answer the call\"",
+                    "\"Set an alarm for 7:30\"",
+                    "\"Set a timer for 10 minutes\"",
+                    "\"Pause the music\"",
+                    "\"Set volume to 40 percent\"",
+                    "\"Read my notifications\"",
+                    "\"Search YouTube for lo-fi beats\"",
+                    "\"Read the screen\"",
+                    "\"Stop\""
+                ).forEach {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Text(
+                    "Anything that sends a message or places a call asks for a spoken yes or no. " +
+                        "The confirmation also appears as Yes/No buttons on the notification.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

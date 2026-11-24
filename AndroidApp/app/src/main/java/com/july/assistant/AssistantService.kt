@@ -8,10 +8,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AutomaticGainControl
@@ -21,9 +25,11 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.AlarmClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +49,7 @@ import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 class AssistantService : Service(), TextToSpeech.OnInitListener {
@@ -66,14 +73,21 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var onSpeechDone: (() -> Unit)? = null
 
     private var pendingAction: PendingAction? = null
+    private var pendingContact: PendingContact? = null
     private var confirmationJob: Job? = null
     private var awakeJob: Job? = null
+    private var focusRequest: AudioFocusRequest? = null
 
     private val groqHistory = ArrayDeque<JSONObject>()
 
     private data class PendingAction(
         val calls: List<Pair<String, JSONObject>>,
         val description: String
+    )
+
+    private data class PendingContact(
+        val matches: List<ContactsHelper.Match>,
+        val message: String
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -84,6 +98,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         AppSettings.init(this)
         AuditLog.init(this)
+        ProtectedApps.load(this)
         createChannel()
         tts = TextToSpeech(this, this)
         AssistantState.serviceRunning.value = true
@@ -92,9 +107,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CONFIRM -> {
+                handleNotificationDecision(true)
+                return START_NOT_STICKY
+            }
+            ACTION_CANCEL -> {
+                handleNotificationDecision(false)
+                return START_NOT_STICKY
+            }
         }
         try {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -114,12 +139,34 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         return START_NOT_STICKY
     }
 
+    /**
+     * Lets the notification buttons answer a pending question, so a silent
+     * confirmation can never cause an action the user did not see.
+     */
+    private fun handleNotificationDecision(confirm: Boolean) {
+        val pending = pendingAction
+        if (pending == null) {
+            updateStatus(defaultIdleStatus())
+            return
+        }
+        clearPending()
+        if (confirm) {
+            AuditLog.add("confirm", "yes (notification)")
+            runCalls(pending.calls)
+        } else {
+            AuditLog.add("confirm", "no (notification)")
+            speak("Cancelled.", force = true) { afterCommand() }
+        }
+    }
+
     override fun onDestroy() {
         running = false
         capturing = false
         pendingAction = null
+        pendingContact = null
         confirmationJob?.cancel()
         awakeJob?.cancel()
+        abandonAudioFocus()
         scope.cancel()
         main.removeCallbacksAndMessages(null)
         audioExec.shutdownNow()
@@ -151,16 +198,30 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("July Assistant")
             .setContentText(status.take(90))
             .setContentIntent(open)
-            .addAction(0, "Stop", stop)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
-            .build()
+
+        if (pendingAction != null) {
+            val yes = PendingIntent.getService(
+                this, 1,
+                Intent(this, AssistantService::class.java).setAction(ACTION_CONFIRM),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val no = PendingIntent.getService(
+                this, 2,
+                Intent(this, AssistantService::class.java).setAction(ACTION_CANCEL),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, "Yes", yes).addAction(0, "No", no)
+        }
+
+        return builder.addAction(0, "Stop", stop).build()
     }
 
     private fun updateStatus(text: String) {
@@ -194,6 +255,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun speechFinished() {
         ignoreUntil = SystemClock.elapsedRealtime() + 500
         isSpeaking = false
+        abandonAudioFocus()
         val cb = onSpeechDone
         onSpeechDone = null
         cb?.invoke()
@@ -209,9 +271,36 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             then?.invoke()
             return
         }
+        requestAudioFocus()
         isSpeaking = true
         onSpeechDone = then
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "JulyTTS")
+    }
+
+    /** Pause music/podcasts briefly while July talks, then let go. */
+    private fun requestAudioFocus() {
+        val am = getSystemService(AudioManager::class.java) ?: return
+        runCatching {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setWillPauseWhenDucked(false)
+                .build()
+            focusRequest = request
+            am.requestAudioFocus(request)
+        }.onFailure { Log.w(TAG, "Audio focus request failed", it) }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = getSystemService(AudioManager::class.java) ?: return
+        runCatching {
+            focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        }
     }
 
     // ------------------------------------------------------------------ models
@@ -275,11 +364,39 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun startCapture() {
         if (capturing) return
         capturing = true
-        Thread { captureLoop() }.start()
+        Thread {
+            var failures = 0
+            while (capturing && running) {
+                val clean = runCaptureSession()
+                if (!running || !capturing) break
+                if (clean) {
+                    failures = 0
+                } else {
+                    failures++
+                    if (failures >= MAX_CAPTURE_RETRIES) {
+                        Log.e(TAG, "Microphone failed $failures times, giving up")
+                        main.post {
+                            AssistantState.error.value =
+                                "The microphone stopped working. Tap Start listening to retry."
+                            updateStatus("Microphone stopped")
+                        }
+                        break
+                    }
+                }
+                // Back off so a broken audio device does not spin the CPU.
+                Thread.sleep(minOf(5_000L, 500L * failures))
+            }
+            capturing = false
+            Log.d(TAG, "Mic capture stopped")
+        }.start()
     }
 
+    /**
+     * One microphone session. Returns true when it ended because July is
+     * stopping, false when the audio device failed and a retry makes sense.
+     */
     @SuppressLint("MissingPermission")
-    private fun captureLoop() {
+    private fun runCaptureSession(): Boolean {
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
@@ -295,18 +412,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 AssistantState.error.value = "Microphone failed: ${e.message}"
                 updateStatus("Microphone failed")
             }
-            capturing = false
-            return
+            return false
         }
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             Log.e(TAG, "AudioRecord not initialized")
+            runCatching { rec.release() }
             main.post {
                 AssistantState.error.value = "Microphone is not available."
                 updateStatus("Microphone unavailable")
             }
-            rec.release()
-            capturing = false
-            return
+            return false
         }
 
         var agc: AutomaticGainControl? = null
@@ -325,6 +440,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         var loud = 0
         var quiet = 0
         var noise = 300.0
+        var failed = false
 
         rec.startRecording()
         Log.d(TAG, "Mic capture started")
@@ -332,7 +448,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             val n = rec.read(frame, 0, FRAME)
             if (n < 0) {
                 Log.e(TAG, "mic read error $n")
-                main.post { updateStatus("Microphone read error") }
+                main.post { updateStatus("Reconnecting microphone…") }
+                failed = true
                 break
             }
             if (n == 0) continue
@@ -377,10 +494,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
         }
         try { rec.stop() } catch (_: Exception) {}
-        rec.release()
+        runCatching { rec.release() }
         agc?.release()
-        capturing = false
-        Log.d(TAG, "Mic capture stopped")
+        if (failed) main.post { updateStatus("Reconnecting microphone…") }
+        return !failed
     }
 
     private fun rms(a: ShortArray): Double {
@@ -421,6 +538,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         AssistantState.lastHeard.value = text
         AuditLog.add("heard", text)
+
+        // An open "which contact?" question comes before everything else.
+        if (pendingContact != null) {
+            handleContactChoice(text)
+            return
+        }
 
         // Pending yes/no confirmation comes before the global "stop" command,
         // so "stop" while July is asking a question means "no".
@@ -667,8 +790,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val (name, args) = call
         val spec = ToolRegistry.get(name) ?: return Decision(Risk.BLOCK, "Unknown action.")
         val svc = JulyAccessibilityService.instance
-        val pkg = svc?.currentPackage()
-        val texts = svc?.screenTexts() ?: emptyList()
+        val facts = svc?.facts()
         val settings = AppSettings.state.value
 
         if (isDeviceLocked() && name !in setOf("answer_call", "decline_call")) {
@@ -677,12 +799,28 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         var decision = when (name) {
             "open_app" -> ActionPolicy.classifyOpenApp(clean(args.optString("app_name")), null)
-            "click_text" -> ActionPolicy.classifyClick(pkg, clean(args.optString("text")), texts)
-            "type_text" -> ActionPolicy.classifyType(pkg, svc?.isFocusedPasswordField() == true, texts)
+            "click_text" -> ActionPolicy.classifyClick(
+                facts?.packageName,
+                clean(args.optString("text")),
+                facts?.texts ?: emptyList(),
+                facts?.hasPasswordField == true,
+                facts?.digitButtons ?: 0
+            )
+            "type_text" -> ActionPolicy.classifyType(
+                facts?.packageName,
+                svc?.isFocusedPasswordField() == true,
+                facts?.texts ?: emptyList(),
+                facts?.digitButtons ?: 0,
+                facts?.hasPasswordField == true
+            )
             "call_contact" -> if (settings.allowCalls) Decision(Risk.CONFIRM, "")
             else Decision(Risk.BLOCK, "Calls are turned off in settings.")
             "answer_call", "decline_call" -> if (settings.allowCalls) Decision(Risk.AUTO, "")
             else Decision(Risk.BLOCK, "Calls are turned off in settings.")
+            "set_alarm", "set_timer" -> Decision(Risk.AUTO, "")
+            "media_control" -> Decision(Risk.AUTO, "")
+            "set_volume" -> Decision(Risk.AUTO, "")
+            "read_notifications" -> Decision(Risk.AUTO, "")
             else -> Decision(spec.baseRisk, "")
         }
         if (decision.risk.ordinal < spec.baseRisk.ordinal) {
@@ -718,6 +856,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 "decline_call" -> "decline the call"
                 "web_search" -> "search Google for ${clean(args.optString("query"))}"
                 "youtube_search" -> "search YouTube for ${clean(args.optString("query"))}"
+                "set_alarm" -> "set an alarm for ${args.optInt("hour")}:${args.optInt("minute").toString().padStart(2, '0')}"
+                "set_timer" -> "set a timer for ${args.optInt("seconds")} seconds"
+                "media_control" -> "${clean(args.optString("action"))} the music"
+                "set_volume" -> "set the volume to ${args.optInt("level")} percent"
+                "read_notifications" -> "read your notifications"
                 "read_screen" -> "read the screen"
                 "open_search_result" -> "open result ${args.optInt("index", 1)}"
                 "press_back" -> "go back"
@@ -779,6 +922,70 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         confirmationJob = null
     }
 
+    // ------------------------------------------------------------------ contact choice
+
+    private fun handleContactChoice(text: String) {
+        val pending = pendingContact
+        if (pending == null) return
+        if (isNo(text) || STOP_COMMAND.matches(text)) {
+            clearPendingContact()
+            speak("Cancelled.", force = true) { afterCommand() }
+            return
+        }
+        val chosen = ContactsHelper.pick(pending.matches, text)
+            ?: ordinalPick(pending.matches, text)
+        if (chosen == null) {
+            speak(
+                "Which one? " + pending.matches.joinToString(" or ") { it.name } + ".",
+                force = true
+            )
+            return
+        }
+        clearPendingContact()
+        AuditLog.add("confirm", "chose ${chosen.name}")
+        dialNumber(chosen.number, chosen.name)
+        afterCommand()
+    }
+
+    private fun askContactChoice(matches: List<ContactsHelper.Match>): Boolean {
+        val options = matches.take(MAX_CONTACT_CHOICES)
+        pendingContact = PendingContact(options, "")
+        startContactChoiceTimeout()
+        val names = options.joinToString(", ") { it.name }
+        speak("I found $names. Which one should I call?", force = true)
+        return true
+    }
+
+    /** Lets the user answer "the first one" instead of saying a name. */
+    private fun ordinalPick(matches: List<ContactsHelper.Match>, spoken: String): ContactsHelper.Match? {
+        val words = spoken.lowercase().split(Regex("\\W+")).filter { it.isNotEmpty() }
+        val index = when {
+            "first" in words || "1" in words || "one" in words -> 0
+            "second" in words || "2" in words || "two" in words -> 1
+            "third" in words || "3" in words || "three" in words -> 2
+            "fourth" in words || "4" in words || "four" in words -> 3
+            else -> -1
+        }
+        return matches.getOrNull(index)
+    }
+
+    private fun startContactChoiceTimeout() {
+        confirmationJob?.cancel()
+        confirmationJob = scope.launch {
+            delay(CONFIRM_TIMEOUT_MS)
+            if (pendingContact != null) {
+                clearPendingContact()
+                speak("Cancelled.", force = true) { afterCommand() }
+            }
+        }
+    }
+
+    private fun clearPendingContact() {
+        pendingContact = null
+        confirmationJob?.cancel()
+        confirmationJob = null
+    }
+
     // ------------------------------------------------------------------ actions
 
     private suspend fun executeAction(name: String, args: JSONObject): Boolean {
@@ -793,6 +1000,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "decline_call" -> answerCall(false)
             "web_search" -> searchWeb(args)
             "youtube_search" -> searchYouTube(args)
+            "set_alarm" -> setAlarm(args)
+            "set_timer" -> setTimer(args)
+            "media_control" -> controlMedia(args)
+            "set_volume" -> setVolume(args)
+            "read_notifications" -> readNotifications(args)
             "read_screen" -> readScreen(args)
             "open_search_result" -> openSearchResult(args)
             "press_back" -> JulyAccessibilityService.instance?.pressBack() == true
@@ -920,20 +1132,36 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val query = clean(args.optString("name_or_number"))
         if (query.isEmpty()) return false
 
-        val number = withContext(Dispatchers.IO) {
-            ContactsHelper.lookup(this@AssistantService, query)
-        }
-        if (number == null) {
-            speak(
-                if (!ContactsHelper.hasPermission(this)) {
-                    "I need contacts permission to find $query."
-                } else {
-                    "I could not find $query in your contacts."
-                }
-            )
+        if (!ContactsHelper.hasPermission(this) && query.none { it.isDigit() }) {
+            speak("I need contacts permission to find $query.", force = true)
             return false
         }
 
+        val matches = withContext(Dispatchers.IO) {
+            ContactsHelper.findAll(this@AssistantService, query)
+        }
+        if (matches.isEmpty()) {
+            speak("I could not find $query in your contacts.")
+            return false
+        }
+
+        // One number means no ambiguity. Read the name from the contact itself.
+        val numbers = matches.map { it.number }.distinct()
+        if (numbers.size == 1) {
+            val best = matches.first()
+            return dialNumber(best.number, best.name)
+        }
+
+        // Several people share the name: ask instead of guessing.
+        AuditLog.add("confirm", "ambiguous contact: $query (${matches.size} matches)")
+        return askContactChoice(matches)
+    }
+
+    private fun dialNumber(number: String, label: String): Boolean {
+        if (!AppSettings.state.value.allowCalls) {
+            speak("Calls are turned off in settings.", force = true)
+            return false
+        }
         val canCall = ContextCompat.checkSelfPermission(
             this, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
@@ -944,10 +1172,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         val ok = runCatching { startActivity(intent); true }.getOrDefault(false)
         if (!ok) {
-            speak("I could not start the call.")
+            speak("I could not start the call.", force = true)
             return false
         }
-        if (canCall) speak("Calling $query.") else speak("Opening the dialer for $query.")
+        if (canCall) speak("Calling $label.") else speak("Opening the dialer for $label.")
         return true
     }
 
@@ -985,6 +1213,110 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (query.isEmpty()) return false
         val url = "https://www.youtube.com/results?search_query=" + URLEncoder.encode(query, "UTF-8")
         return openUrl(url, "com.google.android.youtube")
+    }
+
+    private fun setAlarm(args: JSONObject): Boolean {
+        val hour = args.optInt("hour", -1)
+        val minute = args.optInt("minute", -1)
+        if (hour !in 0..23 || minute !in 0..59) {
+            speak("I need a valid hour and minute for the alarm.", force = true)
+            return false
+        }
+        val label = clean(args.optString("label")).ifEmpty { "July alarm" }
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runCatching { startActivity(intent); true }.getOrDefault(false)
+        if (ok) speak("Alarm set for $hour:${minute.toString().padStart(2, '0')}.")
+        else speak("I could not find a clock app that accepts alarms.", force = true)
+        return ok
+    }
+
+    private fun setTimer(args: JSONObject): Boolean {
+        val seconds = args.optInt("seconds", 0)
+        if (seconds !in 1..86_400) {
+            speak("I need a timer length between one second and one day.", force = true)
+            return false
+        }
+        val label = clean(args.optString("label")).ifEmpty { "July timer" }
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runCatching { startActivity(intent); true }.getOrDefault(false)
+        if (ok) speak("Timer started for $seconds seconds.")
+        else speak("I could not find a clock app that accepts timers.", force = true)
+        return ok
+    }
+
+    /** Playback keys do not need accessibility and cannot move money. */
+    private fun controlMedia(args: JSONObject): Boolean {
+        val action = clean(args.optString("action")).lowercase()
+        val key = when (action) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "playpause", "toggle", "resume" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "back", "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> {
+                speak("I only know play, pause, next, previous and stop.", force = true)
+                return false
+            }
+        }
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun setVolume(args: JSONObject): Boolean {
+        val level = args.optInt("level", -1)
+        if (level !in 0..100) {
+            speak("I need a volume between zero and one hundred.", force = true)
+            return false
+        }
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val stream = when (clean(args.optString("stream")).lowercase()) {
+            "ring", "ringer", "notification" -> AudioManager.STREAM_RING
+            "alarm" -> AudioManager.STREAM_ALARM
+            "call", "voice" -> AudioManager.STREAM_VOICE_CALL
+            else -> AudioManager.STREAM_MUSIC
+        }
+        val max = am.getStreamMaxVolume(stream)
+        val target = (max * level / 100f).roundToInt().coerceIn(0, max)
+        val ok = runCatching { am.setStreamVolume(stream, target, 0); true }.getOrDefault(false)
+        if (ok) speak("Volume set to $level percent.")
+        else speak("I could not change the volume.", force = true)
+        return ok
+    }
+
+    private fun readNotifications(args: JSONObject): Boolean {
+        if (!JulyNotificationListener.isEnabled(this)) {
+            speak(
+                "Turn on notification access for July in Settings, then ask me again.",
+                force = true
+            )
+            return false
+        }
+        val count = args.optInt("count", 3).coerceIn(1, 8)
+        val entries = NotificationStore.unread().takeLast(count)
+        if (entries.isEmpty()) {
+            speak("You have no new notifications I can read.", force = true)
+            return true
+        }
+        val spoken = entries.reversed().joinToString(". ") {
+            NotificationPolicy.summary(it.appName, it.title, it.text)
+        }
+        speak(spoken.take(700))
+        AuditLog.add("action", "read ${entries.size} notifications")
+        return true
     }
 
     private fun openUrl(url: String, preferredPkg: String?): Boolean {
@@ -1102,6 +1434,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         private const val CHANNEL_ID = "july_listening"
         private const val NOTIF_ID = 1
         const val ACTION_STOP = "com.july.assistant.STOP"
+        const val ACTION_CONFIRM = "com.july.assistant.CONFIRM"
+        const val ACTION_CANCEL = "com.july.assistant.CANCEL"
 
         private const val SAMPLE_RATE = 16000
         private const val FRAME = 320 // 20 ms
@@ -1111,17 +1445,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         private const val CONF_MIN = 0.4
         private const val MAX_CALLS = 5
         private const val MAX_ARG_LEN = 300
+        private const val MAX_CAPTURE_RETRIES = 5
+        private const val MAX_CONTACT_CHOICES = 4
 
         @Volatile private var modelReady = false
 
         private const val KEYWORDS =
             "Hey July\nJuly\nWhatsApp\nInstagram\nYouTube\nChrome\nCamera\nSettings\n" +
-                "Google\nCall\nMessage\nSearch\nPlay\nOpen"
+                "Google\nCall\nMessage\nSearch\nPlay\nOpen\nAlarm\nTimer\nMusic"
 
         private val WAKE = Regex("\\b(july|julie|julia|jully|joly|juli)\\b")
 
         private val COMMAND_START = Regex(
-            "^\\s*(open|click|tap|type|send|call|message|search|play|read|answer|decline|go|scroll)\\b"
+            "^\\s*(open|click|tap|type|send|call|message|search|play|read|answer|decline|go|scroll|set|pause|stop|next|previous)\\b"
         )
 
         private val STOP_COMMAND = Regex(
@@ -1153,7 +1489,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             Choose the best tool calls for the user's command. Never invent tool names.
             Use open_app to launch an app, click_text to tap visible text, type_text for the
             focused text field, send_whatsapp_message for WhatsApp, call_contact for calls,
+            set_alarm / set_timer for clocks, media_control for playback,
             and web_search / youtube_search for searches.
+            Convert times to 24-hour hours and minutes. Convert durations to seconds.
             Never attempt payments, banking, passwords, PINs, OTPs or card details; those are blocked.
             If the user asks a general question that needs no tool, answer in one short sentence.
         """.trimIndent()

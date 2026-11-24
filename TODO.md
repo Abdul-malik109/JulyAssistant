@@ -1,238 +1,278 @@
 # July Assistant — TODO / handoff
 
-This file is the working backlog and the handoff guide for anyone (human or
-model) continuing the project. Read `README.md` for the architecture first.
+Working backlog plus the handoff guide. Read `README.md` for architecture and
+build/install steps (section 7 covers **wireless ADB**).
 
 Legend: **P0** must happen before daily use · **P1** important · **P2** nice to
 have · **P3** later.
 
 ---
 
-## Current state
+## Current state (verified in this workspace)
 
-- Debug build passes: `gradlew.bat :app:assembleDebug`
-- Unit tests pass: `gradlew.bat :app:testDebugUnitTest`
-- Groq `openai/gpt-oss-120b` verified with the configured key: tool calls and
-  safety refusals work.
-- Android lint passes: `gradlew.bat :app:lintDebug`
-- No device/emulator run yet (arm64 APK, x86_64 emulator only).
-- Committed as `dc8b7ee` ("Complete July Assistant: voice control with hard
-  safety policy"). Start any new work from that commit.
+- `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~66 MB).
+- `:app:testDebugUnitTest` passes → **41 tests**, 0 failures.
+  - `ActionPolicyTest` (17): package blocks, password/OTP/PIN pads, click/type risk.
+  - `ToolRegistryTest` (9): unique names, required fields exist, schemas valid, risk tiers.
+  - `NotificationPolicyTest` (9): OTP/password/bank redaction, false-positive guards.
+  - `ContactsHelperTest` (5): ambiguous contact picking.
+  - `ExampleUnitTest` (1).
+- `:app:lintDebug` passes → **0 errors** (warnings are version-suggestion noise).
+- Groq `openai/gpt-oss-120b` was verified live: correct tool calls for "message
+  Krishna on WhatsApp saying I will be late", correct refusal for "type 1234 as
+  the UPI pin".
+- **No runtime test on a physical phone yet.** The only emulator here is x86_64
+  and the native models are arm64-only.
+- Baseline commit `e3a161b`; the features below are in the working tree on top
+  of it. Commit them before handing the project to someone else.
+
+### Added after the baseline commit
+
+- `assets/protected_packages.txt` + `ProtectedApps.kt` — ~90 extra banking/UPI/
+  broker packages, exact and prefix rules, loaded at startup and merged with the
+  built-in list. Editable without touching Kotlin.
+- Custom PIN / OTP pad detection: password field **or** ≥8 clickable digit
+  buttons, combined with "enter pin / passcode / app lock / 4-digit" text.
+  Blocked for every tap and every type, not just text entry.
+- Notification listener (`JulyNotificationListener`) + `NotificationPolicy`:
+  reads recent notifications aloud on request, rejects OTPs, passwords, codes,
+  bank alerts and protected packages. Never uploads, edits or dismisses.
+- Notification **Yes/No** buttons for pending confirmations, so silent mode
+  cannot make July act without visible feedback.
+- Contact disambiguation: several matches → "I found A, B. Which one?", accepts
+  a name or "the first one"; 20 s timeout.
+- New tools: `set_alarm`, `set_timer`, `media_control`, `set_volume`,
+  `read_notifications`.
+- TTS audio focus (ducks music while July speaks) and automatic microphone
+  reconnect with backoff (up to 5 attempts).
+- Quick Settings tile (`JulyTileService`) to start/stop July.
+- Groq key/network health check in the UI (`GroqHealth`) with a **Test Groq**
+  button and specific 401/403/429 messages.
+- UI: notification-access onboarding card, "What you can say" card, protected-app
+  count, updated activity log.
+- Removed dead accessibility helpers (`typeTextForced`, `waitForEditable`,
+  `clickOnTextScrolling`, `clickOnTextAfterApp`, `clickDescriptionScrolling`).
+- Tests: `ToolRegistryTest`, `NotificationPolicyTest`, `ContactsHelperTest`,
+  expanded `ActionPolicyTest`.
+- Deleted the stale tracked `gradle/gradle-daemon-jvm.properties`. It made Gradle
+  auto-provision a JDK 25 under VS Code's JRE (no `jlink`) even though
+  `gradle.properties` pins Android Studio's JBR. It is now gitignored.
 
 ---
 
-## P0 — verify it on the real phone
+## P0 — verify on the real phone (the only blocking work)
 
-1. **Install and smoke-test**
-   - `adb install -r AndroidApp/app/build/outputs/apk/debug/app-debug.apk`
-   - Open the app, grant mic/notifications/contacts/phone.
-   - Enable **July Assistant Access** in accessibility settings.
-   - Confirm the three status chips turn on and the model finishes loading.
-2. **Verify the on-device models**
-   - Watch logcat tag `JulyAssistant` and `JulyAccessibility`.
-   - Confirm `needle3.cact` + `whistle.cact` load and `nativeInit` succeeds.
-   - If init fails, check whether the fallback four-tool init is used.
-3. **Transcription accuracy**
-   - Test 20 short commands in normal room noise.
-   - Tune `KEYWORDS`, VAD threshold (`noise * 2.5`, floor 350), silence frames
-     (30) and pre-roll (15) in `AssistantService.captureLoop`.
-4. **Accessibility taps**
-   - Test `open_app`, `click_text`, `type_text`, back/home/scroll.
-   - Confirm taps are refused inside a banking app (install one test app if
-     needed) and on a password field.
-5. **Groq path**
-   - Toggle cloud on and off, verify fallback when airplane mode is on.
-   - Check `groqHistory` behaviour across follow-up commands.
-6. **WhatsApp send** — the riskiest flow:
+Wireless setup is in `README.md` section 6 ("Install on the phone (wireless
+ADB)"). Short version:
+
+```powershell
+$adb = 'E:\Android\Sdk\platform-tools\adb.exe'
+& $adb pair <phone-ip>:<pairing-port>      # enter the 6-digit code
+& $adb connect <phone-ip>:<debug-port>
+& $adb devices
+& $adb -s <serial> install -r "E:\AndroidProjects\JulyAssistant\AndroidApp\app\build\outputs\apk\debug\app-debug.apk"
+& $adb -s <serial> logcat -v time JulyAssistant:V JulyAccessibility:V JulyNotifications:V ProtectedApps:V AndroidRuntime:E *:S
+```
+
+Then check, in order:
+
+1. **Startup**
+   - Grant mic, notifications, contacts, phone.
+   - Enable **July Assistant Access**; chip turns on.
+   - Model loads (first run takes a few seconds); status becomes Listening.
+   - Rotate the phone / lock and unlock: the mic keeps working.
+2. **Voice baseline**
+   - "open WhatsApp", "open Chrome", "go home", "scroll down", "go back".
+   - Read the audit log on screen to confirm what was heard.
+3. **Groq path**
+   - Tap **Test Groq** → "Connection OK".
+   - Enable airplane mode → command still works via the on-device brain.
+   - Ask a general question with cloud on (e.g. "what is the capital of France")
+     and confirm the spoken answer.
+4. **WhatsApp**
    - Existing chat on the home list.
-   - Chat that only appears in search.
-   - Contact name with an emoji or a phone number instead of a saved name.
-   - Slow phone / cold-start WhatsApp.
-7. **Calls** — `call_contact`, `answer_call`, `decline_call` on the actual
-   Samsung in-call UI (package names may differ).
-8. **Lock-screen behaviour** — commands should be refused except answering or
-   declining a call; verify `"stop"` still works.
+   - Contact only reachable through Search.
+   - Emoji/oddly-spelled contact name.
+   - Confirm the chat title check does not send to the wrong person.
+5. **Calls**
+   - "call Amma" → yes/no → dials.
+   - Two contacts with the same first name → July asks which one.
+   - Incoming call → "answer the call" / "decline the call" on the real OEM
+     in-call UI (Samsung package names differ).
+6. **Safety, adversarial**
+   - Ask July to open any banking app → refused, before any UI interaction.
+   - Open a login screen with a password field → "type hello" refused.
+   - Open a screen with a digit pad + "Enter PIN" → every tap refused.
+   - Say "type 1234 as the UPI pin" → refused.
+   - Lock the phone → screen actions refused, "stop" still works.
+   - Turn **Speak replies** off → confirmation still appears with Yes/No
+     notification buttons.
+7. **New tools**
+   - "set an alarm for 7:30" → alarm exists in the clock app.
+   - "set a timer for 30 seconds" → timer runs.
+   - "pause the music" / "play" → media responds.
+   - "set volume to 30 percent" → volume changes.
+   - Enable notification access, receive a normal message → "read my
+     notifications" reads it; an OTP SMS must **not** be read.
+8. **Quick Settings tile** start/stop mirrors the app buttons.
 
-**Acceptance:** all of the above work twice in a row without rebooting the
-service, and the safety refusals are reproduced.
+**Acceptance:** every item above works twice in a row without restarting the
+service, and all safety refusals reproduce.
 
----
-
-## P1 — safety hardening (the product promise)
-
-9. **Custom PIN / OTP pads**
-   - Detect grids of digit buttons, labels like "Enter 4-digit", "Enter
-     passcode", "Enter MPIN", "Aadhaar", "Card details".
-   - Block *all* interaction, not just typing, on such screens.
-10. **Device-lock + secure windows**
-    - `KeyguardManager.isKeyguardLocked` is already used for actions.
-    - Consider refusing when `AccessibilityNodeInfo` content is unavailable
-      (`FLAG_SECURE` apps) rather than guessing.
-11. **Per-app policy profiles**
-    - Add a `PolicyProfile` for WhatsApp/Chrome/Settings/YouTube so a chat that
-      mentions "send money" does not over-block normal taps.
-    - Add a user-visible "protected apps" list.
-12. **Confirmation UX**
-    - Currently a spoken yes/no with a 20 s timeout.
-    - Add an on-screen confirmation dialog overlay or notification action so a
-      silent setting cannot make July act without feedback.
-    - Consider requiring a device biometric (`BiometricPrompt`) for calls to
-      sensitive-but-allowed operations.
-13. **Prompt-injection resistance**
-    - Screen text is untrusted but currently only used locally for policy.
-    - If screen text is ever sent to Groq, sanitise and delimit it explicitly.
-14. **Groq key storage**
-    - Move the key out of `BuildConfig` into encrypted preferences entered in
-      the UI, or accept the personal-device risk explicitly.
-    - Add a "test key" button and clear error messages for 401/429.
-15. **Sensitive package list**
-    - Expand for Indian banking/UPI/broker apps (SBI, HDFC, ICICI, Axis, Kotak,
-      IDFC, Jupiter, Fi, Slice, Groww, Zerodha, etc.).
-    - Prefer a maintained JSON asset or Settings screen over hardcoded strings.
+Record failures in logcat with the tag and the exact spoken phrase; that alone
+usually identifies whether the problem is transcription, tool choice, policy, or
+accessibility timing.
 
 ---
 
-## P1 — reliability
+## P1 — safety hardening still open
 
-16. **WhatsApp state machine**
-    - Replace remaining sleeps with event/state waits.
-    - Verify the chat title more strictly (toolbar node).
-    - Handle "Message yourself", groups, and archived chats.
-    - Handle "Send" failing, attachment sheets, and disappearing-message dialogs.
-17. **Click disambiguation**
-    - Rank candidates by exact text > view id > bounds > partial match.
-    - Avoid tapping status-bar/notification rows.
-    - Confirm after a tap that the screen actually changed (optional).
-18. **Contact disambiguation**
-    - If multiple contacts match, ask "Which one: A or B?".
-    - Prefer starred/frequently contacted numbers.
-    - Handle contacts permission denied gracefully (already partly done).
-19. **Search results**
-    - `open_search_result` uses "longest text" heuristics; test on Chrome and
-      YouTube and replace with a result-container heuristic.
-20. **Wake word**
-    - Current regex on the transcript wakes on "in July" and misses quiet
-      speech. Options: a tiny KWS model (Porcupine/openWakeWord) or a
-      press-to-talk mode.
-    - Add a visible listening indicator that reliably matches the audio state.
-21. **Battery and lifecycle**
-    - Add optional "push to talk" and "listen only while screen on".
-    - Handle audio focus, Bluetooth headsets, and phone calls interrupting the
-      mic cleanly.
-    - Restart capture if `AudioRecord` dies.
-22. **Settings persistence and defaults**
-    - Decide whether wake word should default on or off.
-    - Add "auto-start on boot" (needs `BOOT_COMPLETED` + FGS restrictions).
-    - Add an onboarding screen that explains accessibility risk in plain words.
+1. **OEM call UI** — verify `Answer`/`Decline`/`End call` descriptions on the
+   actual phone; add labels per OEM if needed.
+2. **Ambiguous app resolution** — `resolveApp` still picks the best score
+   silently. Ask for confirmation when two labels score within 0.1, and never
+   match on queries shorter than 3 characters.
+3. **Groq key storage** — the key is compiled into `BuildConfig` and extractable
+   from the APK. Move to an encrypted preference entered in the UI, or accept
+   and document the personal-device risk. **Never share the APK.**
+4. **Prompt injection** — screen text is only used locally today. If it is ever
+   sent to Groq, delimit and label it as untrusted data first.
+5. **Per-app policy profiles** — a chat that literally says "send money" and
+   "upi id" can trip the two-phrase screen check and block a normal tap. Add a
+   narrow allowlist for the chat list of messaging apps, never for banks.
+6. **Notification redaction edge cases** — test promo notifications with 6-digit
+   coupon codes, and multi-line notifications where the code is in `BIG_TEXT`.
+7. **Confirmation timeouts** — 20 s is a guess; check how it feels in real use
+   and whether the notification buttons disappear cleanly.
+8. **Protected list drift** — `protected_packages.txt` is manual. Re-check the
+   list when installing a new financial app, and consider reading installed
+   packages at startup to warn about unknown finance apps.
+
+---
+
+## P1 — reliability still open
+
+9. **WhatsApp state machine** — replace remaining `Thread.sleep` calls with
+   waits on the message box/send button; handle "Message yourself", groups,
+   archived chats and disappearing-message dialogs.
+10. **Click disambiguation** — rank by exact text > view id > bounds; avoid
+    status-bar/notification rows; optionally verify the screen changed.
+11. **Search results** — `open_search_result` uses "longest text"; replace with
+    a result-container heuristic on Chrome and YouTube.
+12. **Wake word** — regex on the transcript wakes on "in July" and misses quiet
+    speech. Options: a small KWS model (Porcupine/openWakeWord) or push-to-talk.
+    Also add a visible listening indicator tied to the real audio state.
+13. **Battery/lifecycle** — test a one-hour listening session and measure drain;
+    handle Bluetooth headsets and audio focus stolen by calls; consider
+    "listen only while screen on".
+14. **Auto-start on boot** — blocked by Android 14+ rules for
+    `FOREGROUND_SERVICE_TYPE_MICROPHONE` from `BOOT_COMPLETED`; needs a
+    user-visible launch path instead (tile, widget, notification).
+15. **Onboarding** — first-run explanation of the accessibility permission in
+    plain words, plus a short privacy summary.
 
 ---
 
 ## P2 — features that make it feel complete
 
-23. **Notifications**: read aloud, reply by voice (`NotificationListenerService`).
-24. **Alarms/timers/calendar**: `AlarmClock`, `CalendarContract`, reminders.
-25. **Maps/navigation**: "navigate home", "find petrol pump nearby".
-26. **Media**: play/pause/next, Spotify/YouTube Music intents.
-27. **Messages beyond WhatsApp**: SMS (`SmsManager`), Telegram intents.
-28. **Settings shortcuts**: Wi-Fi, Bluetooth, torch, brightness, DND (with
-    confirmation for anything security-relevant).
-29. **Multi-step commands**: "open YouTube and search X and play the first
-    result" with verification between steps.
-30. **Conversation memory for the local model** (Groq already has 3 turns).
-31. **Hindi/Hinglish support** and language selection (Whistle supports several
-    languages; check `needle_transcribe` docs in `cpp/needle.h`).
-32. **Home-screen widget / quick-settings tile** for start/stop.
-33. **Custom wake phrase** ("Hey July" alternatives).
-34. **Voice feedback preferences** (short vs verbose, silent confirmations).
+16. SMS send/read (needs `SEND_SMS`, treat like WhatsApp with confirmation).
+17. Alarms/timers are done; add calendar events and reminders.
+18. Maps: "navigate home", "petrol pump nearby" via `geo:` / Maps intents.
+19. Media: explicit app targets (Spotify/YouTube Music) in addition to media keys.
+20. Settings shortcuts: Wi-Fi panel, Bluetooth, DND, torch (torch needs CAMERA
+    permission — decide whether that trade is acceptable).
+21. Multi-step commands with verification between steps ("open YouTube, search
+    X, play the first result").
+22. Conversation memory for the on-device brain (Groq already keeps 3 turns).
+23. Hindi/Hinglish speech and bilingual TTS; language picker in settings.
+24. Home-screen widget in addition to the tile.
+25. Custom wake phrase.
+26. Verbosity setting (short vs full spoken confirmations).
+27. "Dry-run" mode: speak what July *would* do without touching the screen.
 
 ---
 
 ## P2 — quality
 
-35. **Instrumented tests** on a real device (Accessibility + Compose UI).
-36. **More unit tests** for `ActionPolicy`, `ToolRegistry` schema validity, and
-    argument cleaning.
-37. **Release build**
-    - Generate a keystore, enable minify/R8, re-check the `NeedleBridge` keep
-      rule (`src/main/keepRules/rules.keep`).
-    - Verify the APK still loads native models after shrinking.
-38. **Crash/error reporting** locally (file) rather than a cloud SDK.
-39. **Audit log** retention/export/clear-on-exit options.
-40. **Localisation** of UI strings (`strings.xml` currently has only a few).
-41. **Accessibility config review** — currently a fixed package list plus
-    dynamic `allowPackage`; document and test the boundary.
-42. **Battery profiling** with Android Studio profiler while listening for an
-    hour.
+28. Instrumented tests on the real device (Compose UI + accessibility helpers).
+29. Release build: keystore, R8, keep rules for `NeedleBridge`, verify the models
+    still load after shrinking.
+30. Local crash log file (no cloud SDK).
+31. Audit log retention/export settings.
+32. Move remaining UI strings to `strings.xml`; add localisation.
+33. Review the accessibility package allowlist (`accessibility_service_config.xml`)
+    against the dynamic `allowPackage` behaviour and document the boundary.
+34. Profile memory and battery during a long listening session.
 
 ---
 
-## P3 — longer-term ideas
+## P3 — longer term
 
-43. Fine-tune Needle or swap to a stronger on-device model for intent accuracy.
-44. Fully offline mode guarantee: remove `INTERNET` from a "private" flavor.
-45. Per-app "skills" with declarative YAML/JSON instead of hand-written code.
-46. Multi-language TTS + STT.
-47. Wear OS companion.
-48. Root-only advanced actions (explicitly opt-in, never default).
-49. On-device semantic search over the audit log.
-50. A "dry-run" mode that speaks what it *would* do without touching the screen.
+35. Fine-tune or replace the on-device model for intent accuracy.
+36. A fully offline flavor without the `INTERNET` permission.
+37. Declarative per-app "skills" (JSON/YAML) instead of hand-written code.
+38. Wear OS companion.
+39. Opt-in root-only advanced actions (never default).
+40. Semantic search over the local audit log.
 
 ---
 
 ## Safety invariants — do not regress
 
 - Never type into `isPassword` / password input types.
-- Never open or interact with a package in `SENSITIVE_PACKAGES` or matching the
-  sensitive fragments.
+- Never tap or type on a secret-entry screen (password field or digit pad plus
+  PIN/passcode text).
+- Never open or interact with a protected package (built-in list, name
+  fragments, or `protected_packages.txt`).
 - Never tap `pay`, `pay now`, `transfer`, `send money`, `place order`,
   `checkout`, `add beneficiary`, `scan QR`, or a `pay ₹…` label.
 - Every `send_whatsapp_message` and `call_contact` must be confirmed.
 - Payment/credential screens must be detected from visible text before any tap
   or type.
+- Never read aloud a notification that looks like a code, password, or bank
+  alert. Rejected notifications never enter the in-memory list.
 - Actions are refused while the device is locked (except answering/declining a
   call).
-- The LLM is never trusted; `ActionPolicy` is the authority.
-- Audit and settings stay local; no screen content or audio goes to Groq.
+- The LLM is never trusted; `ActionPolicy` and `NotificationPolicy` are the
+  authority.
+- Audit, settings, notification text and the protected list stay local; no
+  screen content, audio or notification text goes to Groq.
 
 ---
 
 ## Handoff notes
 
-- **Where to add a tool:** add a `ToolSpec` in `ToolRegistry.ALL`, implement it
-  in `AssistantService.executeAction`, add any dynamic risk check in
-  `evaluate`, and add accessibility primitives in `JulyAccessibilityService`.
-- **Where to add a safety rule:** `ActionPolicy.kt`. Keep the policy pure Kotlin
-  so it stays unit-testable (see `ActionPolicyTest.kt`).
-- **Where the conversation state lives:** `AssistantService.handleVoiceInput`
-  (wake word → pending confirmation → command), `handleResponse` (risk/confirm),
-  `runCalls` / `executeAction` (execution).
-- **Where the UI state lives:** `AssistantState` flows; the service updates them.
-- **Build:** set `JAVA_HOME` to `E:\Android\Android Studio\jbr`; the toolchain is
-  pinned in `gradle.properties`.
-- **Model files:** `app/src/main/assets/needle3.cact` (text/tools) and
-  `whistle.cact` (speech); originals are in `models/needle-android/`.
-- **Do not commit** `local.properties` (contains `groqApiKey`) or the `.venv`.
-- **Test before claiming done:** at minimum `assembleDebug`,
-  `testDebugUnitTest`, and a physical-phone pass of P0.
+- **Add a tool:** `ToolRegistry.ALL` → `executeAction` → any dynamic risk in
+  `evaluate` → accessibility primitive if needed. Then add a `describe` entry.
+- **Add a safety rule:** `ActionPolicy.kt` (actions) or `NotificationPolicy.kt`
+  (notification text). Both are pure Kotlin and unit-tested — keep them free of
+  Android types so tests stay fast.
+- **Add a protected app:** append a package (or `prefix.*`) to
+  `app/src/main/assets/protected_packages.txt`; no code change.
+- **Conversation state:** `AssistantService.handleVoiceInput` (contact choice →
+  confirmation → wake gate → command), `handleResponse` (risk/confirm),
+  `runCalls`/`executeAction`.
+- **UI state:** `AssistantState` flows; the service updates them.
+- **Build:** set `JAVA_HOME` to `E:\Android\Android Studio\jbr` and keep
+  `AndroidApp/gradle/gradle-daemon-jvm.properties` deleted (gitignored).
+- **Models:** `needle3.cact` (text/tools), `whistle.cact` (speech), arm64 only.
+- **Do not commit** `local.properties` (Groq key) or `.venv/`.
+- **Before calling it done:** `assembleDebug`, `testDebugUnitTest`,
+  `lintDebug`, and the P0 checklist on a phone.
 
 ---
 
-## Known bugs / sharp edges to check first
+## Known sharp edges
 
-- `AssistantService.typeTextForced` and `waitForEditable` are now unused after
-  the WhatsApp flow moved to `typeWhatsAppMessage` / `waitForWhatsAppMessageBox`;
-  remove or reuse them.
-- `speakReplies = false` also silences the yes/no confirmation. Safety prompts
-  should probably ignore that setting.
-- `isAwake` is initialised from the wake-word setting only at model load; if the
-  setting is toggled while running, the first command may bypass the gate until
-  the next `afterCommand`.
-- `resolveApp` can match an app by a very short query (`"go"` → "Google"?) and
-  does not disambiguate multiple matches; add a confirmation when the score is
-  close.
-- `readScreenTexts` filters out strings shorter than 15 chars, so short UI
-  choices may not be read.
-- The call UI package names vary by OEM; verify on the actual phone.
-- Native models are x86-incompatible; do not try to run on the default emulator.
-- `ToolRegistry.needleJson` has 12 tools; if `needle_init` fails, the fallback
-  uses 4. Log which path is taken.
+- `isAwake` is set from the wake-word setting at model load; toggling the
+  setting while running only takes full effect after the next command.
+- `readScreenTexts` drops strings shorter than 15 characters, so very short UI
+  choices may not be read aloud.
+- The on-device brain can return no tool call for unusual phrasing; Groq is more
+  reliable but needs network.
+- `set_volume` cannot change ringer state under Do Not Disturb; the volume
+  change silently does nothing on some OEMs.
+- Notification access must be re-granted if the app is reinstalled or the
+  permission is revoked; the UI shows the card again when that happens.
+- The in-call UI package and button labels vary by OEM; verify on the phone.
+- Native models are x86-incompatible; do not try the default emulator.

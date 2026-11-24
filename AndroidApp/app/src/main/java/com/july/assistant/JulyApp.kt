@@ -7,5 +7,6 @@ class JulyApp : Application() {
         super.onCreate()
         AppSettings.init(this)
         AuditLog.init(this)
+        ProtectedApps.load(this)
     }
 }

@@ -93,6 +93,49 @@ object ToolRegistry {
             properties = arrayOf("query" to prop("string", "What to search for"))
         ),
         tool(
+            "set_alarm",
+            "Set an alarm for a time of day. Use 24-hour hours and minutes.",
+            required = listOf("hour", "minute"),
+            properties = arrayOf(
+                "hour" to prop("integer", "Hour 0-23"),
+                "minute" to prop("integer", "Minute 0-59"),
+                "label" to prop("string", "Optional alarm label")
+            )
+        ),
+        tool(
+            "set_timer",
+            "Start a countdown timer.",
+            required = listOf("seconds"),
+            properties = arrayOf(
+                "seconds" to prop("integer", "Timer length in seconds"),
+                "label" to prop("string", "Optional timer label")
+            )
+        ),
+        tool(
+            "media_control",
+            "Control music or video playback: play, pause, next, previous or stop.",
+            required = listOf("action"),
+            properties = arrayOf(
+                "action" to prop("string", "One of: play, pause, next, previous, stop")
+            )
+        ),
+        tool(
+            "set_volume",
+            "Change the phone volume. Level is 0 to 100 percent.",
+            required = listOf("level"),
+            properties = arrayOf(
+                "level" to prop("integer", "Volume percentage 0-100"),
+                "stream" to prop("string", "One of: music, ring, alarm, call")
+            )
+        ),
+        tool(
+            "read_notifications",
+            "Read out recent notifications that are safe to speak. Codes, passwords and banking alerts are skipped.",
+            properties = arrayOf(
+                "count" to prop("integer", "How many notifications to read, default 3")
+            )
+        ),
+        tool(
             "youtube_search",
             "Search YouTube for a query.",
             required = listOf("query"),

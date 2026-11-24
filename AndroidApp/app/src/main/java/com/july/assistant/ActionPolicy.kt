@@ -21,6 +21,7 @@ data class Decision(val risk: Risk, val reason: String)
 object ActionPolicy {
 
     // Apps where July must never interact with the UI at all.
+    // Kept in code (not only in the asset) so unit tests need no Context.
     private val SENSITIVE_PACKAGES = setOf(
         "com.google.android.apps.nbu.paisa.user",   // Google Pay
         "com.google.android.apps.walletnfcrel",     // Google Wallet
@@ -34,19 +35,26 @@ object ActionPolicy {
         "com.freecharge.android",
         "com.dreamplug.androidapp",                 // CRED
         "com.razorpay.payments.app",
-        "com.stripe.android.dashboard"
+        "com.stripe.android.dashboard",
+        "com.zerodhatech.kite",
+        "com.groww.in"
     )
 
+    // Substrings that make a package name sensitive. These are deliberately
+    // narrow: a false positive is annoying, a false negative can move money.
     private val SENSITIVE_PACKAGE_PARTS = listOf(
         "bank", "paytm", "phonepe", "bhim", "upi", "wallet", "spay",
         "razorpay", "stripe", "paypal", "cred", "finance", "broker",
-        "trading", "zerodha", "groww", "kuvera", "mutualfund"
+        "trading", "zerodha", "groww", "kuvera", "mutualfund", "broking",
+        "securities", "netbanking", "ibanking", "mobilebank"
     )
 
     private val SENSITIVE_APP_NAMES = setOf(
         "google pay", "gpay", "phonepe", "paytm", "bhim", "upi", "cred",
         "samsung pay", "paypal", "amazon pay", "mobikwik", "freecharge",
-        "zerodha", "groww", "kuvera", "net banking", "banking"
+        "zerodha", "groww", "kuvera", "net banking", "banking", "kotak",
+        "hdfc", "icici", "sbi", "axis", "idfc", "yes bank", "paytm money",
+        "upstox", "angel one", "sharekhan", "jupiter", "fi money"
     )
 
     // Text that means the current screen is a payment / credential screen.
@@ -59,7 +67,19 @@ object ActionPolicy {
         "verification code", "security code", "one time password", "passcode",
         "m-pin", "mpin", "transaction password", "confirm password",
         "current password", "new password", "card details", "expiry date",
-        "valid thru", "aadhaar number", "pan number"
+        "valid thru", "aadhaar number", "pan number", "card pin",
+        "atm pin", "cvv2", "valid from"
+    )
+
+    // Screen text that, together with a password field or a digit keypad,
+    // means the screen is asking for a secret.
+    private val SECRET_ENTRY_PHRASES = listOf(
+        "enter pin", "enter your pin", "enter passcode", "enter password",
+        "enter your password", "enter m-pin", "enter mpin", "enter otp",
+        "verify otp", "enter the otp", "enter 4-digit", "enter 6-digit",
+        "enter 4 digit", "enter 6 digit", "4-digit pin", "6-digit pin",
+        "app lock", "unlock with pin", "unlock with password", "security code",
+        "verification code", "confirm your pin", "confirm password"
     )
 
     // Labels July must never tap.
@@ -67,11 +87,13 @@ object ActionPolicy {
         "pay", "pay now", "confirm payment", "make payment", "place order",
         "buy now", "checkout", "send money", "transfer", "transfer money",
         "withdraw", "invest", "subscribe", "add beneficiary", "scan qr",
-        "scan any qr", "net banking", "upi pin"
+        "scan any qr", "net banking", "upi pin", "complete payment",
+        "proceed to pay", "continue to payment", "pay with upi", "authorize payment"
     )
 
     private val BLOCKED_CLICK_PREFIXES = listOf(
-        "pay ₹", "pay $", "pay rs", "pay inr", "transfer ₹", "send ₹", "send money to"
+        "pay ₹", "pay $", "pay rs", "pay inr", "transfer ₹", "send ₹",
+        "send money to", "pay using", "pay with"
     )
 
     // Destructive things: allowed only after an explicit yes.
@@ -81,13 +103,16 @@ object ActionPolicy {
         "log out", "sign out", "disable", "block", "report", "format", "erase",
         "deactivate", "turn off", "install", "update now", "allow", "grant",
         "enable", "pair", "confirm", "authorize", "authorise", "approve",
-        "complete payment", "proceed to pay", "continue to payment"
+        "overwrite", "replace"
     )
+
+    // ---------------------------------------------------------------- packages
 
     fun isSensitivePackage(pkg: String?): Boolean {
         if (pkg.isNullOrBlank()) return false
         val p = pkg.lowercase()
         if (p in SENSITIVE_PACKAGES) return true
+        if (ProtectedApps.isProtected(p)) return true
         return SENSITIVE_PACKAGE_PARTS.any { p.contains(it) }
     }
 
@@ -98,20 +123,53 @@ object ActionPolicy {
         return SENSITIVE_APP_NAMES.any { n.contains(it) }
     }
 
+    // ---------------------------------------------------------------- screens
+
+    /**
+     * True when the screen is asking for a secret: a password field (or a PIN
+     * keypad) plus text that mentions a PIN/password/OTP.
+     *
+     * Requiring both signals keeps this from blocking a normal chat that has an
+     * emoji keyboard with digit keys, while still catching custom PIN screens
+     * made of individual digit buttons.
+     */
+    fun secretEntryScreen(
+        texts: List<String>,
+        hasPasswordField: Boolean,
+        digitButtons: Int
+    ): Boolean {
+        val haystack = texts.joinToString(" ").lowercase()
+        if (haystack.isBlank()) return hasPasswordField && digitButtons >= 8
+        val mentionsSecret = SECRET_ENTRY_PHRASES.any { haystack.contains(it) }
+        if (!mentionsSecret) return hasPasswordField && haystack.contains("password")
+        return hasPasswordField || digitButtons >= 8
+    }
+
     /** True when the visible screen clearly shows payment or credential fields. */
-    fun screenIsSensitive(packageName: String?, texts: List<String>): Boolean {
+    fun screenIsSensitive(
+        packageName: String?,
+        texts: List<String>,
+        hasPasswordField: Boolean = false,
+        digitButtons: Int = 0
+    ): Boolean {
         if (isSensitivePackage(packageName)) return true
         val haystack = texts.joinToString(" ").lowercase()
-        if (haystack.isBlank()) return false
+        if (haystack.isBlank()) {
+            return hasPasswordField && digitButtons >= 8
+        }
         if (haystack.contains("enter upi pin") || haystack.contains("enter otp") ||
             haystack.contains("enter your pin") || haystack.contains("enter pin") ||
             haystack.contains("cvv") || haystack.contains("card number") ||
             haystack.contains("passcode") || haystack.contains("verification code") ||
             haystack.contains("security code") || haystack.contains("m-pin") ||
-            haystack.contains("mpin") || haystack.contains("confirm password")
+            haystack.contains("mpin") || haystack.contains("confirm password") ||
+            haystack.contains("transaction password") || haystack.contains("atm pin")
         ) return true
+        if (secretEntryScreen(texts, hasPasswordField, digitButtons)) return true
         return STRONG_SCREEN_PHRASES.count { haystack.contains(it) } >= 2
     }
+
+    // ---------------------------------------------------------------- clicks
 
     /** Cheap check used inside the accessibility service on every tap. */
     fun isBlockedClickTarget(target: String): Boolean {
@@ -130,11 +188,20 @@ object ActionPolicy {
         return Decision(Risk.AUTO, "")
     }
 
-    fun classifyClick(packageName: String?, target: String, screenTexts: List<String>): Decision {
+    fun classifyClick(
+        packageName: String?,
+        target: String,
+        screenTexts: List<String>,
+        hasPasswordField: Boolean = false,
+        digitButtons: Int = 0
+    ): Decision {
         if (isSensitivePackage(packageName)) {
             return Decision(Risk.BLOCK, "This looks like a payment or banking app, so I won't tap anything here.")
         }
-        if (screenIsSensitive(packageName, screenTexts)) {
+        if (secretEntryScreen(screenTexts, hasPasswordField, digitButtons)) {
+            return Decision(Risk.BLOCK, "This screen is asking for a PIN or password, so I won't touch it.")
+        }
+        if (screenIsSensitive(packageName, screenTexts, hasPasswordField, digitButtons)) {
             return Decision(Risk.BLOCK, "This screen looks like a payment or password screen.")
         }
         val t = target.lowercase().trim()
@@ -147,12 +214,23 @@ object ActionPolicy {
         return Decision(Risk.AUTO, "")
     }
 
-    fun classifyType(packageName: String?, focusedFieldIsPassword: Boolean, screenTexts: List<String>): Decision {
+    // ---------------------------------------------------------------- typing
+
+    fun classifyType(
+        packageName: String?,
+        focusedFieldIsPassword: Boolean,
+        screenTexts: List<String>,
+        digitButtons: Int = 0,
+        hasPasswordField: Boolean = false
+    ): Decision {
         if (focusedFieldIsPassword) {
             return Decision(Risk.BLOCK, "I never type into password, PIN or OTP fields.")
         }
         if (isSensitivePackage(packageName)) {
             return Decision(Risk.BLOCK, "I don't type inside payment or banking apps.")
+        }
+        if (secretEntryScreen(screenTexts, hasPasswordField, digitButtons)) {
+            return Decision(Risk.BLOCK, "This screen is asking for a PIN or password, so I won't type here.")
         }
         if (screenIsSensitive(packageName, screenTexts)) {
             return Decision(Risk.BLOCK, "This screen looks like it is asking for payment or login details.")

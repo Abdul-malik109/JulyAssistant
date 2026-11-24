@@ -3,8 +3,6 @@ package com.july.assistant
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.text.InputType
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -48,18 +46,6 @@ class JulyAccessibilityService : AccessibilityService() {
         return false
     }
 
-    fun waitForEditable(timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            val root = rootInActiveWindow
-            if (root != null && (focusedEditable(root) != null || findLastEditable(root) != null)) {
-                return true
-            }
-            Thread.sleep(150)
-        }
-        return false
-    }
-
     // ------------------------------------------------------------------ screen reading
 
     fun screenTexts(maxLines: Int = 80): List<String> {
@@ -73,6 +59,69 @@ class JulyAccessibilityService : AccessibilityService() {
         screenTexts(160)
             .filter { it.length in 15..160 && !it.contains("http", ignoreCase = true) }
             .take(maxLines)
+
+    // ------------------------------------------------------------------ screen safety facts
+
+    /** Snapshot of everything ActionPolicy needs to judge the current screen. */
+    data class ScreenFacts(
+        val packageName: String?,
+        val texts: List<String>,
+        val hasPasswordField: Boolean,
+        val digitButtons: Int
+    )
+
+    fun facts(): ScreenFacts {
+        val root = rootInActiveWindow
+        if (root == null) return ScreenFacts(currentPackage(), emptyList(), false, 0)
+        val texts = mutableListOf<String>()
+        collectTexts(root, texts, 120)
+        var password = false
+        var digits = 0
+        scanSafety(root, { node -> if (isPasswordNode(node)) password = true }, { digits++ })
+        return ScreenFacts(
+            root.packageName?.toString(),
+            texts.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            password,
+            digits
+        )
+    }
+
+    fun hasPasswordFieldOnScreen(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        var password = false
+        scanSafety(root, { node -> if (isPasswordNode(node)) password = true }, {})
+        return password
+    }
+
+    fun digitButtonCount(): Int {
+        val root = rootInActiveWindow ?: return 0
+        var digits = 0
+        scanSafety(root, {}, { digits++ })
+        return digits
+    }
+
+    /** True when this screen asks for a PIN/OTP/password, including custom pads. */
+    fun secretEntryDetected(): Boolean {
+        val f = facts()
+        return ActionPolicy.secretEntryScreen(f.texts, f.hasPasswordField, f.digitButtons)
+    }
+
+    private fun scanSafety(
+        node: AccessibilityNodeInfo,
+        onNode: (AccessibilityNodeInfo) -> Unit,
+        onDigit: () -> Unit
+    ) {
+        if (!node.isVisibleToUser) return
+        onNode(node)
+        val label = node.text?.toString()?.trim()
+            ?: node.contentDescription?.toString()?.trim()
+            ?: ""
+        if (label.length == 1 && label[0].isDigit() && node.isClickable) onDigit()
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            scanSafety(child, onNode, onDigit)
+        }
+    }
 
     private fun collectTexts(node: AccessibilityNodeInfo, out: MutableList<String>, max: Int) {
         if (out.size >= max) return
@@ -88,29 +137,6 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     // ------------------------------------------------------------------ tapping
-
-    fun clickOnTextScrolling(
-        target: String,
-        maxScrolls: Int = 2,
-        allowRisky: Boolean = false,
-        onResult: (Boolean) -> Unit = {}
-    ) {
-        Thread {
-            var found = false
-            for (i in 0..maxScrolls) {
-                if (clickOnText(target, allowRisky)) {
-                    found = true
-                    break
-                }
-                val root = rootInActiveWindow ?: break
-                val list = findScrollable(root) ?: break
-                if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
-                Thread.sleep(700)
-            }
-            if (!found) found = searchAndClick(target, allowRisky)
-            Handler(Looper.getMainLooper()).post { onResult(found) }
-        }.start()
-    }
 
     /** Type the name in the app's search box, then click the result. */
     private fun searchAndClick(target: String, allowRisky: Boolean): Boolean {
@@ -161,32 +187,7 @@ class JulyAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /** Waits until the target app's window is actually on screen, then clicks. */
-    fun clickOnTextAfterApp(
-        pkg: String,
-        target: String,
-        timeoutMs: Long = 8000,
-        allowRisky: Boolean = false,
-        onResult: (Boolean) -> Unit = {}
-    ) {
-        Thread {
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (System.currentTimeMillis() < deadline) {
-                if (currentPackage() == pkg) break
-                Thread.sleep(200)
-            }
-            clickOnTextScrolling(target, allowRisky = allowRisky) { onResult(it) }
-        }.start()
-    }
-
     /** Click a button that has no text, e.g. the call screen's Answer/Decline. */
-    fun clickOnDescriptionScrolling(keyword: String, tries: Int = 6, onResult: (Boolean) -> Unit = {}) {
-        Thread {
-            val ok = clickDescriptionBlocking(keyword, tries)
-            Handler(Looper.getMainLooper()).post { onResult(ok) }
-        }.start()
-    }
-
     fun clickDescriptionBlocking(keyword: String, tries: Int = 6): Boolean {
         for (i in 0 until tries) {
             val root = rootInActiveWindow
@@ -263,6 +264,11 @@ class JulyAccessibilityService : AccessibilityService() {
             Log.w(TAG, "Refused risky tap: $targetText")
             return false
         }
+        // Hard stop on PIN / password / OTP screens, including custom digit pads.
+        if (secretEntryDetected()) {
+            Log.w(TAG, "Refused tap on a secret-entry screen: $targetText")
+            return false
+        }
         val root = rootInActiveWindow
         if (root == null) {
             Log.e(TAG, "Root window is null. Is the screen locked?")
@@ -320,12 +326,14 @@ class JulyAccessibilityService : AccessibilityService() {
     /** Safe input used by the type_text tool. */
     fun typeTextSafe(text: String): Pair<Boolean, String> {
         val root = rootInActiveWindow ?: return false to "I cannot see the screen right now."
-        val pkg = root.packageName?.toString()
         val focused = focusedEditable(root)
+        val f = facts()
         val decision = ActionPolicy.classifyType(
-            pkg,
+            f.packageName,
             focused?.let { isPasswordNode(it) } == true,
-            screenTexts()
+            f.texts,
+            f.digitButtons,
+            f.hasPasswordField
         )
         if (decision.risk == Risk.BLOCK) return false to decision.reason
 
@@ -339,21 +347,10 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Used by the already-confirmed WhatsApp flow. It still refuses password
-     * fields, but skips the "screen mentions money" check because a normal chat
-     * may legitimately contain those words.
+     * WhatsApp message input. Refuses password fields, but skips the
+     * "screen mentions money" check because a normal chat may legitimately
+     * contain those words.
      */
-    fun typeTextForced(text: String): Pair<Boolean, String> {
-        val root = rootInActiveWindow ?: return false to "I cannot see the screen right now."
-        val node = focusedEditable(root) ?: findLastEditable(root)
-            ?: return false to "I could not find a text field on this screen."
-        if (isPasswordNode(node)) return false to "I will not type into password fields."
-        val ok = setText(node, text)
-        return if (ok) true to "Typed." else false to "The text field refused the text."
-    }
-
-    fun typeText(text: String): Boolean = typeTextSafe(text).first
-
     fun isFocusedPasswordField(): Boolean {
         val root = rootInActiveWindow ?: return false
         val node = focusedEditable(root) ?: return false

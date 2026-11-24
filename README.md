@@ -7,12 +7,13 @@ send WhatsApp messages, search, and place calls. It is built to be useful while
 refusing the things that must never be automated: passwords, PINs, OTPs, banking
 apps and payment buttons.
 
-> **Status:** the code compiles, unit tests pass, Android lint passes, and a
-> debug APK is produced (`AndroidApp/app/build/outputs/apk/debug/app-debug.apk`,
-> ~66 MB). It has not yet been runtime-tested on a physical phone in this
-> workspace (no device was attached, and the only emulator is x86_64 while the
-> native model is arm64-only). See `TODO.md` for the exact verification
-> checklist.
+> **Status:** the code compiles, 41 unit tests pass, Android lint passes with no
+> errors, and a debug APK is produced
+> (`AndroidApp/app/build/outputs/apk/debug/app-debug.apk`, ~66 MB). It has not
+> yet been runtime-tested on a physical phone in this workspace (no device was
+> attached, and the only emulator is x86_64 while the native model is arm64-only).
+> See `TODO.md` for the exact verification checklist and section 6 for wireless
+> install steps.
 
 ---
 
@@ -26,10 +27,13 @@ apps and payment buttons.
 | Speech output | Android TTS, Indian English when available, rate 0.85; can be muted |
 | Phone control | Open any installed app, tap text, type text, back, home, scroll, read screen |
 | Messaging | WhatsApp send with a yes/no confirmation, chat-title verification, message-box detection and Send-button detection |
-| Calls | Contact lookup + `ACTION_CALL` (or `ACTION_DIAL` if permission denied), answer/decline via Accessibility on the in-call UI |
+| Calls | Contact lookup with ambiguity prompt ("which Krishna?"), `ACTION_CALL` (or `ACTION_DIAL` if permission denied), answer/decline via Accessibility on the in-call UI |
+| Clock | Set alarms and timers through the system clock app (no screen automation) |
+| Media & volume | Play/pause/next/previous via media keys; set music/ring/alarm volume by percentage |
+| Notifications | Optional notification access reads recent notifications aloud, with automatic redaction of OTPs, passwords, banking alerts and short bare codes |
 | Search | Google search and YouTube search, plus opening an nth search result |
-| Safety | Central `ActionPolicy`, sensitive-package blocking, password-field refusal, payment-screen detection, destructive-action confirmation, locked-device blocking, audit log |
-| UI | Home screen with service/model/accessibility status, last heard command, last action, settings toggles and recent activity |
+| Safety | Central `ActionPolicy`, sensitive-package blocking (built-in + asset list), password-field refusal, PIN-pad/OTP screen detection, payment-screen detection, destructive-action confirmation, locked-device blocking, notification Yes/No buttons, audit log |
+| UI | Home screen with service/model/accessibility status, last heard command, last action, settings toggles, Groq key test, notification-access onboarding, activity log, and a Quick Settings tile |
 | Settings | Groq on/off, wake-word required, calls on/off, speak replies on/off (SharedPreferences) |
 | Logging | Local-only rolling audit log (file + in-memory), no uploads |
 
@@ -109,11 +113,16 @@ same list.
 | `click_text` | `text` | AUTO → policy | Exact/partial/fuzzy match, scroll, search fallback, skips ImageViews |
 | `type_text` | `text` | AUTO → policy | Focused field first, password/OTP fields refused |
 | `send_whatsapp_message` | `contact`, `message` | CONFIRM | Verifies chat before typing; uses WhatsApp's `entry`/`send` IDs |
-| `call_contact` | `name_or_number` | CONFIRM | Contacts lookup + `ACTION_CALL`, `ACTION_DIAL` fallback |
+| `call_contact` | `name_or_number` | CONFIRM | Contacts lookup; asks which person when a name is ambiguous |
 | `answer_call` | — | AUTO | Clicks Answer on the in-call UI |
 | `decline_call` | — | AUTO | Clicks Decline/End call |
 | `web_search` | `query` | AUTO | Opens Google in the browser |
 | `youtube_search` | `query` | AUTO | Opens YouTube results |
+| `set_alarm` | `hour`, `minute`, `label?` | AUTO | `AlarmClock.ACTION_SET_ALARM`, 24-hour |
+| `set_timer` | `seconds`, `label?` | AUTO | `AlarmClock.ACTION_SET_TIMER` |
+| `media_control` | `action` | AUTO | play/pause/next/previous/stop via media keys |
+| `set_volume` | `level`, `stream?` | AUTO | 0–100 %, music/ring/alarm/call |
+| `read_notifications` | `count?` | AUTO | Reads only notifications that pass the redaction policy |
 | `read_screen` | `max_lines` | AUTO | Refuses sensitive screens |
 | `open_search_result` | `index` | CONFIRM | Clicks the nth result |
 | `press_back` | — | AUTO | Global back |
@@ -141,15 +150,26 @@ the accessibility service re-checks dangerous cases at execution time.
 - **Password fields:** `AccessibilityNodeInfo.isPassword`, or input type
   `TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`,
   `NUMBER_VARIATION_PASSWORD`.
+- **Custom PIN / OTP pads:** a screen with a password field or eight or more
+  clickable single-digit buttons *plus* text such as "Enter PIN", "Enter
+  4-digit", "App lock", "Enter passcode" is treated as a secret-entry screen and
+  July refuses every tap and every type on it. A plain calculator keypad is not
+  blocked.
 - **Sensitive packages:** exact list (Google Pay, PhonePe, Paytm, Samsung Pay,
-  PayPal, BHIM, CRED, Razorpay, Stripe, …) plus package-name fragments
-  (`bank`, `upi`, `wallet`, `finance`, `broker`, `trading`, …).
+  PayPal, BHIM, CRED, Razorpay, Stripe, Zerodha, Groww, …) plus package-name
+  fragments (`bank`, `upi`, `wallet`, `finance`, `broker`, `trading`, …) plus
+  everything in `assets/protected_packages.txt` (~90 Indian bank, UPI, wallet and
+  broker packages, including prefix rules).
 - **Sensitive screens:** visible text containing `enter UPI PIN`, `enter OTP`,
   `CVV`, `card number`, `passcode`, `verification code`, `confirm password`,
   `amount to pay`, etc. (single strong phrase or two weaker ones).
 - **Payment buttons:** `pay`, `pay now`, `pay ₹…`, `transfer`, `send money`,
   `place order`, `buy now`, `checkout`, `add beneficiary`, `scan QR`, etc.
 - **Locked device:** every action except answering/declining a call.
+- **Notification content:** whole-word matching on `otp`, `password`, `pin`,
+  `cvv`, `aadhaar`, `ifsc`, …; any notification from a protected package; and a
+  short message that is mostly a 4–8 digit number (unless it looks like an order
+  or booking reference). Rejected notifications never enter the in-memory list.
 
 ### Confirmations
 
@@ -158,6 +178,11 @@ the accessibility service re-checks dangerous cases at execution time.
 - Destructive or security-sensitive taps: delete, uninstall, clear data, reset,
   logout, disable, install, allow/grant, confirm/authorize/approve, etc.
 - Any action whose model confidence is below 0.7.
+- Ambiguous contact names: July asks "I found Krishna SRM, Krishna Home. Which
+  one?" and accepts a name or "the first one".
+
+Every confirmation is spoken **and** shown as Yes/No buttons on the ongoing
+notification, so muting speech cannot make July act without visible feedback.
 
 ### Auditing
 
@@ -180,19 +205,25 @@ JulyAssistant/
 │       ├── AndroidManifest.xml
 │       ├── assets/needle3.cact       (~34 MB text/tool model)
 │       ├── assets/whistle.cact       (~1.7 MB speech model)
+│       ├── assets/protected_packages.txt  editable never-touch app list
 │       ├── cpp/                      ← JNI bridge + libneedle.a
 │       ├── java/com/july/assistant/
 │       │   ├── MainActivity.kt           home screen
 │       │   ├── AssistantService.kt       mic, brains, orchestration
 │       │   ├── JulyAccessibilityService.kt  tapping/typing/reading
+│       │   ├── JulyNotificationListener.kt  filtered notification reader
+│       │   ├── JulyTileService.kt        Quick Settings tile
 │       │   ├── ActionPolicy.kt            the security gate
+│       │   ├── NotificationPolicy.kt      notification redaction rules
 │       │   ├── ToolRegistry.kt            tool list + schemas
 │       │   ├── AppSettings.kt             persisted toggles
 │       │   ├── AssistantState.kt          live UI state
 │       │   ├── AuditLog.kt                local activity log
-│       │   ├── ContactsHelper.kt          phone-number lookup
+│       │   ├── ContactsHelper.kt          contact lookup + disambiguation
+│       │   ├── ProtectedApps.kt           loads protected_packages.txt
+│       │   ├── GroqHealth.kt              key/network test
 │       │   ├── NeedleBridge.kt            JNI declarations
-│       │   └── JulyApp.kt                 initialises settings/log
+│       │   └── JulyApp.kt                 initialises settings/log/list
 │       └── res/xml/accessibility_service_config.xml
 ├── models/needle-android/           ← original model downloads / CLI
 ├── cactus/                          ← upstream Cactus SDK (reference only)
@@ -246,24 +277,76 @@ It is read at build time into `BuildConfig.GROQ_API_KEY`, is excluded by
 extracted by anyone who has the APK — do not share the APK.** Rotate the key if
 it leaks. Turn the cloud brain off in the UI to stay fully offline.
 
-### Install on the phone
+### Install on the phone (wireless ADB)
 
-1. Enable Developer options → USB debugging, connect USB, accept the prompt.
-2. `adb install -r AndroidApp/app/build/outputs/apk/debug/app-debug.apk`
-3. Open **July Assistant** and grant microphone, notifications, contacts and
-   phone permissions.
-4. Tap **Open accessibility settings**, enable **July Assistant Access**, and
-   return to the app. The status chip should turn to "Accessibility on".
-5. Say **"Hey July, open WhatsApp"** (or with the wake-word toggle off, just
-   **"open WhatsApp"**).
-6. Disable battery optimisation for July if your phone kills background apps.
+USB is not required. Android 11+ supports pairing over Wi-Fi from Developer
+options, and everything below is done from PowerShell.
+
+1. **Prepare the phone**
+   - Settings → About phone → tap *Build number* 7 times.
+   - Settings → Developer options → enable **Wireless debugging**.
+   - Keep the phone and PC on the **same Wi-Fi network** (not guest Wi-Fi, not a
+     VPN-only network).
+2. **Pair** (one time per network, or after revoking authorisation)
+   - On the phone: Developer options → Wireless debugging → **Pair device with
+     pairing code**. It shows an IP:port and a 6-digit code, e.g.
+     `192.168.1.42:37105` and `123456`.
+   - On the PC:
+     ```powershell
+     $adb = 'E:\Android\Sdk\platform-tools\adb.exe'
+     & $adb pair 192.168.1.42:37105
+     # it prompts: Enter pairing code:
+     # type 123456 and press Enter
+     ```
+3. **Connect** (the port is different from the pairing port)
+   - On the phone, the main Wireless debugging screen shows
+     `IP address & Port`, e.g. `192.168.1.42:41234`.
+   - On the PC:
+     ```powershell
+     & $adb connect 192.168.1.42:41234
+     & $adb devices
+     ```
+     You should see `192.168.1.42:41234   device`. If it says
+     `unauthorized`, unlock the phone and accept the "Allow USB debugging?"
+     dialog. If it says `offline`, run `& $adb disconnect` then connect again
+     (the port changes whenever Wireless debugging is turned off and on).
+4. **Install and launch**
+   ```powershell
+   & $adb -s 192.168.1.42:41234 install -r "E:\AndroidProjects\JulyAssistant\AndroidApp\app\build\outputs\apk\debug\app-debug.apk"
+   & $adb -s 192.168.1.42:41234 shell monkey -p com.july.assistant -c android.intent.category.LAUNCHER 1
+   ```
+5. **Watch the logs while you test**
+   ```powershell
+   & $adb -s 192.168.1.42:41234 logcat -v time JulyAssistant:V JulyAccessibility:V JulyNotifications:V ProtectedApps:V AndroidRuntime:E *:S
+   ```
+6. **In the app**
+   - Grant microphone, notifications, contacts and phone permissions.
+   - Tap **Open accessibility settings**, enable **July Assistant Access**, go back.
+   - Optional: tap **Open notification access settings**, enable **July reads
+     notifications**.
+   - Optional: add the **July Assistant** Quick Settings tile.
+   - Tap **Start listening**. The model takes a few seconds to load on first run.
+7. Disable battery optimisation for July if your phone kills background apps
+   (Settings → Apps → July Assistant → Battery → Unrestricted).
+
+Useful extras:
+
+```powershell
+& $adb disconnect 192.168.1.42:41234           # drop the wireless link
+& $adb -s 192.168.1.42:41234 shell pm clear com.july.assistant   # reset settings/logs
+```
+
+USB still works if you prefer: enable USB debugging, connect the cable, accept
+the prompt, then use the same `adb install` command without `-s <serial>`.
 
 ### Common build problems
 
 - **`JAVA_HOME is not set`** → run the export line above.
-- **`jlink executable …vscode… does not exist`** → the JDK toolchain picked the
-  VS Code JRE. `gradle.properties` pins the correct JDK with
-  `org.gradle.java.installations.paths`; keep it.
+- **`jlink executable …vscode… does not exist`** → Gradle picked the VS Code
+  JRE. `gradle.properties` pins the correct JDK and Gradle auto-detection is
+  off. Also make sure `AndroidApp/gradle/gradle-daemon-jvm.properties` does not
+  exist: that file lets Gradle auto-provision another JDK 25 and ignore the
+  pinned one. It is gitignored, so delete it if it reappears.
 - **Out of memory** → the Gradle daemon is capped at 2 GB; close other apps or
   lower `org.gradle.jvmargs`.
 
@@ -271,15 +354,23 @@ it leaks. Turn the cloud brain off in the UI to stay fully offline.
 
 ## 7. Usage examples
 
+``` 
+Open Instagram
+Message Krishna on WhatsApp saying I will be late
+Call Amma
+Answer the call
+Set an alarm for 7:30
+Set a timer for 10 minutes
+Pause the music
+Set volume to 40 percent
+Read my notifications
+Search YouTube for lo-fi beats
+Read the screen
+Stop
 ```
-"Hey July, open Instagram"
-"Hey July, message Krishna on WhatsApp saying I will be late"
-"Hey July, call Amma"
-"Hey July, answer the call"
-"Hey July, search YouTube for lo-fi beats"
-"Hey July, read the screen"
-"Hey July, stop"
-```
+
+With the "Require Hey July" setting off (the default), speak the command
+directly. Turn it on to require "Hey July, …" first.
 
 WhatsApp sending always asks first:
 
@@ -297,7 +388,9 @@ message and press Send.
 - With Groq enabled, only the recognised **text** of the command (and up to
   three previous text exchanges) is sent over HTTPS. No audio, screen text,
   notifications or contacts are sent.
-- Audit logs and settings are local files.
+- Notifications stay on the phone. July keeps at most 30 filtered entries in
+  memory and never uploads, edits or dismisses them.
+- Audit logs, settings and the protected-app list are local files/assets.
 - `android:allowBackup="false"`.
 - The app never records while it is speaking and never records without the
   visible foreground notification.
@@ -309,10 +402,14 @@ message and press Send.
 - Runtime behaviour is unverified on a real phone in this workspace.
 - `type_text` falls back to the last visible editable field when nothing is
   focused; this is convenient but can target the wrong box in unusual layouts.
-- Custom PIN pads made of individual digit buttons are not detected as password
-  fields; screen-keyword detection is the fallback.
+- Custom PIN pads are detected by combining digit-button counts with screen
+  keywords. A pad with no label and no password field can still slip through;
+  the package-level blocks are the backstop.
 - WhatsApp UI changes can break the `entry`/`send` view-id assumptions; the
   code then fails safely with a spoken message.
+- Notification redaction is keyword- and pattern-based. A code phrased without
+  any of the usual words could be read aloud; the notifications list is
+  in-memory only and never uploaded.
 - Wake word is regex-based, not a dedicated keyword spotter, so it can wake on
   "in July" and can miss a quiet "Hey July".
 - Continuous listening costs battery; there is no press-to-talk mode yet.

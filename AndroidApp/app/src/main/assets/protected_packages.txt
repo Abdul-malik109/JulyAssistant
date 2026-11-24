@@ -1,0 +1,79 @@
+# Packages July must never interact with.
+#
+# Loaded at app start by ProtectedApps.kt and merged with the built-in list in
+# ActionPolicy.kt. One package per line. A '#' starts a comment. Package names
+# are matched exactly; a line ending in '.*' matches a prefix.
+#
+# Keep this list to apps that move money, hold credentials, or manage trading.
+# Do not add ordinary social, messaging or media apps.
+
+# ---- UPI / wallets ----
+com.google.android.apps.nbu.paisa.user
+com.google.android.apps.walletnfcrel
+com.phonepe.app
+net.one97.paytm
+in.org.npci.upiapp
+com.mobikwik_new
+com.freecharge.android
+com.dreamplug.androidapp
+com.razorpay.payments.app
+com.stripe.android.dashboard
+com.paypal.android.p2pmobile
+com.myairtelapp
+com.jio.myjio
+com.samsung.android.spay
+com.samsung.android.spayfw
+
+# ---- Indian banks ----
+com.sbi.lotusintouch
+com.sbi.SBIFreedomPlus
+com.sbibanking.*
+com.hdfcbank.*
+com.icicibank.*
+com.axis.mobile
+com.axisbank.*
+com.kotak.*
+com.msf.kbank.*
+com.idfcfirstbank.*
+com.idfc.*
+com.jpmc.*
+com.rbl.*
+com.yesbank.*
+com.indusind.*
+com.federalbank.*
+com.bandhanbank.*
+com.unionbankofindia.*
+com.bankofbaroda.*
+com.pnb.*
+com.canarabank.*
+com.ucobank.*
+com.dbs.in.*
+com.citi.*
+com.sc.com.*
+com.hsbc.*
+com.standardchartered.*
+com.jio.jiopaytmg.*
+com.jupiter.bankapp
+com.fi.money
+com.slice.*
+com.epi.money
+com.payzapp.*
+com.cred.club
+
+# ---- brokers / trading / mutual funds ----
+com.zerodhatech.kite
+com.zerodhatech.trade
+com.groww.*
+com.kuvera.android
+com.nextbillion.groww
+com.upstox.*
+com.angelbroking.*
+com.motilal.*
+com.icicidirect.*
+com.kotaksecurities.*
+com.sharekhan.*
+com.indiabulls.*
+com.paytmmoney.*
+com.groww.in
+com.mfcentral.*
+com.msf.*
