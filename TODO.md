@@ -94,6 +94,19 @@ have · **P3** later.
   prefer Google TTS when installed; retry voice selection until the engine
   publishes its voice list; log speech-engine choice, heard text, tool calls and
   clock-intent failures for easier diagnosis.
+- **Short-name guard (`Names.kt`)**: a saved contact literally named `T` or `EB`
+  no longer scores against unrelated long words. Previously "call Jawan"
+  matched `T`/`EB` through shared letters and July asked which one; regression
+  tests in `NamesTest`. Names of three or more letters still match fuzzily.
+- **Jarvis manner and pace**: speech rate 0.96 → 0.88; replies phrased calmly
+  and briefly ("Very well, sir.", "Connecting you to X, sir.", "Shall I proceed,
+  sir?"); Groq prompt keeps the same tone in English and Tamil.
+- **Tamil out, not just in**: every reply is checked for Tamil script and the
+  TTS language is switched per utterance (Tamil voice when installed, then back
+  to Indian English).
+- **Automatic transcript**: every recognised phrase (`heard`) and every spoken
+  reply (`july`) is written to the local audit log; the home screen's
+  **Conversation** card shows them as "You:" / "July:" with a Clear button.
 
 ---
 
@@ -158,12 +171,18 @@ Then check, in order:
    - Save three contacts `Sai SRM`, `Sai MGCV`, `Sai CARE`; say "call Sai" →
      July lists all three; answer "Sai MGCV" and "the second one".
    - Say a name with a Tamil pronunciation and confirm the alias still matches.
+   - Save short contacts `T` and `EB`, then say "call Jawan" → July must dial
+     Jawan and **not** offer T or EB.
 9. **Voice and language**
    - First sentence is not slow (engine pre-warmed).
-   - Voice is female and the pace stays even between prompts.
-   - Switch Speech language → Tamil, say a simple Tamil command with Groq on.
+   - Voice is female and the pace stays even between prompts, and slower than
+     the old build (Jarvis pace).
+   - Switch Speech language → Tamil, say a simple Tamil command with Groq on;
+     July must **speak** the Tamil reply in Tamil.
    - Switch to Both and mix Tamil + English in one sentence.
    - Turn Phone speech recognition off → Whistle drives the mic again.
+   - The home screen **Conversation** card shows the last "You:" and "July:"
+     lines without anything being typed.
 10. **Long commands**
     - One breath: "go to WhatsApp and send Krishna saying I will be late on
       Monday" → opens the chat and sends.

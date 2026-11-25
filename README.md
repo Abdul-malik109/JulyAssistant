@@ -24,10 +24,10 @@ apps and payment buttons.
 | Speech input | Two engines: Android's speech recogniser (better Indian accents, English/Tamil, longer sentences) and the bundled offline `whistle.cact` model. Falls back automatically if the phone's service is missing |
 | Wake word | Optional `"Hey July"` gate (regex variants) plus command-verb wake (`open`, `click`, `send`, `call`, `search`, …); can be turned off for always-listening |
 | Intent brain | Groq `openai/gpt-oss-120b` with a full tool schema (English, Tamil and Tanglish), falling back to the on-device `needle3.cact` model |
-| Speech output | Android TTS with the best installed Indian English female voice, network voices when available, rate 0.96; can be muted |
+| Speech output | Android TTS with the best installed Indian English female voice, network voices when available, Jarvis pace (rate 0.88), and a calm "sir" manner; switches to a Tamil voice when the reply is Tamil; can be muted |
 | Phone control | Open any installed app, tap text, type text, back, home, scroll, read screen; asks when two installed apps score almost the same |
 | Messaging | WhatsApp send with a yes/no confirmation, chat-title verification, message-box detection and Send-button detection |
-| Contacts | Your own "My people" alias list (`Sudhar-son \| sudharson, sudhar son`), fuzzy matching that ignores hyphens/case/accents, and a spoken "which one?" list when several contacts share a name (Sai SRM / Sai MGCV / Sai CARE) |
+| Contacts | Your own "My people" alias list (`Sudhar-son \| sudharson, sudhar son`), fuzzy matching that ignores hyphens/case/accents, and a spoken "which one?" list when several contacts share a name (Sai SRM / Sai MGCV / Sai CARE). One- and two-letter saved names never match unrelated long words |
 | Calls | Contact lookup with ambiguity prompt, `ACTION_CALL` (or `ACTION_DIAL` if permission denied), answer/decline via Accessibility on the in-call UI |
 | Clock | Alarms and timers parsed locally (no model arithmetic) and set through the system clock app, with explicit OEM clock-package fallbacks |
 | Multi-step | Long commands are split ("open WhatsApp **then** click Krishna **then** send him …"), and "him/her" resolves to the chat just opened |
@@ -35,9 +35,9 @@ apps and payment buttons.
 | Notifications | Optional notification access reads recent notifications aloud, with automatic redaction of OTPs, passwords, banking alerts and short bare codes |
 | Search | Google search and YouTube search, plus opening an nth search result |
 | Safety | Central `ActionPolicy`, sensitive-package blocking (built-in + asset list), password-field refusal, PIN-pad/OTP screen detection, payment-screen detection, destructive-action confirmation, locked-device blocking, notification Yes/No buttons, audit log |
-| UI | Home screen with service/model/accessibility status, last heard command, last action, settings toggles, My people editor, Groq key test, notification-access onboarding, activity log, and a Quick Settings tile |
+| UI | Home screen with service/model/accessibility status, last heard command, last action, settings toggles, My people editor, Groq key test, notification-access onboarding, a **Conversation** card showing "You:" / "July:" lines, full activity log, and a Quick Settings tile |
 | Settings | Groq on/off, wake word, calls, speak replies, natural female voice, phone speech recognition, speech language (English / Tamil / Both), My people list |
-| Logging | Local-only rolling audit log (file + in-memory), no uploads |
+| Logging | Local-only rolling audit log (file + in-memory) that automatically records every recognised phrase and every spoken reply; no uploads |
 
 ---
 
@@ -400,6 +400,18 @@ WhatsApp sending always asks first:
 
 Only then does July open WhatsApp, find the chat, verify the title, type the
 message and press Send.
+
+### How July speaks
+
+July answers the way Jarvis would — calm, brief and addressed to "sir"
+("Very well, sir.", "Connecting you to Krishna, sir.", "Shall I proceed, sir?").
+Speech rate is 0.88, slower than a normal assistant. When your words are Tamil,
+the reply is Tamil and July switches the TTS voice to Tamil for that sentence,
+then back to Indian English.
+
+Every recognised phrase and every spoken reply is saved automatically on the
+phone. The home screen's **Conversation** card shows them as "You:" / "July:"
+lines — nothing needs to be typed. The full list is in the Activity card.
 
 ---
 
