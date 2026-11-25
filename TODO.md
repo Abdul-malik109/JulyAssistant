@@ -87,6 +87,13 @@ have · **P3** later.
   silently picking one; 1–2 character app queries are refused.
 - Groq system prompt now understands English, Tamil and Tanglish and is told to
   emit one tool call per step for long commands.
+- **Log review fixes (Samsung phone)**: declared
+  `com.android.alarm.permission.SET_ALARM` (every alarm was being rejected);
+  added `<queries>` for `RecognitionService`, TTS engines, alarm/timer intents
+  and clock packages (Android 11+ visibility hid the phone's recogniser);
+  prefer Google TTS when installed; retry voice selection until the engine
+  publishes its voice list; log speech-engine choice, heard text, tool calls and
+  clock-intent failures for easier diagnosis.
 
 ---
 

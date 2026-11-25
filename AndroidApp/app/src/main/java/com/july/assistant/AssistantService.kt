@@ -92,6 +92,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var systemAsrFailures = 0
     @Volatile private var systemAsrRunning = false
     private var lastSettings: Settings? = null
+    private var preferredEngine: String? = null
+    private var fellBackToSystemTts = false
 
     private val groqHistory = ArrayDeque<JSONObject>()
 
@@ -116,7 +118,13 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         MyPeople.init(this)
         ProtectedApps.load(this)
         createChannel()
-        tts = TextToSpeech(this, this)
+        preferredEngine = if (isPackageInstalled("com.google.android.tts")) {
+            "com.google.android.tts"
+        } else {
+            null
+        }
+        tts = preferredEngine?.let { TextToSpeech(this, this, it) } ?: TextToSpeech(this, this)
+        Log.d(TAG, "TTS engine requested: ${preferredEngine ?: "system default"}")
         AssistantState.serviceRunning.value = true
         AssistantState.modelsReady.value = modelReady
         scope.launch(Dispatchers.IO) { loadModel() }
@@ -272,11 +280,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
+            if (!fellBackToSystemTts && preferredEngine != null) {
+                fellBackToSystemTts = true
+                Log.w(TAG, "Preferred TTS engine failed; using the system default")
+                runCatching { tts.shutdown() }
+                tts = TextToSpeech(this, this)
+                return
+            }
             Log.e(TAG, "TTS init failed")
             return
         }
         ttsReady = true
-        applyVoice(AppSettings.state.value.naturalVoice)
+        // Voice lists are often empty for a few hundred ms after binding.
+        main.postDelayed({ applyVoice(AppSettings.state.value.naturalVoice) }, 500)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { main.post { speechFinished() } }
@@ -294,25 +310,38 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
      * Network voices sound markedly more human; when the user turns
      * "Natural voice" off we stay on the offline voices instead.
      */
-    private fun applyVoice(preferNetwork: Boolean) {
+    private fun applyVoice(preferNetwork: Boolean, attempt: Int = 0) {
         if (!ttsReady) return
         val indian = Locale.forLanguageTag("en-IN")
         runCatching {
             tts.language = if (tts.isLanguageAvailable(indian) >= 0) indian else Locale.US
         }
-        val chosen = runCatching {
-            tts.voices
-                ?.filter { it.locale.language == "en" }
-                ?.map { voice -> voice to voiceScore(voice, preferNetwork) }
-                ?.filter { it.second > 0 }
-                ?.maxByOrNull { it.second }
-                ?.first
-        }.getOrNull()
+        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+        if (voices.isEmpty() && attempt < 10) {
+            main.postDelayed({ applyVoice(preferNetwork, attempt + 1) }, 400)
+            return
+        }
+        val chosen = voices
+            .filter { it.locale.language == "en" }
+            .map { voice -> voice to voiceScore(voice, preferNetwork) }
+            .filter { it.second > 0 }
+            .maxByOrNull { it.second }
+            ?.first
         if (chosen != null) runCatching { tts.voice = chosen }
         tts.setPitch(1.0f)
         tts.setSpeechRate(0.96f)
-        Log.d(TAG, "TTS voice: ${chosen?.name ?: "default"} (${chosen?.locale ?: "system"})")
+        Log.d(TAG, "TTS engine=${preferredEngine ?: "default"} voices=${voices.size} " +
+            "chosen=${chosen?.name}/${chosen?.locale}")
+        if (voices.isNotEmpty() && chosen == null) {
+            Log.w(TAG, "No English voice scored; voices=" +
+                voices.take(8).joinToString { "${it.name}/${it.locale}" })
+        }
     }
+
+    private fun isPackageInstalled(pkg: String): Boolean = runCatching {
+        packageManager.getPackageInfo(pkg, 0)
+        true
+    }.getOrDefault(false)
 
     private fun voiceScore(voice: Voice, preferNetwork: Boolean): Int {
         var score = 0
@@ -449,9 +478,20 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     /** Chooses Android's recogniser (better accents/Tamil) or bundled Whistle. */
     private fun startListeningSource() {
-        if (AppSettings.state.value.useSystemSpeech && SpeechRecognizer.isRecognitionAvailable(this)) {
+        val useSystem = AppSettings.state.value.useSystemSpeech
+        val available = SpeechRecognizer.isRecognitionAvailable(this)
+        Log.d(
+            TAG,
+            "Speech input: system=$useSystem available=$available " +
+                "language=${AppSettings.state.value.speechLanguage}"
+        )
+        if (useSystem && available) {
             startSystemListening()
         } else {
+            if (useSystem) {
+                AssistantState.error.value =
+                    "Phone speech service not found; using July's offline model."
+            }
             startCapture()
         }
     }
@@ -760,6 +800,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         AssistantState.lastHeard.value = text
         AuditLog.add("heard", text)
+        Log.d(TAG, "Heard: $text")
         // Fresh speech replaces any half-finished multi-step command.
         queuedSteps.clear()
         lastContactName = null
@@ -993,6 +1034,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         val calls = parseCalls(root.optJSONArray("function_calls"))
             .sortedBy { if (it.first == "open_app") 0 else 1 }
+        Log.d(TAG, "Tool calls: " + calls.joinToString { it.first })
         val confidence = root.optDouble("confidence", 0.0)
 
         if (!root.optBoolean("success", true) || calls.isEmpty()) {
@@ -1560,7 +1602,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
      */
     private fun startClockIntent(intent: Intent): Boolean {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { startActivity(intent); true }.getOrDefault(false)) return true
+        val direct = runCatching { startActivity(intent); true }
+        if (direct.isSuccess) return true
+        Log.w(TAG, "Clock intent failed: ${direct.exceptionOrNull()?.message}")
         for (pkg in CLOCK_PACKAGES) {
             val installed = runCatching {
                 packageManager.getPackageInfo(pkg, 0)
@@ -1568,7 +1612,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }.getOrDefault(false)
             if (!installed) continue
             val targeted = Intent(intent).setPackage(pkg)
-            if (runCatching { startActivity(targeted); true }.getOrDefault(false)) return true
+            val explicit = runCatching { startActivity(targeted); true }
+            if (explicit.isSuccess) return true
+            Log.w(TAG, "Clock package $pkg failed: ${explicit.exceptionOrNull()?.message}")
         }
         return false
     }
