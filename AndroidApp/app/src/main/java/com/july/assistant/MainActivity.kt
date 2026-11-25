@@ -170,6 +170,8 @@ private fun Home(
     val action by AssistantState.lastAction.collectAsState()
     val status by AssistantState.status.collectAsState()
     val hearing by AssistantState.hearing.collectAsState()
+    val ttsWarning by AssistantState.ttsWarning.collectAsState()
+    val ttsVoice by AssistantState.ttsVoice.collectAsState()
     val error by AssistantState.error.collectAsState()
     val settings by AppSettings.state.collectAsState()
     val log by AuditLog.entries.collectAsState()
@@ -179,6 +181,7 @@ private fun Home(
     var keyInput by remember { mutableStateOf("") }
     var wakeInput by remember { mutableStateOf(settings.customWakePhrase) }
     var keyMessage by remember { mutableStateOf("") }
+    val hasGroqKey = remember(keyMessage, settings.cloudEnabled) { GroqKey.hasAny() }
 
     Column(
         modifier = modifier
@@ -430,8 +433,7 @@ private fun Home(
                     listOf(
                         "en-IN" to "English",
                         "ta-IN" to "Tamil",
-                        "hi-IN" to "Hindi",
-                        "auto" to "Auto"
+                        "auto" to "English + Tamil"
                     ).forEach { (code, label) ->
                         if (settings.speechLanguage == code) {
                             Button(onClick = { AppSettings.update { it.copy(speechLanguage = code) } }) {
@@ -445,6 +447,52 @@ private fun Home(
                             }
                         }
                     }
+                }
+                Text(
+                    "Tamil commands need the Groq key (or the phone's own Tamil speech " +
+                        "service). Tamil replies also need Tamil voice data installed in " +
+                        "Speech Services by Google.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (settings.speechLanguage == "ta-IN" &&
+                    (!settings.cloudEnabled || !hasGroqKey)
+                ) {
+                    Text(
+                        "Tamil is selected but the cloud brain is off or has no Groq key, " +
+                            "so July can only understand English on-device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { testVoice(context, "en") }) {
+                        Text("English voice", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(onClick = { testVoice(context, "ta") }) {
+                        Text("Tamil voice", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Text(
+                    "Tap a voice button again to hear the next installed voice. " +
+                        "The last one you hear is saved. July prefers female voices automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (ttsVoice.isNotBlank()) {
+                    Text(
+                        "Voice: $ttsVoice",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                }
+                ttsWarning?.let { warning ->
+                    Text(
+                        warning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
 
                 val scope = rememberCoroutineScope()
@@ -853,5 +901,16 @@ private fun shareText(context: Context, text: String) {
         .putExtra(Intent.EXTRA_TEXT, text)
     runCatching {
         context.startActivity(Intent.createChooser(send, "Share July history"))
+    }
+}
+
+/** Asks the service to save the next installed voice and speak a sample. */
+private fun testVoice(context: Context, lang: String) {
+    runCatching {
+        context.startService(
+            Intent(context, AssistantService::class.java)
+                .setAction(AssistantService.ACTION_TEST_VOICE)
+                .putExtra(AssistantService.EXTRA_VOICE_LANG, lang)
+        )
     }
 }

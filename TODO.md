@@ -141,7 +141,14 @@ have · **P3** later.
 - **Brief answers**: trims long spoken replies to the first sentence or two.
 - **Custom wake phrase**: editable; the last word is the name July matches.
 - **Screen-on-only listening**: pauses the mic while the screen is off (battery).
-- **Hindi**: speech-language option, Devanagari detection and Hindi TTS switch.
+- **Tamil voice and recognition**: Hindi removed at the user's request. July now
+  prefers Google's recogniser (better `ta-IN` support), passes
+  `EXTRA_LANGUAGE_PREFERENCE`, handles language/network errors without silently
+  falling back to the English-only model, and says clearly when a Tamil command
+  needs the Groq key. TTS scoring now strongly prefers female voices (Google
+  `#female`, Samsung `f00`, known names); the home screen has **English voice** /
+  **Tamil voice** buttons that cycle through installed voices and save the last
+  one, with a pitch lift if no female Tamil voice is marked.
 - **"Do that again"** replays the previous command.
 - **On-device follow-up memory**: a follow-up containing it/that/him/there gets
   the last two commands as context before the local model.
@@ -255,9 +262,16 @@ Then check, in order:
       "open Chrome" is ignored while the wake gate is on.
     - Turn **Brief answers** on and ask a general question → reply is one or two
       sentences.
-14. **Hindi**
-    - Install Hindi voice data, choose **Hindi** or **Auto**, ask a simple
-      command with Groq on → July answers in Hindi.
+14. **Tamil speech and female voices**
+    - Install **Speech Services by Google** and its Tamil + English (India)
+      voice data.
+    - Choose **Tamil**; the log should say `Recogniser service=Google`.
+    - Say a Tamil command with the Groq key on → July answers in Tamil.
+    - Tap **Tamil voice** repeatedly; confirm one of them is female and that the
+      choice persists after restarting the service.
+    - Turn the cloud brain off and say a Tamil command → July must explain that
+      Tamil needs the Groq key (not fail silently).
+    - Also confirm the English voice is female via **English voice**.
 15. **Crash and finance cards**
     - The crash card is hidden when there is no crash; if the app ever dies, the
       next launch shows the trace and Share works.
@@ -338,8 +352,9 @@ accessibility timing.
     playing") is still open.
 22. ~~Conversation memory for the on-device brain~~ — done: last two commands are
     prepended when the follow-up contains it/that/him/there/again.
-23. ~~Hindi/Hinglish TTS~~ — done: Hindi option, Devanagari detection and Hindi
-    TTS switching.
+23. ~~Hindi/Hinglish TTS~~ — removed per the user: the app is English + Tamil
+    only. Female Tamil voice selection and a voice-cycling test button are part
+    of the current batch.
 24. ~~Home-screen widget~~ — done: `JulyWidgetProvider` Listen/Stop + status.
 25. ~~Custom wake phrase~~ — done.
 26. ~~Verbosity setting~~ — done: **Brief answers**.

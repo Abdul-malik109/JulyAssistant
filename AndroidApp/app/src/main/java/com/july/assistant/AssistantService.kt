@@ -9,6 +9,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -145,7 +146,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             AppSettings.state.collect { settings ->
                 val previous = lastSettings
                 lastSettings = settings
-                if (ttsReady) applyVoice(settings.naturalVoice)
+                // Only re-pick the English voice when that setting actually
+                // changed; otherwise a Tamil selection would be reset to English
+                // on every unrelated settings update.
+                if (ttsReady && (previous == null || previous.naturalVoice != settings.naturalVoice)) {
+                    applyVoice(settings.naturalVoice)
+                }
                 if (previous != null && isReady &&
                     (previous.useSystemSpeech != settings.useSystemSpeech ||
                         previous.speechLanguage != settings.speechLanguage)
@@ -185,6 +191,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             Log.e(TAG, "Cannot start foreground", e)
             AssistantState.error.value = "Android refused the microphone foreground service."
             stopSelf()
+        }
+        if (intent?.action == ACTION_TEST_VOICE) {
+            val lang = intent.getStringExtra(EXTRA_VOICE_LANG) ?: "en"
+            main.postDelayed({ cycleAndSpeakVoice(lang) }, 300)
         }
         return START_NOT_STICKY
     }
@@ -338,42 +348,141 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     /**
      * Switches the TTS language for one utterance. English replies use the
      * Indian English voice; Tamil replies use a Tamil voice when the engine
-     * has one installed.
+     * has one installed. A voice picked with "Next voice" in the UI wins.
      */
-    private fun applyVoiceFor(locale: Locale, preferNetwork: Boolean) {
+    private fun applyVoiceFor(
+        locale: Locale,
+        preferNetwork: Boolean,
+        forceName: String? = null,
+        attempt: Int = 0
+    ) {
         if (!ttsReady) return
-        val available = runCatching { tts.isLanguageAvailable(locale) >= 0 }.getOrDefault(false)
-        if (!available) {
-            Log.w(TAG, "TTS language unavailable: $locale")
+        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+        if (voices.isEmpty() && attempt < 8) {
+            // The engine can publish its voice list a few hundred ms late.
+            main.postDelayed({ applyVoiceFor(locale, preferNetwork, forceName, attempt + 1) }, 350)
             return
         }
+        val available = runCatching { tts.isLanguageAvailable(locale) >= 0 }.getOrDefault(false)
+        // Some engines return a negative availability code but still expose the
+        // language's voices, so always set the language and inspect the list.
         runCatching { tts.language = locale }
-        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+
         val sameLanguage = voices.filter { it.locale.language == locale.language }
         val exact = sameLanguage.filter {
             it.locale.country.equals(locale.country, ignoreCase = true)
         }
         val pool = exact.ifEmpty { sameLanguage }
-        val chosen = pool.maxByOrNull { voiceScore(it, preferNetwork) }
-        if (chosen != null) runCatching { tts.voice = chosen }
-        activeLocale = chosen?.locale ?: locale
-        tts.setPitch(1.0f)
+        val settings = AppSettings.state.value
+        val saved = if (locale.language == "ta") {
+            settings.voiceNameTamil
+        } else {
+            settings.voiceNameEnglish
+        }
+        val chosen = forceName?.let { name -> pool.firstOrNull { it.name == name } }
+            ?: saved.takeIf { it.isNotBlank() }?.let { name -> pool.firstOrNull { it.name == name } }
+            ?: pool.maxByOrNull { voiceScore(it, preferNetwork) }
+
+        if (chosen == null) {
+            activeLocale = locale
+            if (locale.language == "ta") {
+                AssistantState.ttsWarning.value =
+                    "No Tamil voice is installed. In Speech Services by Google, install Tamil voice data."
+            }
+            Log.w(TAG, "No TTS voice for $locale (available=$available, voices=${voices.size})")
+            return
+        }
+
+        runCatching { tts.voice = chosen }
+        activeLocale = chosen.locale
+        val female = isFemaleVoice(chosen)
+        // If the engine only has an unmarked or male Tamil voice, lift the pitch
+        // slightly so the reply is still feminine rather than a man's voice.
+        tts.setPitch(if (locale.language == "ta" && !female) 1.12f else 1.0f)
         // Jarvis pace: measured and calm, never hurried.
         tts.setSpeechRate(0.88f)
-        Log.d(TAG, "TTS engine=${preferredEngine ?: "default"} voices=${voices.size} " +
-            "chosen=${chosen?.name}/${chosen?.locale}")
+        AssistantState.ttsVoice.value = chosen.name
+        if (locale.language == "ta") {
+            AssistantState.ttsWarning.value = when {
+                !available ->
+                    "Tamil voice data may be missing. Install Tamil in Speech Services by Google."
+                !female ->
+                    "No clearly female Tamil voice was found; using ${chosen.name} with a softer pitch."
+                else -> null
+            }
+        } else {
+            AssistantState.ttsWarning.value = null
+        }
+        Log.d(
+            TAG,
+            "TTS engine=${preferredEngine ?: "default"} voices=${voices.size} " +
+                "available=$available chosen=${chosen.name}/${chosen.locale} female=$female"
+        )
     }
 
     private fun containsTamil(text: String): Boolean =
         text.any { it.code in 0x0B80..0x0BFF }
 
-    private fun containsDevanagari(text: String): Boolean =
-        text.any { it.code in 0x0900..0x097F }
+    /** "Next voice" in the UI: saves the next installed voice and speaks a sample. */
+    private fun cycleAndSpeakVoice(lang: String, attempt: Int = 0) {
+        val tamil = lang == "ta"
+        val locale = Locale.forLanguageTag(if (tamil) "ta-IN" else "en-IN")
+        if (!ttsReady) {
+            if (attempt < 8) {
+                main.postDelayed({ cycleAndSpeakVoice(lang, attempt + 1) }, 500)
+                return
+            }
+            AssistantState.ttsWarning.value = "The voice engine is still starting. Try again in a moment."
+            return
+        }
+        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+        val sameLanguage = voices.filter { it.locale.language == locale.language }
+        val exact = sameLanguage.filter { it.locale.country.equals(locale.country, true) }
+        val pool = exact.ifEmpty { sameLanguage }.sortedBy { it.name }
+        if (pool.isEmpty()) {
+            AssistantState.ttsWarning.value = if (tamil) {
+                "No Tamil voice is installed. Install Tamil voice data in Speech Services by Google."
+            } else {
+                "No English (India) voice is installed."
+            }
+            speak("No ${if (tamil) "Tamil" else "English"} voice is installed, sir.", force = true)
+            return
+        }
+        val settings = AppSettings.state.value
+        val current = if (tamil) settings.voiceNameTamil else settings.voiceNameEnglish
+        val currentIndex = pool.indexOfFirst { it.name == current }
+        val next = pool[(currentIndex + 1).mod(pool.size)]
+        AppSettings.update {
+            if (tamil) it.copy(voiceNameTamil = next.name) else it.copy(voiceNameEnglish = next.name)
+        }
+        applyVoiceFor(locale, settings.naturalVoice, forceName = next.name)
 
-    private fun isPackageInstalled(pkg: String): Boolean = runCatching {
-        packageManager.getPackageInfo(pkg, 0)
-        true
-    }.getOrDefault(false)
+        val sample = if (tamil) {
+            "வணக்கம் சார். நான் ஜூலை. இது தமிழ் குரல்."
+        } else {
+            "Very well, sir. This is the English voice."
+        }
+        AuditLog.add("july", sample)
+        requestAudioFocus()
+        isSpeaking = true
+        onSpeechDone = null
+        tts.speak(sample, TextToSpeech.QUEUE_FLUSH, null, "JulyVoiceTest")
+    }
+
+    private fun isFemaleVoice(voice: Voice): Boolean {
+        val name = voice.name.lowercase(Locale.US)
+        if (name.contains("female") || name.contains("woman")) return true
+        if (FEMALE_VOICE_HINTS.any { name.contains(it) }) return true
+        return FEMALE_SUFFIX.containsMatchIn(name)
+    }
+
+    private fun isMaleVoice(voice: Voice): Boolean {
+        if (isFemaleVoice(voice)) return false
+        val name = voice.name.lowercase(Locale.US)
+        if (name.contains("male")) return true
+        if (MALE_VOICE_HINTS.any { name.contains(it) }) return true
+        return MALE_SUFFIX.containsMatchIn(name)
+    }
 
     private fun voiceScore(voice: Voice, preferNetwork: Boolean): Int {
         var score = 0
@@ -385,19 +494,20 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         if (voice.quality >= Voice.QUALITY_HIGH) score += 12
         if (voice.isNetworkConnectionRequired == preferNetwork) score += 8
+        else if (voice.isNetworkConnectionRequired) score += 2
+        // Female voices are the whole point of this assistant; prefer them even
+        // over a slightly nicer quality tier.
+        if (isFemaleVoice(voice)) score += 18
+        else if (isMaleVoice(voice)) score -= 16
         val name = voice.name.lowercase(Locale.US)
-        // Google's Indian English voice names: ene/enc are female, ena/end male.
-        if (name.contains("female") || name.contains("-ene") || name.contains("-enc") ||
-            name.contains("aditi") || name.contains("veena") || name.contains("kalpana")
-        ) {
-            score += 10
-        }
-        if (name.contains("-ena") || name.contains("-end") || name.contains("male") && !name.contains("female")) {
-            score -= 8
-        }
         if (name.contains("low")) score -= 6
         return score
     }
+
+    private fun isPackageInstalled(pkg: String): Boolean = runCatching {
+        packageManager.getPackageInfo(pkg, 0)
+        true
+    }.getOrDefault(false)
 
     private fun speechFinished() {
         ignoreUntil = SystemClock.elapsedRealtime() + 500
@@ -421,16 +531,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         val settings = AppSettings.state.value
         val natural = settings.naturalVoice
-        // Match the reply language: Tamil in, Tamil out; Hindi in, Hindi out.
-        val target = when {
-            containsTamil(text) -> "ta"
-            containsDevanagari(text) -> "hi"
-            else -> "en"
-        }
+        // Match the reply language: Tamil in, Tamil out; otherwise Indian English.
+        val target = if (containsTamil(text)) "ta" else "en"
         if (activeLocale?.language != target) {
             when (target) {
                 "ta" -> applyVoiceFor(Locale.forLanguageTag("ta-IN"), natural)
-                "hi" -> applyVoiceFor(Locale.forLanguageTag("hi-IN"), natural)
                 else -> applyVoice(natural)
             }
         }
@@ -578,14 +683,53 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         runCatching {
             if (systemAsr == null) {
-                systemAsr = SpeechRecognizer.createSpeechRecognizer(this)
-                systemAsr?.setRecognitionListener(systemListener)
+                systemAsr = createBestRecognizer()
             }
             systemAsr?.startListening(buildRecognizerIntent())
         }.onFailure {
             Log.e(TAG, "System speech recogniser failed to start", it)
             fallbackToOfflineSpeech()
         }
+    }
+
+    /**
+     * Google's recognition service understands Tamil far more reliably than
+     * some OEM defaults (Samsung's, for example, often rejects `ta-IN`). Prefer
+     * it when it is installed, with a safe fallback to the phone default.
+     */
+    private fun createBestRecognizer(): SpeechRecognizer? {
+        val component = findGoogleRecognizer()
+        val recognizer = runCatching {
+            if (component != null) {
+                SpeechRecognizer.createSpeechRecognizer(this, component)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(this)
+            }
+        }.getOrElse {
+            Log.w(TAG, "Preferred recogniser failed; using the default", it)
+            SpeechRecognizer.createSpeechRecognizer(this)
+        }
+        recognizer.setRecognitionListener(systemListener)
+        Log.d(TAG, "Recogniser service=${component?.flattenToShortString() ?: "phone default"}")
+        return recognizer
+    }
+
+    /** Finds Google's recogniser even if the component name differs by build. */
+    private fun findGoogleRecognizer(): ComponentName? {
+        val known = ComponentName(
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
+        )
+        if (runCatching { packageManager.getServiceInfo(known, 0) }.isSuccess) return known
+        val services = runCatching {
+            packageManager.queryIntentServices(
+                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0
+            )
+        }.getOrDefault(emptyList())
+        return services.asSequence()
+            .mapNotNull { it.serviceInfo }
+            .firstOrNull { it.packageName.contains("google", ignoreCase = true) }
+            ?.let { ComponentName(it.packageName, it.name) }
     }
 
     /**
@@ -600,11 +744,14 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun buildRecognizerIntent(): Intent {
         val language = AppSettings.state.value.speechLanguage
+        val primary = if (language == "auto") "en-IN" else language
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (language == "auto") "en-IN" else language)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, primary)
+            // Some services honour the preference but ignore EXTRA_LANGUAGE.
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primary)
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 800L)
@@ -635,10 +782,29 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         override fun onError(error: Int) {
             AssistantState.hearing.value = false
             if (!systemAsrRunning) return
+            Log.w(TAG, "Speech error $error (language=${AppSettings.state.value.speechLanguage})")
             when (error) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
                 SpeechRecognizer.ERROR_CLIENT -> {
                     fallbackToOfflineSpeech()
+                    return
+                }
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                    // Do not count this as a generic failure: falling back to the
+                    // bundled English-only model would make Tamil impossible.
+                    AssistantState.error.value =
+                        "This phone's speech service does not support the selected language. " +
+                            "Install Speech Services by Google and its Tamil language data."
+                    main.postDelayed({ beginSystemListen() }, 1500)
+                    return
+                }
+                SpeechRecognizer.ERROR_NETWORK,
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                SpeechRecognizer.ERROR_SERVER -> {
+                    AssistantState.error.value =
+                        "Speech recognition needs internet or the offline language pack."
+                    main.postDelayed({ beginSystemListen() }, 1500)
                     return
                 }
             }
@@ -986,6 +1152,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun processVoiceCommand(text: String) {
         updateStatus("Thinking…")
+        // The on-device Needle model is English-only. Rather than silently
+        // failing, tell the user why a Tamil command needs the cloud brain.
+        val settings = AppSettings.state.value
+        if (containsTamil(text) &&
+            !(settings.cloudEnabled && GroqKey.get().isNotEmpty())
+        ) {
+            AuditLog.add("failed", "Tamil command without the cloud brain")
+            speak(
+                "தமிழ் கட்டளைகளுக்கு Groq தேவை. அமைப்புகளில் Groq விசையைச் சேர்க்கவும்.",
+                force = true
+            ) { afterCommand() }
+            return
+        }
         // Alarms and timers have a fixed grammar; do the clock arithmetic here
         // instead of trusting the model with it.
         LocalCommands.parse(text)?.let { quick ->
@@ -2321,6 +2500,18 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_STOP = "com.july.assistant.STOP"
         const val ACTION_CONFIRM = "com.july.assistant.CONFIRM"
         const val ACTION_CANCEL = "com.july.assistant.CANCEL"
+        const val ACTION_TEST_VOICE = "com.july.assistant.TEST_VOICE"
+        const val EXTRA_VOICE_LANG = "voice_lang"
+
+        // Female-voice hints. Google sometimes appends "#female_1"; Samsung
+        // uses f00/m00; a few engines use short names or a plain token.
+        private val FEMALE_VOICE_HINTS = listOf(
+            "aditi", "veena", "kalpana", "heera", "swara", "ananya", "maya",
+            "tae", "tah"
+        )
+        private val MALE_VOICE_HINTS = listOf("man", "ravi", "kumar", "tag", "tai")
+        private val FEMALE_SUFFIX = Regex("(^|[-_#])f\\d{1,2}([-_#]|$)")
+        private val MALE_SUFFIX = Regex("(^|[-_#])m\\d{1,2}([-_#]|$)")
 
         private const val SAMPLE_RATE = 16000
         private const val FRAME = 320 // 20 ms
@@ -2343,7 +2534,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "Hey July\nJuly\nWhatsApp\nInstagram\nYouTube\nChrome\nCamera\nSettings\n" +
                 "Google\nCall\nMessage\nSearch\nPlay\nOpen\nAlarm\nTimer\nMusic"
 
-        private val WAKE = Regex("\\b(july|julie|julia|jully|joly|juli)\\b")
+        private val WAKE = Regex("\\b(july|julie|julia|jully|joly|juli)\\b|ஜூலை|ஜூலி")
 
         private val COMMAND_START = Regex(
             "^\\s*(open|click|tap|type|send|text|sms|call|message|search|play|read|answer|decline|go|scroll|set|pause|stop|next|previous|navigate|add|remind|turn|torch|whatsapp)\\b"
@@ -2360,16 +2551,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         )
 
         private val STOP_COMMAND = Regex(
-            "^\\s*(stop|stop listening|turn off|shut down|goodbye|bye|bye bye)\\s*[.!]?$"
+            "^\\s*(stop|stop listening|turn off|shut down|goodbye|bye|bye bye|" +
+                "நிறுத்து|போதும்)\\s*[.!]?$"
         )
 
         private val YES_WORDS = setOf(
             "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm",
-            "correct", "please", "do", "go", "ahead", "send"
+            "correct", "please", "do", "go", "ahead", "send",
+            "ஆம்", "ஆமாம்", "சரி", "ஒப்பு", "அனுப்பு"
         )
 
         private val NO_WORDS = setOf(
-            "no", "nope", "nah", "cancel", "stop", "don't", "dont", "not", "never"
+            "no", "nope", "nah", "cancel", "stop", "don't", "dont", "not", "never",
+            "இல்லை", "வேண்டாம்", "ரத்து", "நிறுத்து"
         )
 
         private val ALLOWED_APPS = mapOf(
@@ -2406,9 +2600,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             create_calendar_event for appointments, navigate_to for maps,
             media_control for playback, system_control for Wi-Fi/Bluetooth/Do Not
             Disturb/torch, and web_search / youtube_search for searches.
-            The user may speak English, Tamil, Hindi, or a mix (Tanglish/Hinglish).
-            Understand either language. If the user speaks Tamil, reply in Tamil; if
-            Hindi, reply in Hindi; if they mix, reply in the same mix. Keep the
+            The user may speak English, Tamil, or Tanglish (a Tamil/English mix).
+            Understand either language. If the user speaks Tamil, reply in Tamil;
+            if they mix, reply in the same mix. Always write Tamil in Tamil script
+            (not Latin letters) so the phone can use its Tamil voice. Keep the
             Jarvis tone in every language.
             Convert times to 24-hour hours and minutes. Convert durations to seconds.
             For a long command ("open WhatsApp, then message Krishna saying I am late"),

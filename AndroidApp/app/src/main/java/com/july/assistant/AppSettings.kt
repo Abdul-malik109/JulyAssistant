@@ -15,8 +15,11 @@ data class Settings(
     val naturalVoice: Boolean = true,
     /** Use Android's speech recogniser instead of the bundled Whistle model. */
     val useSystemSpeech: Boolean = true,
-    /** "en-IN", "ta-IN", "hi-IN" or "auto" (language detection on Android 13+). */
+    /** "en-IN", "ta-IN" or "auto" (English+Tamil language detection). */
     val speechLanguage: String = "en-IN",
+    /** Exact TTS voice name chosen with the UI, or "" for automatic female pick. */
+    val voiceNameEnglish: String = "",
+    val voiceNameTamil: String = "",
     /** Keep spoken replies to the first sentence when they get long. */
     val briefReplies: Boolean = true,
     /** Describe what July would do without touching the phone. */
@@ -42,6 +45,10 @@ object AppSettings {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
         prefs = p
+        // Hindi was removed; an old saved value must not leave speech stuck on a
+        // language the app no longer offers.
+        val savedLanguage = p.getString("speech_language", "en-IN") ?: "en-IN"
+        val speechLanguage = if (savedLanguage == "hi-IN") "auto" else savedLanguage
         _state.value = Settings(
             cloudEnabled = p.getBoolean("cloud_enabled", true),
             wakeWordRequired = p.getBoolean("wake_required", false),
@@ -49,7 +56,9 @@ object AppSettings {
             speakReplies = p.getBoolean("speak_replies", true),
             naturalVoice = p.getBoolean("natural_voice", true),
             useSystemSpeech = p.getBoolean("system_speech", true),
-            speechLanguage = p.getString("speech_language", "en-IN") ?: "en-IN",
+            speechLanguage = speechLanguage,
+            voiceNameEnglish = p.getString("voice_name_en", "") ?: "",
+            voiceNameTamil = p.getString("voice_name_ta", "") ?: "",
             briefReplies = p.getBoolean("brief_replies", true),
             dryRun = p.getBoolean("dry_run", false),
             customWakePhrase = p.getString("wake_phrase", "hey july") ?: "hey july",
@@ -69,6 +78,8 @@ object AppSettings {
             .putBoolean("natural_voice", next.naturalVoice)
             .putBoolean("system_speech", next.useSystemSpeech)
             .putString("speech_language", next.speechLanguage)
+            .putString("voice_name_en", next.voiceNameEnglish)
+            .putString("voice_name_ta", next.voiceNameTamil)
             .putBoolean("brief_replies", next.briefReplies)
             .putBoolean("dry_run", next.dryRun)
             .putString("wake_phrase", next.customWakePhrase)

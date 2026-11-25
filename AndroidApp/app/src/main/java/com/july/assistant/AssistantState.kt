@@ -18,4 +18,10 @@ object AssistantState {
 
     /** True only between "speech started" and "result/error" from the mic. */
     val hearing = MutableStateFlow(false)
+
+    /** Human-readable note when the requested TTS language/voice is missing. */
+    val ttsWarning = MutableStateFlow<String?>(null)
+
+    /** Voice currently selected, for the settings card. */
+    val ttsVoice = MutableStateFlow("")
 }

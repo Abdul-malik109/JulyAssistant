@@ -41,7 +41,7 @@ apps and payment buttons.
 | Privacy tooling | Groq key typed in the UI and encrypted with an Android Keystore AES-GCM key (a compiled key is only a fallback); local crash log; finance-app drift scan |
 | UI | Home screen with service/model/accessibility status, "hearing you" chip, last heard command, last action, settings, My people editor, Groq key editor + test, notification-access onboarding, SMS permission card, finance-drift card, crash card, a **Conversation** card showing "You:" / "July:" lines, full activity log with Share, and a Quick Settings tile |
 | Widget | Home-screen widget with **Listen** / **Stop** and a live status line |
-| Settings | Groq on/off, wake phrase (custom), calls, speak replies, brief answers, dry run, listen-only-screen-on, natural female voice, phone speech recognition, speech language (English / Tamil / Hindi / Auto), My people list |
+| Settings | Groq on/off, wake phrase (custom), calls, speak replies, brief answers, dry run, listen-only-screen-on, natural female voice, phone speech recognition, speech language (English / Tamil / English + Tamil), voice test/next, My people list |
 | Logging | Local-only rolling audit log (200 entries, 7-day retention) that automatically records every recognised phrase and every spoken reply, with manual Share export; no uploads |
 
 ---
@@ -387,6 +387,9 @@ options, and everything below is done from PowerShell.
    - Grant microphone, notifications, contacts and phone permissions.
    - Tap **Open accessibility settings**, enable **July Assistant Access**, go back.
    - Optional: tap **Allow SMS tools** if you want July to send/read texts.
+   - For Tamil: install **Speech Services by Google**, then its English (India)
+     and Tamil voice data. In July choose **Tamil**, then tap **Tamil voice**
+     until you hear a female voice.
    - Optional: tap **Open notification access settings**, enable **July reads
      notifications**.
    - Optional: add the **July Assistant** Quick Settings tile or the home-screen
@@ -466,9 +469,11 @@ Say "call Sai", and when July lists *Sai SRM, Sai MGCV, Sai CARE*, answer
 
 With the "Require Hey July" setting off (the default), speak the command
 directly. Turn it on to require "Hey July, …" first. The wake phrase is editable
-(July listens for its last word, so "hey jarvis" wakes on "jarvis"). For Tamil or
-Hindi, choose the matching language (or **Auto**) under Speech language; Groq is
-needed to understand Tamil/Hindi text and to reply in the same language.
+(July listens for its last word, so "hey jarvis" wakes on "jarvis", and "ஜூலை"
+also wakes it). For Tamil, choose **Tamil** (or **English + Tamil**). Tamil
+commands need the Groq key because the on-device model is English-only. If the
+phone's own recogniser lacks Tamil, install **Speech Services by Google** (July
+prefers it automatically).
 
 WhatsApp sending always asks first:
 
@@ -481,10 +486,13 @@ message and press Send.
 
 July answers the way Jarvis would — calm, brief and addressed to "sir"
 ("Very well, sir.", "Connecting you to Krishna, sir.", "Shall I proceed, sir?").
-Speech rate is 0.88, slower than a normal assistant. When your words are Tamil
-or Hindi, the reply uses that language and July switches the TTS voice for that
-sentence, then back to Indian English. **Brief answers** trims long replies to
-the first sentence or two.
+Speech rate is 0.88, slower than a normal assistant. July prefers the installed
+**female** Indian English voice, and switches to a female Tamil voice when the
+reply is in Tamil. Tamil reply text is written in Tamil script. If the engine has
+no clearly female Tamil voice, July lifts the pitch slightly; use the **Tamil
+voice** button on the home screen to cycle through installed voices and stop on a
+female one (it is saved). **Brief answers** trims long replies to the first
+sentence or two.
 
 Every recognised phrase and every spoken reply is saved automatically on the
 phone. The home screen's **Conversation** card shows them as "You:" / "July:"
@@ -526,9 +534,10 @@ lines — nothing needs to be typed. The full list is in the Activity card.
 - Phone speech recognition depends on the phone's speech service. Without an
   offline language pack it needs data, and some OEMs do not support Tamil.
   July falls back to the bundled English-only model in that case.
-- Tamil and Hindi commands/replies need Groq (or a model that understands them);
-  the on-device Needle model is English-only. Tamil/Hindi TTS needs the matching
-  voice data installed in the phone's TTS engine.
+- Tamil commands/replies need Groq (or a model that understands Tamil); the
+  on-device Needle model is English-only. Tamil TTS needs Tamil voice data
+  installed in the phone's TTS engine. The app prefers Google's speech service,
+  but if it is missing the OEM service may not support `ta-IN`.
 - "Send him …" only works inside one chain after July clicked that chat, or
   after a contact was chosen; a fresh command needs the name again.
 - Two people with the same name are listed only when their saved names differ
