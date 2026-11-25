@@ -58,12 +58,14 @@ class JulyNotificationListener : NotificationListenerService() {
         val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString() ?: ""
-        val text = big.ifBlank {
-            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
-        }
-        if (title.isBlank() && text.isBlank()) return
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+        // Multi-line notifications put the real body (and sometimes a code) in
+        // BIG_TEXT, so both parts must be checked before the notification is
+        // allowed into the in-memory list.
+        val body = NotificationPolicy.combine("", big, text)
+        if (title.isBlank() && body.isBlank()) return
 
-        if (NotificationPolicy.isSensitive(n.packageName, title, text)) {
+        if (NotificationPolicy.isSensitive(n.packageName, title, body)) {
             Log.d(TAG, "Skipped a notification that looks sensitive")
             return
         }
@@ -78,7 +80,7 @@ class JulyNotificationListener : NotificationListenerService() {
                 appName = appName,
                 packageName = n.packageName,
                 title = NotificationPolicy.clean(title),
-                text = NotificationPolicy.clean(text),
+                text = NotificationPolicy.clean(body),
                 at = n.postTime.takeIf { it > 0 } ?: System.currentTimeMillis()
             )
         )

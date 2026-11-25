@@ -4,4 +4,8 @@
     <string name="accessibility_description">Lets July open apps and tap or type by voice, while refusing password, banking and payment screens.</string>
     <string name="notification_listener_label">July reads notifications</string>
     <string name="notification_listener_description">Lets July read recent notifications aloud on request. Codes, passwords and banking alerts are always skipped.</string>
+    <string name="widget_status_listening">July is listening</string>
+    <string name="widget_status_off">July is off</string>
+    <string name="widget_start">Listen</string>
+    <string name="widget_stop">Stop</string>
 </resources>

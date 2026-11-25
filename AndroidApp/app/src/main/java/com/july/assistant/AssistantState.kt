@@ -15,4 +15,7 @@ object AssistantState {
     val lastAction = MutableStateFlow("")
     val status = MutableStateFlow("Stopped")
     val error = MutableStateFlow<String?>(null)
+
+    /** True only between "speech started" and "result/error" from the mic. */
+    val hearing = MutableStateFlow(false)
 }

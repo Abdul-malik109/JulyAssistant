@@ -113,10 +113,11 @@ object ToolRegistry {
         ),
         tool(
             "media_control",
-            "Control music or video playback: play, pause, next, previous or stop.",
+            "Control music or video playback: play, pause, next, previous or stop. Optionally name the app to open first.",
             required = listOf("action"),
             properties = arrayOf(
-                "action" to prop("string", "One of: play, pause, next, previous, stop")
+                "action" to prop("string", "One of: play, pause, next, previous, stop"),
+                "app" to prop("string", "Optional app to open first, e.g. Spotify or YouTube Music")
             )
         ),
         tool(
@@ -133,6 +134,52 @@ object ToolRegistry {
             "Read out recent notifications that are safe to speak. Codes, passwords and banking alerts are skipped.",
             properties = arrayOf(
                 "count" to prop("integer", "How many notifications to read, default 3")
+            )
+        ),
+        tool(
+            "send_sms",
+            "Send a text message (SMS) to a contact. Use for 'text Krishna saying I am late'.",
+            risk = Risk.CONFIRM,
+            required = listOf("contact", "message"),
+            properties = arrayOf(
+                "contact" to prop("string", "Contact name or phone number"),
+                "message" to prop("string", "The exact message to send")
+            )
+        ),
+        tool(
+            "read_sms",
+            "Read the newest text messages aloud. One-time codes and bank messages are always skipped.",
+            properties = arrayOf(
+                "count" to prop("integer", "How many messages to read, default 2")
+            )
+        ),
+        tool(
+            "create_calendar_event",
+            "Add an event to the phone calendar. Times use 24-hour hours and minutes.",
+            required = listOf("title"),
+            properties = arrayOf(
+                "title" to prop("string", "Event title"),
+                "hour" to prop("integer", "Start hour 0-23"),
+                "minute" to prop("integer", "Start minute 0-59"),
+                "day" to prop("string", "today or tomorrow"),
+                "duration_minutes" to prop("integer", "Length in minutes, default 60")
+            )
+        ),
+        tool(
+            "navigate_to",
+            "Open maps navigation to a place or address.",
+            required = listOf("destination"),
+            properties = arrayOf(
+                "destination" to prop("string", "Place or address to navigate to")
+            )
+        ),
+        tool(
+            "system_control",
+            "Open a quick settings panel, or switch Do Not Disturb / the flashlight.",
+            required = listOf("target"),
+            properties = arrayOf(
+                "target" to prop("string", "One of: wifi, bluetooth, dnd, flashlight, sound"),
+                "action" to prop("string", "on, off, toggle or open; default open")
             )
         ),
         tool(

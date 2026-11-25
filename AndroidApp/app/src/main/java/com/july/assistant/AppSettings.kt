@@ -15,8 +15,18 @@ data class Settings(
     val naturalVoice: Boolean = true,
     /** Use Android's speech recogniser instead of the bundled Whistle model. */
     val useSystemSpeech: Boolean = true,
-    /** "en-IN", "ta-IN" or "auto" (English + Tamil detection on Android 13+). */
-    val speechLanguage: String = "en-IN"
+    /** "en-IN", "ta-IN", "hi-IN" or "auto" (language detection on Android 13+). */
+    val speechLanguage: String = "en-IN",
+    /** Keep spoken replies to the first sentence when they get long. */
+    val briefReplies: Boolean = true,
+    /** Describe what July would do without touching the phone. */
+    val dryRun: Boolean = false,
+    /** Words that wake July; the last word is the actual name. */
+    val customWakePhrase: String = "hey july",
+    /** Pause the microphone while the screen is off, to save battery. */
+    val listenOnlyScreenOn: Boolean = false,
+    /** False until the first-run explanation is dismissed. */
+    val onboarded: Boolean = false
 )
 
 object AppSettings {
@@ -39,7 +49,12 @@ object AppSettings {
             speakReplies = p.getBoolean("speak_replies", true),
             naturalVoice = p.getBoolean("natural_voice", true),
             useSystemSpeech = p.getBoolean("system_speech", true),
-            speechLanguage = p.getString("speech_language", "en-IN") ?: "en-IN"
+            speechLanguage = p.getString("speech_language", "en-IN") ?: "en-IN",
+            briefReplies = p.getBoolean("brief_replies", true),
+            dryRun = p.getBoolean("dry_run", false),
+            customWakePhrase = p.getString("wake_phrase", "hey july") ?: "hey july",
+            listenOnlyScreenOn = p.getBoolean("screen_on_only", false),
+            onboarded = p.getBoolean("onboarded", false)
         )
     }
 
@@ -54,6 +69,11 @@ object AppSettings {
             .putBoolean("natural_voice", next.naturalVoice)
             .putBoolean("system_speech", next.useSystemSpeech)
             .putString("speech_language", next.speechLanguage)
+            .putBoolean("brief_replies", next.briefReplies)
+            .putBoolean("dry_run", next.dryRun)
+            .putString("wake_phrase", next.customWakePhrase)
+            .putBoolean("screen_on_only", next.listenOnlyScreenOn)
+            .putBoolean("onboarded", next.onboarded)
             .apply()
         _state.value = next
     }

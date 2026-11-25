@@ -2,6 +2,7 @@ package com.july.assistant
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -13,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,8 +43,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -61,6 +65,15 @@ class MainActivity : ComponentActivity() {
             startAssistant()
         } else {
             Toast.makeText(this, "Microphone permission is required.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** SMS is optional; July only asks for it when the user taps the card. */
+    private val smsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (it.values.any { granted -> granted }) {
+            Toast.makeText(this, "SMS tools enabled.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -83,6 +96,14 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenNotificationAccess = {
                             startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        },
+                        onAllowSms = {
+                            smsLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.SEND_SMS,
+                                    Manifest.permission.READ_SMS
+                                )
+                            )
                         }
                     )
                 }
@@ -139,7 +160,8 @@ private fun Home(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onOpenAccessibility: () -> Unit,
-    onOpenNotificationAccess: () -> Unit
+    onOpenNotificationAccess: () -> Unit,
+    onAllowSms: () -> Unit
 ) {
     val running by AssistantState.serviceRunning.collectAsState()
     val modelsReady by AssistantState.modelsReady.collectAsState()
@@ -147,9 +169,16 @@ private fun Home(
     val heard by AssistantState.lastHeard.collectAsState()
     val action by AssistantState.lastAction.collectAsState()
     val status by AssistantState.status.collectAsState()
+    val hearing by AssistantState.hearing.collectAsState()
     val error by AssistantState.error.collectAsState()
     val settings by AppSettings.state.collectAsState()
     val log by AuditLog.entries.collectAsState()
+    val financeApps by FinanceWatch.apps.collectAsState()
+    val context = LocalContext.current
+    var crashText by remember { mutableStateOf(CrashLog.read(context)) }
+    var keyInput by remember { mutableStateOf("") }
+    var wakeInput by remember { mutableStateOf(settings.customWakePhrase) }
+    var keyMessage by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -169,13 +198,45 @@ private fun Home(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!settings.onboarded) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Before you start", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "July listens through a visible microphone notification and does what " +
+                            "you ask: open apps, send messages, set alarms, make calls. It needs " +
+                            "the Accessibility permission to tap and type for you.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "July never enters passwords, PINs, OTPs or card details, and never opens " +
+                            "or touches payment and banking apps. Everything it hears, says and " +
+                            "does stays on this phone; only the recognised command text goes to " +
+                            "Groq, and only if you leave the cloud brain on.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { AppSettings.update { it.copy(onboarded = true) } }) {
+                        Text("Got it")
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             StatusChip(if (running) "Service on" else "Service off", running)
             StatusChip(if (modelsReady) "Model ready" else "Model loading", modelsReady)
             StatusChip(
                 if (connected || accessibilityEnabled) "Accessibility on" else "Accessibility off",
                 connected || accessibilityEnabled
             )
+            if (hearing) StatusChip("Hearing you…", true)
         }
 
         Card(Modifier.fillMaxWidth()) {
@@ -288,6 +349,36 @@ private fun Home(
                     checked = settings.wakeWordRequired,
                     onChange = { on -> AppSettings.update { it.copy(wakeWordRequired = on) } }
                 )
+                Text(
+                    "Wake phrase",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = wakeInput,
+                        onValueChange = { wakeInput = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text("hey july", style = MaterialTheme.typography.bodySmall) }
+                    )
+                    Button(
+                        onClick = {
+                            AppSettings.update {
+                                it.copy(customWakePhrase = wakeInput.trim().ifEmpty { "hey july" })
+                            }
+                        }
+                    ) { Text("Save") }
+                }
+                Text(
+                    "The last word is the name July listens for (for example \"hey jarvis\" wakes on \"jarvis\").",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 SwitchRow(
                     title = "Allow phone calls",
                     subtitle = "July still asks before dialling or answering.",
@@ -299,6 +390,24 @@ private fun Home(
                     subtitle = "Turn off for silent confirmations and actions.",
                     checked = settings.speakReplies,
                     onChange = { on -> AppSettings.update { it.copy(speakReplies = on) } }
+                )
+                SwitchRow(
+                    title = "Brief answers",
+                    subtitle = "Cuts long spoken answers to the first sentence or two, Jarvis style.",
+                    checked = settings.briefReplies,
+                    onChange = { on -> AppSettings.update { it.copy(briefReplies = on) } }
+                )
+                SwitchRow(
+                    title = "Dry run",
+                    subtitle = "July says what it would do, but never touches the phone.",
+                    checked = settings.dryRun,
+                    onChange = { on -> AppSettings.update { it.copy(dryRun = on) } }
+                )
+                SwitchRow(
+                    title = "Listen only while the screen is on",
+                    subtitle = "Saves battery: the microphone pauses when the phone is in your pocket.",
+                    checked = settings.listenOnlyScreenOn,
+                    onChange = { on -> AppSettings.update { it.copy(listenOnlyScreenOn = on) } }
                 )
                 SwitchRow(
                     title = "Natural female voice",
@@ -321,7 +430,8 @@ private fun Home(
                     listOf(
                         "en-IN" to "English",
                         "ta-IN" to "Tamil",
-                        "auto" to "Both"
+                        "hi-IN" to "Hindi",
+                        "auto" to "Auto"
                     ).forEach { (code, label) ->
                         if (settings.speechLanguage == code) {
                             Button(onClick = { AppSettings.update { it.copy(speechLanguage = code) } }) {
@@ -340,13 +450,56 @@ private fun Home(
                 val scope = rememberCoroutineScope()
                 val groqStatus by GroqHealth.status.collectAsState()
                 val groqDetail by GroqHealth.detail.collectAsState()
+                Text(
+                    "Groq key (${GroqKey.source()})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    placeholder = { Text("gsk_…", style = MaterialTheme.typography.bodySmall) }
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(onClick = {
+                        if (keyInput.isBlank()) {
+                            keyMessage = "Paste a key first."
+                        } else if (GroqKey.save(keyInput)) {
+                            keyInput = ""
+                            keyMessage = "Key saved on this phone."
+                            GroqHealth.status.value = GroqHealth.Status.UNKNOWN
+                            GroqHealth.detail.value = ""
+                        } else {
+                            keyMessage = "Could not save the key."
+                        }
+                    }) { Text("Save key") }
+                    OutlinedButton(onClick = {
+                        GroqKey.clear()
+                        keyMessage = "Stored key forgotten."
+                        GroqHealth.status.value = GroqHealth.Status.UNKNOWN
+                        GroqHealth.detail.value = ""
+                    }) { Text("Forget key") }
+                }
+                if (keyMessage.isNotBlank()) {
+                    Text(
+                        keyMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
-                        onClick = { GroqHealth.check(scope) },
+                        onClick = { GroqHealth.check(scope, context) },
                         enabled = groqStatus != GroqHealth.Status.CHECKING
                     ) {
                         Text(
@@ -359,7 +512,7 @@ private fun Home(
                     Text(
                         when (groqStatus) {
                             GroqHealth.Status.UNKNOWN ->
-                                if (BuildConfig.GROQ_API_KEY.isEmpty()) "No key configured"
+                                if (!GroqKey.hasAny()) "No key configured"
                                 else "Not tested yet"
                             GroqHealth.Status.OK -> "Connection OK"
                             GroqHealth.Status.NO_KEY -> "No key configured"
@@ -424,6 +577,34 @@ private fun Home(
                 Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Text("Messages, calendar and maps", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "July can send and read SMS, add calendar events and start maps navigation. " +
+                        "Sending a text always asks first; one-time codes and bank messages are " +
+                        "never read aloud.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val smsReady = ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.SEND_SMS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!smsReady) {
+                    Button(onClick = onAllowSms) { Text("Allow SMS tools") }
+                } else {
+                    Text(
+                        "SMS permission is on.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text("Notifications (optional)", style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (notificationAccess) {
@@ -445,6 +626,58 @@ private fun Home(
             }
         }
 
+        if (financeApps.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Finance apps not protected yet", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "These look like money apps but are not in July's block list. July still " +
+                            "refuses PINs, OTPs and payment buttons, but you can add the package " +
+                            "name to protected_packages.txt to block the whole app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    financeApps.take(8).forEach { app ->
+                        Text(
+                            "${app.label}  (${app.packageName})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (crashText.isNotBlank()) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Last crash", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        crashText.lineSequence().take(10).joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            shareText(context, crashText)
+                        }) { Text("Share") }
+                        TextButton(onClick = {
+                            CrashLog.clear(context)
+                            crashText = ""
+                        }) { Text("Clear") }
+                    }
+                }
+            }
+        }
+
         Card(Modifier.fillMaxWidth()) {
             Column(
                 Modifier.padding(16.dp),
@@ -454,16 +687,23 @@ private fun Home(
                 listOf(
                     "\"Open WhatsApp\"",
                     "\"Message Krishna on WhatsApp saying I will be late\"",
+                    "\"Text Krishna saying I am on my way\"",
                     "\"Go to WhatsApp then click Krishna then send him I am late\"",
                     "\"Call Amma\"",
                     "\"Answer the call\"",
                     "\"Set an alarm for 7:30\"",
                     "\"Set a timer for 10 minutes\"",
+                    "\"Add a meeting to my calendar at 4 pm\"",
+                    "\"Navigate to the nearest petrol pump\"",
+                    "\"Turn on the torch\"",
+                    "\"Turn on Do Not Disturb\"",
                     "\"Pause the music\"",
                     "\"Set volume to 40 percent\"",
                     "\"Read my notifications\"",
+                    "\"Read my messages\"",
                     "\"Search YouTube for lo-fi beats\"",
                     "\"Read the screen\"",
+                    "\"Do that again\"",
                     "\"Stop\""
                 ).forEach {
                     Text(
@@ -493,7 +733,12 @@ private fun Home(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Conversation", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { AuditLog.clear() }) { Text("Clear") }
+                    Row {
+                        TextButton(onClick = {
+                            shareText(context, AuditLog.exportText())
+                        }) { Text("Share") }
+                        TextButton(onClick = { AuditLog.clear() }) { Text("Clear") }
+                    }
                 }
                 Text(
                     "Saved automatically on this phone. Nothing is uploaded.",
@@ -530,7 +775,12 @@ private fun Home(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Activity", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { AuditLog.clear() }) { Text("Clear") }
+                    Row {
+                        TextButton(onClick = {
+                            shareText(context, AuditLog.exportText())
+                        }) { Text("Share") }
+                        TextButton(onClick = { AuditLog.clear() }) { Text("Clear") }
+                    }
                 }
                 if (log.isEmpty()) {
                     Text(
@@ -580,8 +830,7 @@ private fun SwitchRow(
     subtitle: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit
-) {
-    Row(
+) {    Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -594,5 +843,15 @@ private fun SwitchRow(
             )
         }
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** Manual export through the system share sheet; nothing is uploaded by July. */
+private fun shareText(context: Context, text: String) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, text)
+    runCatching {
+        context.startActivity(Intent.createChooser(send, "Share July history"))
     }
 }

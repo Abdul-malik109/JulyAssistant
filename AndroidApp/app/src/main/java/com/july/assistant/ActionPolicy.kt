@@ -57,6 +57,27 @@ object ActionPolicy {
         "upstox", "angel one", "sharekhan", "jupiter", "fi money"
     )
 
+    /**
+     * Chat apps legitimately contain phrases like "send money" and "upi id"
+     * in ordinary conversation. The two-phrase screen heuristic must not block
+     * a normal tap on a contact there, or the assistant becomes useless in
+     * WhatsApp. The hard secret-entry checks still run first.
+     */
+    private val MESSAGING_PACKAGES = setOf(
+        "com.whatsapp", "com.whatsapp.w4b",
+        "org.telegram.messenger", "org.telegram.plus",
+        "com.google.android.apps.messaging", "com.android.mms",
+        "com.samsung.android.messaging", "com.instagram.android",
+        "com.facebook.orca", "com.snapchat.android", "com.discord",
+        "com.microsoft.teams", "com.slack", "com.viber.voip",
+        "com.google.android.apps.messaging"
+    )
+
+    fun isChatApp(packageName: String?): Boolean {
+        val p = packageName?.lowercase() ?: return false
+        return p in MESSAGING_PACKAGES
+    }
+
     // Text that means the current screen is a payment / credential screen.
     private val STRONG_SCREEN_PHRASES = listOf(
         "enter upi pin", "enter your upi pin", "enter otp", "enter the otp",
@@ -166,6 +187,9 @@ object ActionPolicy {
             haystack.contains("transaction password") || haystack.contains("atm pin")
         ) return true
         if (secretEntryScreen(texts, hasPasswordField, digitButtons)) return true
+        // Ordinary chat text can mention money; do not treat a conversation as
+        // a payment screen. Every hard credential phrase above still blocks.
+        if (isChatApp(packageName)) return false
         return STRONG_SCREEN_PHRASES.count { haystack.contains(it) } >= 2
     }
 

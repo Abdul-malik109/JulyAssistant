@@ -7,11 +7,12 @@ send WhatsApp messages, search, and place calls. It is built to be useful while
 refusing the things that must never be automated: passwords, PINs, OTPs, banking
 apps and payment buttons.
 
-> **Status:** the code compiles, 62 unit tests pass, Android lint passes with no
-> errors, and a debug APK is produced
-> (`AndroidApp/app/build/outputs/apk/debug/app-debug.apk`, ~66 MB). It has not
-> yet been runtime-tested on a physical phone in this workspace (no device was
-> attached, and the only emulator is x86_64 while the native model is arm64-only).
+> **Status:** the code compiles, **74 unit tests pass**, Android lint passes with
+> no errors, and both debug and release builds succeed
+> (`AndroidApp/app/build/outputs/apk/debug/app-debug.apk`, ~66 MB; the release
+> APK is unsigned unless `keystore.properties` exists). It has not yet been
+> runtime-tested on a physical phone in this workspace (no device was attached,
+> and the only emulator is x86_64 while the native model is arm64-only).
 > See `TODO.md` for the exact verification checklist and section 6 for wireless
 > install steps.
 
@@ -26,18 +27,22 @@ apps and payment buttons.
 | Intent brain | Groq `openai/gpt-oss-120b` with a full tool schema (English, Tamil and Tanglish), falling back to the on-device `needle3.cact` model |
 | Speech output | Android TTS with the best installed Indian English female voice, network voices when available, Jarvis pace (rate 0.88), and a calm "sir" manner; switches to a Tamil voice when the reply is Tamil; can be muted |
 | Phone control | Open any installed app, tap text, type text, back, home, scroll, read screen; asks when two installed apps score almost the same |
-| Messaging | WhatsApp send with a yes/no confirmation, chat-title verification, message-box detection and Send-button detection |
+| Messaging | WhatsApp send with a yes/no confirmation, chat-title verification, message-box detection and Send-button detection; SMS send (always confirmed) and SMS read with code/bank filtering |
 | Contacts | Your own "My people" alias list (`Sudhar-son \| sudharson, sudhar son`), fuzzy matching that ignores hyphens/case/accents, and a spoken "which one?" list when several contacts share a name (Sai SRM / Sai MGCV / Sai CARE). One- and two-letter saved names never match unrelated long words |
 | Calls | Contact lookup with ambiguity prompt, `ACTION_CALL` (or `ACTION_DIAL` if permission denied), answer/decline via Accessibility on the in-call UI |
 | Clock | Alarms and timers parsed locally (no model arithmetic) and set through the system clock app, with explicit OEM clock-package fallbacks |
-| Multi-step | Long commands are split ("open WhatsApp **then** click Krishna **then** send him …"), and "him/her" resolves to the chat just opened |
-| Media & volume | Play/pause/next/previous via media keys; set music/ring/alarm volume by percentage |
-| Notifications | Optional notification access reads recent notifications aloud, with automatic redaction of OTPs, passwords, banking alerts and short bare codes |
-| Search | Google search and YouTube search, plus opening an nth search result |
-| Safety | Central `ActionPolicy`, sensitive-package blocking (built-in + asset list), password-field refusal, PIN-pad/OTP screen detection, payment-screen detection, destructive-action confirmation, locked-device blocking, notification Yes/No buttons, audit log |
-| UI | Home screen with service/model/accessibility status, last heard command, last action, settings toggles, My people editor, Groq key test, notification-access onboarding, a **Conversation** card showing "You:" / "July:" lines, full activity log, and a Quick Settings tile |
-| Settings | Groq on/off, wake word, calls, speak replies, natural female voice, phone speech recognition, speech language (English / Tamil / Both), My people list |
-| Logging | Local-only rolling audit log (file + in-memory) that automatically records every recognised phrase and every spoken reply; no uploads |
+| Calendar & maps | `create_calendar_event` opens the calendar's insert screen with title/time/duration pre-filled; `navigate_to` starts Google Maps navigation (or a `geo:` fallback) |
+| System | Torch and Do Not Disturb switch directly; Wi-Fi, Bluetooth and sound panels open on request; media keys; per-stream volume |
+| Multi-step | Long commands are split ("open WhatsApp **then** click Krishna **then** send him …"), and "him/her" resolves to the chat just opened; waits for the screen to settle between steps |
+| Media & volume | Play/pause/next/previous via media keys, optionally opening a named app first; set music/ring/alarm volume by percentage |
+| Notifications | Optional notification access reads recent notifications aloud, with automatic redaction of OTPs, passwords, banking alerts, short bare codes, promo-coupon false positives and multi-line `BIG_TEXT` bodies |
+| Search | Google search and YouTube search, plus opening an nth result (result-row heuristic skips toolbars) |
+| Safety | Central `ActionPolicy`, sensitive-package blocking (built-in + asset list), password-field refusal, PIN-pad/OTP screen detection, payment-screen detection, destructive-action confirmation, locked-device blocking, notification Yes/No buttons, audit log, chat-app allowlist that still keeps banks and secret screens blocked |
+| Privacy tooling | Groq key typed in the UI and encrypted with an Android Keystore AES-GCM key (a compiled key is only a fallback); local crash log; finance-app drift scan |
+| UI | Home screen with service/model/accessibility status, "hearing you" chip, last heard command, last action, settings, My people editor, Groq key editor + test, notification-access onboarding, SMS permission card, finance-drift card, crash card, a **Conversation** card showing "You:" / "July:" lines, full activity log with Share, and a Quick Settings tile |
+| Widget | Home-screen widget with **Listen** / **Stop** and a live status line |
+| Settings | Groq on/off, wake phrase (custom), calls, speak replies, brief answers, dry run, listen-only-screen-on, natural female voice, phone speech recognition, speech language (English / Tamil / Hindi / Auto), My people list |
+| Logging | Local-only rolling audit log (200 entries, 7-day retention) that automatically records every recognised phrase and every spoken reply, with manual Share export; no uploads |
 
 ---
 
@@ -115,6 +120,8 @@ same list.
 | `click_text` | `text` | AUTO → policy | Exact/partial/fuzzy match, scroll, search fallback, skips ImageViews |
 | `type_text` | `text` | AUTO → policy | Focused field first, password/OTP fields refused |
 | `send_whatsapp_message` | `contact`, `message` | CONFIRM | Verifies chat before typing; uses WhatsApp's `entry`/`send` IDs |
+| `send_sms` | `contact`, `message` | CONFIRM | Looks up the contact (or uses a number), then sends multipart SMS |
+| `read_sms` | `count?` | AUTO | Newest inbox messages; codes, bank alerts and credential text are skipped |
 | `call_contact` | `name_or_number` | CONFIRM | Contacts lookup; asks which person when a name is ambiguous |
 | `answer_call` | — | AUTO | Clicks Answer on the in-call UI |
 | `decline_call` | — | AUTO | Clicks Decline/End call |
@@ -122,11 +129,14 @@ same list.
 | `youtube_search` | `query` | AUTO | Opens YouTube results |
 | `set_alarm` | `hour`, `minute`, `label?` | AUTO | `AlarmClock.ACTION_SET_ALARM`, 24-hour |
 | `set_timer` | `seconds`, `label?` | AUTO | `AlarmClock.ACTION_SET_TIMER` |
-| `media_control` | `action` | AUTO | play/pause/next/previous/stop via media keys |
+| `create_calendar_event` | `title`, `hour?`, `minute?`, `day?`, `duration_minutes?` | AUTO | Opens the calendar insert screen pre-filled |
+| `navigate_to` | `destination` | AUTO | `google.navigation:` via Maps, `geo:` fallback |
+| `media_control` | `action`, `app?` | AUTO | play/pause/next/previous/stop via media keys; can open an app first |
 | `set_volume` | `level`, `stream?` | AUTO | 0–100 %, music/ring/alarm/call |
+| `system_control` | `target`, `action?` | AUTO | torch, Do Not Disturb (switch); Wi-Fi/Bluetooth/sound (open panel) |
 | `read_notifications` | `count?` | AUTO | Reads only notifications that pass the redaction policy |
 | `read_screen` | `max_lines` | AUTO | Refuses sensitive screens |
-| `open_search_result` | `index` | CONFIRM | Clicks the nth result |
+| `open_search_result` | `index` | CONFIRM | Clicks the nth result row |
 | `press_back` | — | AUTO | Global back |
 | `go_home` | — | AUTO | Global home |
 | `scroll_down` | — | AUTO | Scrolls the largest scrollable container |
@@ -167,15 +177,24 @@ the accessibility service re-checks dangerous cases at execution time.
   `amount to pay`, etc. (single strong phrase or two weaker ones).
 - **Payment buttons:** `pay`, `pay now`, `pay ₹…`, `transfer`, `send money`,
   `place order`, `buy now`, `checkout`, `add beneficiary`, `scan QR`, etc.
+- **Chat allowlist:** ordinary chat text can contain "send money" and "upi id"
+  in conversation, so a narrow allowlist of messaging packages skips only the
+  *two weak phrases* heuristic. Password fields, PIN pads, strong credential
+  phrases and every protected/bank package still block normally.
 - **Locked device:** every action except answering/declining a call.
 - **Notification content:** whole-word matching on `otp`, `password`, `pin`,
   `cvv`, `aadhaar`, `ifsc`, …; any notification from a protected package; and a
-  short message that is mostly a 4–8 digit number (unless it looks like an order
-  or booking reference). Rejected notifications never enter the in-memory list.
+  short message that is mostly a 4–8 digit number (unless it looks like an order,
+  booking or coupon code). Title, short text and multi-line `BIG_TEXT` are all
+  checked. Rejected notifications never enter the in-memory list.
+- **SMS text:** reading SMS applies an extra finance filter (`debited`,
+  `credited`, `balance`, `a/c`, `upi`, `emi`, …), so bank alerts are never read
+  aloud even if they contain no classic credential word.
 
 ### Confirmations
 
 - Sending a WhatsApp message (always).
+- Sending an SMS (always).
 - Placing a call.
 - Destructive or security-sensitive taps: delete, uninstall, clear data, reset,
   logout, disable, install, allow/grant, confirm/authorize/approve, etc.
@@ -186,11 +205,18 @@ the accessibility service re-checks dangerous cases at execution time.
 Every confirmation is spoken **and** shown as Yes/No buttons on the ongoing
 notification, so muting speech cannot make July act without visible feedback.
 
+**Dry run.** When the Dry run setting is on, July speaks the plan ("I would text
+… to Krishna. Nothing was changed.") and executes nothing. It is the safest way
+to check that a new phrasing maps to the right tool.
+
 ### Auditing
 
-`AuditLog` records `heard`, `ai`, `confirm`, `blocked`, `action`, `failed` and
-`answer` entries with timestamps. The last 80 are kept in memory and appended to
-`files/july_audit.log`. Nothing leaves the phone. The UI shows the newest 12.
+`AuditLog` records `heard`, `july`, `ai`, `confirm`, `blocked`, `action`,
+`failed`, `repeat`, `dry` and `answer` entries with timestamps. It keeps the
+newest **200** entries for **7 days**, both in memory and in
+`files/july_audit.log`. The file is rewritten at startup so it cannot grow for
+ever. Nothing leaves the phone unless you tap **Share**, which uses the Android
+share sheet (a manual export through an app you choose).
 
 ---
 
@@ -215,22 +241,28 @@ JulyAssistant/
 │       │   ├── JulyAccessibilityService.kt  tapping/typing/reading
 │       │   ├── JulyNotificationListener.kt  filtered notification reader
 │       │   ├── JulyTileService.kt        Quick Settings tile
+│       │   ├── JulyWidgetProvider.kt     home-screen Listen/Stop widget
 │       │   ├── ActionPolicy.kt            the security gate
-│       │   ├── NotificationPolicy.kt      notification redaction rules
+│       │   ├── NotificationPolicy.kt      notification + SMS redaction rules
 │       │   ├── ToolRegistry.kt            tool list + schemas
 │       │   ├── AppSettings.kt             persisted toggles
 │       │   ├── AssistantState.kt          live UI state
-│       │   ├── AuditLog.kt                local activity log
+│       │   ├── AuditLog.kt                local activity log + export
 │       │   ├── ContactsHelper.kt          contact lookup + disambiguation
 │       │   ├── Names.kt                   normalise + fuzzy name matching
 │       │   ├── MyPeople.kt                user alias directory
 │       │   ├── LocalCommands.kt           deterministic alarms/timers
 │       │   ├── CommandSplitter.kt         "then" multi-step splitting
-│       │   ├── ProtectedApps.kt           loads protected_packages.txt
+│       │   ├── ProtectedApps.kt           protected list + finance drift scan
+│       │   ├── GroqKey.kt                 Keystore-encrypted API key
 │       │   ├── GroqHealth.kt              key/network test
+│       │   ├── CrashLog.kt                local crash record
 │       │   ├── NeedleBridge.kt            JNI declarations
-│       │   └── JulyApp.kt                 initialises settings/log/list
-│       └── res/xml/accessibility_service_config.xml
+│       │   └── JulyApp.kt                 initialises settings/log/list/key
+│       └── res/
+│           ├── layout/widget_july.xml
+│           ├── drawable/widget_bg.xml
+│           └── xml/accessibility_service_config.xml, july_widget_info.xml
 ├── models/needle-android/           ← original model downloads / CLI
 ├── cactus/                          ← upstream Cactus SDK (reference only)
 └── .venv/                           ← Python env used to fetch models (dev only)
@@ -272,16 +304,42 @@ The APK is ~66 MB because it contains two uncompressed `.cact` models.
 
 ### Groq key
 
-`AndroidApp/local.properties` holds:
+There are two ways to give July a Groq key:
 
-```properties
-groqApiKey=gsk_...
+1. **Typed in the app (recommended).** Paste the key into the **Groq key** field
+   on the home screen and tap **Save key**. It is encrypted with an AES-GCM key
+   held in the Android Keystore and stored in `july_secrets`. **Forget key**
+   deletes both the ciphertext and the Keystore entry.
+2. **Build-time fallback.** `AndroidApp/local.properties` may hold
+   `groqApiKey=gsk_...`; it becomes `BuildConfig.GROQ_API_KEY`. This is a
+   development convenience only and **is extractable from the APK — do not share
+   an APK built this way.**
+
+A stored key always wins over the compiled fallback, so an APK can be made
+harmless by forgetting the key. Turn the cloud brain off in the UI to stay fully
+offline.
+
+### Release build
+
+```powershell
+$env:JAVA_HOME = 'E:\Android\Android Studio\jbr'
+cd E:\AndroidProjects\JulyAssistant\AndroidApp
+.\gradlew.bat :app:assembleRelease
 ```
 
-It is read at build time into `BuildConfig.GROQ_API_KEY`, is excluded by
-`.gitignore`, and is never logged. **The key is still inside the APK and can be
-extracted by anyone who has the APK — do not share the APK.** Rotate the key if
-it leaks. Turn the cloud brain off in the UI to stay fully offline.
+Output: `app/build/outputs/apk/release/app-release-unsigned.apk` unless
+`AndroidApp/keystore.properties` exists (gitignored) with:
+
+```properties
+storeFile=../july-release.jks
+storePassword=…
+keyAlias=july
+keyPassword=…
+```
+
+R8 shrinking is on. `src/main/keepRules/rules.keep` keeps `NeedleBridge` because
+the native code binds it by name. The debug build remains the one to install
+while testing.
 
 ### Install on the phone (wireless ADB)
 
@@ -328,9 +386,13 @@ options, and everything below is done from PowerShell.
 6. **In the app**
    - Grant microphone, notifications, contacts and phone permissions.
    - Tap **Open accessibility settings**, enable **July Assistant Access**, go back.
+   - Optional: tap **Allow SMS tools** if you want July to send/read texts.
    - Optional: tap **Open notification access settings**, enable **July reads
      notifications**.
-   - Optional: add the **July Assistant** Quick Settings tile.
+   - Optional: add the **July Assistant** Quick Settings tile or the home-screen
+     widget (**Listen** / **Stop**).
+   - If you want Do Not Disturb by voice, give July notification-policy access
+     when it opens that setting.
    - Tap **Start listening**. The model takes a few seconds to load on first run.
 7. Disable battery optimisation for July if your phone kills background apps
    (Settings → Apps → July Assistant → Battery → Unrestricted).
@@ -365,17 +427,30 @@ Open Instagram
 Message Krishna on WhatsApp saying I will be late
 Go to WhatsApp then click Krishna then send him I will be late on Monday
 Send it to Sai SRM saying I reached home
+Text Krishna saying I am on my way
+Read my messages
 Call Amma
 Answer the call
 Set an alarm for tomorrow 11.30 am
 Set a timer for 10 minutes
+Add a meeting to my calendar tomorrow at 4 pm
+Navigate to the nearest petrol pump
+Turn on the torch
+Turn on Do Not Disturb
 Pause the music
+Play Spotify
 Set volume to 40 percent
 Read my notifications
 Search YouTube for lo-fi beats
 Read the screen
+Do that again
 Stop
 ```
+
+Every one of these can be preceded by the wake phrase ("Hey July, …") when that
+setting is on. "Do that again" repeats the previous command without needing to
+repeat the whole sentence. With **Dry run** on, July only describes what it
+would do.
 
 To make names reliable, fill in **My people** on the home screen:
 
@@ -390,9 +465,10 @@ Say "call Sai", and when July lists *Sai SRM, Sai MGCV, Sai CARE*, answer
 "call Sai SRM" or "the second one".
 
 With the "Require Hey July" setting off (the default), speak the command
-directly. Turn it on to require "Hey July, …" first. For Tamil, choose
-**Tamil** (or **Both**) under Speech language; Groq is needed to understand
-Tamil text.
+directly. Turn it on to require "Hey July, …" first. The wake phrase is editable
+(July listens for its last word, so "hey jarvis" wakes on "jarvis"). For Tamil or
+Hindi, choose the matching language (or **Auto**) under Speech language; Groq is
+needed to understand Tamil/Hindi text and to reply in the same language.
 
 WhatsApp sending always asks first:
 
@@ -405,9 +481,10 @@ message and press Send.
 
 July answers the way Jarvis would — calm, brief and addressed to "sir"
 ("Very well, sir.", "Connecting you to Krishna, sir.", "Shall I proceed, sir?").
-Speech rate is 0.88, slower than a normal assistant. When your words are Tamil,
-the reply is Tamil and July switches the TTS voice to Tamil for that sentence,
-then back to Indian English.
+Speech rate is 0.88, slower than a normal assistant. When your words are Tamil
+or Hindi, the reply uses that language and July switches the TTS voice for that
+sentence, then back to Indian English. **Brief answers** trims long replies to
+the first sentence or two.
 
 Every recognised phrase and every spoken reply is saved automatically on the
 phone. The home screen's **Conversation** card shows them as "You:" / "July:"
@@ -430,7 +507,12 @@ lines — nothing needs to be typed. The full list is in the Activity card.
 - The **My people** alias list and the contacts database never leave the phone.
   Only the contact name you actually spoke may appear in text sent to Groq.
 - Notifications stay on the phone. July keeps at most 30 filtered entries in
-  memory and never uploads, edits or dismisses them.
+  memory and never uploads, edits or dismisses them. SMS bodies are read locally
+  and filtered; they are never uploaded.
+- The Groq key is stored AES-GCM-encrypted under an Android Keystore key. A key
+  compiled from `local.properties` is a development fallback only.
+- The crash log and the finance-app drift scan are local files/lists; neither is
+  uploaded and neither is sent to Groq.
 - Audit logs, settings, the people list and the protected-app list are local.
 - `android:allowBackup="false"`.
 - The app never records while it is speaking and never records without the
@@ -444,8 +526,9 @@ lines — nothing needs to be typed. The full list is in the Activity card.
 - Phone speech recognition depends on the phone's speech service. Without an
   offline language pack it needs data, and some OEMs do not support Tamil.
   July falls back to the bundled English-only model in that case.
-- Tamil commands need Groq (or a model that understands Tamil); the on-device
-  Needle model is English-only.
+- Tamil and Hindi commands/replies need Groq (or a model that understands them);
+  the on-device Needle model is English-only. Tamil/Hindi TTS needs the matching
+  voice data installed in the phone's TTS engine.
 - "Send him …" only works inside one chain after July clicked that chat, or
   after a contact was chosen; a fresh command needs the name again.
 - Two people with the same name are listed only when their saved names differ
@@ -462,10 +545,20 @@ lines — nothing needs to be typed. The full list is in the Activity card.
   in-memory only and never uploaded.
 - Wake word is regex-based, not a dedicated keyword spotter, so it can wake on
   "in July" and can miss a quiet "Hey July".
-- Continuous listening costs battery; there is no press-to-talk mode yet.
-- Only one language is configured (English/Indian English).
+- Continuous listening costs battery; "listen only while the screen is on" helps
+  but pauses the mic in a pocket. There is no press-to-talk mode yet.
+- SMS sending is always confirmed, but delivery is fire-and-forget: the app does
+  not report whether the carrier delivered it.
+- Calendar events open the system insert screen; depending on the OEM calendar,
+  the user may still need to tap Save.
+- Wi-Fi and Bluetooth panels open the quick-settings panel rather than toggling
+  silently (Android does not allow apps to flip them). Torch and Do Not Disturb
+  do switch directly; DND needs notification-policy access.
 - Groq conversation history is text-only and resets when the service restarts.
-- The model assets are arm64-only, so x86_64 emulators cannot run the app.
+- The finance drift scan is a name heuristic: it can flag a non-finance app and
+  can miss a bank app whose display name contains none of its keywords. Extend
+  `protected_packages.txt` when that happens.
+- Native model assets are arm64-only, so x86_64 emulators cannot run the app.
 
 ---
 

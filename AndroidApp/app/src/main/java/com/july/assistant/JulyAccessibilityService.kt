@@ -37,6 +37,25 @@ class JulyAccessibilityService : AccessibilityService() {
 
     fun currentPackage(): String? = rootInActiveWindow?.packageName?.toString()
 
+    /** Waits until the visible text stops changing, for multi-step commands. */
+    fun waitForScreenSettle(timeoutMs: Long = 4000): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var last = ""
+        var stableSince = 0L
+        while (System.currentTimeMillis() < deadline) {
+            val signature = runCatching { screenTexts(30).joinToString("|") }.getOrDefault("")
+            val now = System.currentTimeMillis()
+            if (signature == last) {
+                if (stableSince > 0 && now - stableSince >= 300) return true
+            } else {
+                last = signature
+                stableSince = now
+            }
+            Thread.sleep(100)
+        }
+        return false
+    }
+
     fun waitForPackage(pkg: String, timeoutMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -230,20 +249,77 @@ class JulyAccessibilityService : AccessibilityService() {
 
     fun clickSendButtonBlocking(tries: Int = 4): Boolean {
         for (i in 0 until tries) {
-            val root = rootInActiveWindow
-            if (root != null) {
-                val node = findNodeByViewId(root, "send")
-                    ?: findNodeByDescription(root, "Send")
-                    ?: findNodeByText(root, "Send")
-                if (node != null) {
-                    var n: AccessibilityNodeInfo? = node
-                    while (n != null) {
-                        if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        n = n.parent
-                    }
-                }
+            if (findSendButton(rootInActiveWindow) != null) {
+                return clickSendButtonOnce()
             }
             Thread.sleep(400)
+        }
+        return false
+    }
+
+    /** Waits for WhatsApp to finish attaching the message before Send appears. */
+    fun waitForSendButton(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (findSendButton(rootInActiveWindow) != null) return true
+            Thread.sleep(150)
+        }
+        return false
+    }
+
+    /** Waits until the typed message really shows in the input box. */
+    fun waitForMessageText(expected: String, timeoutMs: Long): Boolean {
+        val want = expected.trim()
+        if (want.isEmpty()) return false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val root = rootInActiveWindow
+            val entry = root?.let { findNodeByViewId(it, "entry") } ?: root?.let { findLastEditable(it) }
+            val text = entry?.text?.toString()?.trim().orEmpty()
+            if (text.contains(want, ignoreCase = true)) return true
+            Thread.sleep(150)
+        }
+        return false
+    }
+
+    /**
+     * WhatsApp sometimes shows first-run dialogs ("Disappearing messages",
+     * notification prompts). Dismiss only well-known benign buttons, never
+     * permission grants.
+     */
+    fun dismissWhatsAppDialogs(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val texts = mutableListOf<String>()
+        collectTexts(root, texts, 60)
+        val context = texts.joinToString(" ").lowercase()
+        val looksLikeDialog = context.contains("disappearing") ||
+            context.contains("stay connected") ||
+            context.contains("message yourself")
+        if (!looksLikeDialog) return false
+        for (label in listOf("OK", "Got it", "GOT IT", "Not now", "NOT NOW")) {
+            val node = findNodeByText(root, label, exact = true) ?: continue
+            var n: AccessibilityNodeInfo? = node
+            while (n != null) {
+                if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                n = n.parent
+            }
+        }
+        return false
+    }
+
+    private fun findSendButton(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        return findNodeByViewId(root, "send")
+            ?: findNodeByDescription(root, "Send")
+            ?: findNodeByText(root, "Send")
+    }
+
+    private fun clickSendButtonOnce(): Boolean {
+        val node = findSendButton(rootInActiveWindow) ?: return false
+        var n: AccessibilityNodeInfo? = node
+        while (n != null) {
+            if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            n = n.parent
         }
         return false
     }
@@ -276,7 +352,7 @@ class JulyAccessibilityService : AccessibilityService() {
         }
 
         Log.d(TAG, "Searching for '$targetText' in app: ${root.packageName}")
-        val node = findNodeByText(root, targetText) ?: return false
+        val node = findBestNode(root, targetText) ?: return false
 
         var clickableNode: AccessibilityNodeInfo? = node
         while (clickableNode != null) {
@@ -414,25 +490,48 @@ class JulyAccessibilityService : AccessibilityService() {
 
     fun clickNthResult(n: Int, allowRisky: Boolean = false): Boolean {
         val root = rootInActiveWindow ?: return false
-        val candidates = mutableListOf<AccessibilityNodeInfo>()
-        collectClickableTexts(root, candidates)
-        val target = candidates.getOrNull(n - 1) ?: return false
+        val raw = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+        collectResultRows(root, raw)
+        val rows = raw
+            .distinctBy {
+                val r = Rect()
+                it.first.getBoundsInScreen(r)
+                "${r.left},${r.top},${r.right},${r.bottom}"
+            }
+            .sortedBy { it.second }
+        val target = rows.getOrNull(n - 1)?.first ?: return false
         val text = target.text?.toString() ?: ""
         if (!allowRisky && ActionPolicy.isBlockedClickTarget(text)) return false
-        var node: AccessibilityNodeInfo? = target
-        while (node != null) {
-            if (node.isClickable) return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            node = node.parent
-        }
-        return false
+        return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
-    private fun collectClickableTexts(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
-        val t = node.text?.toString() ?: ""
-        if (t.length in 15..160 && node.isVisibleToUser) out.add(node)
+    /**
+     * A "result" is a text row in the page body, not the toolbar/tab bar. The
+     * nearest clickable container is the link, so rows sharing one container
+     * (title + snippet) collapse into a single result.
+     */
+    private fun collectResultRows(
+        node: AccessibilityNodeInfo,
+        out: MutableList<Pair<AccessibilityNodeInfo, Int>>
+    ) {
+        if (!node.isVisibleToUser) return
+        val t = node.text?.toString()?.trim().orEmpty()
+        if (t.length in 12..200 && !t.startsWith("http", ignoreCase = true)) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.top > 140 && r.width() > 0 && r.height() > 0) {
+                var clickable: AccessibilityNodeInfo? = node
+                var hops = 0
+                while (clickable != null && !clickable.isClickable && hops < 6) {
+                    clickable = clickable.parent
+                    hops++
+                }
+                if (clickable != null && clickable.isClickable) out.add(clickable to r.top)
+            }
+        }
         for (i in 0 until node.childCount) {
             val c = node.getChild(i) ?: continue
-            collectClickableTexts(c, out)
+            collectResultRows(c, out)
         }
     }
 
@@ -452,6 +551,74 @@ class JulyAccessibilityService : AccessibilityService() {
         instance = null
         AssistantState.accessibilityConnected.value = false
         super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ ranked matching
+
+    /**
+     * Picks the best visible match instead of the first one in tree order.
+     * Exact text beats a prefix, which beats a substring, which beats a fuzzy
+     * match. Clickable nodes and real list rows get a bonus; status-bar and
+     * notification-shade rows are pushed down.
+     */
+    private fun findBestNode(root: AccessibilityNodeInfo, target: String): AccessibilityNodeInfo? {
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
+        collectScored(root, target, found, 0)
+        return found.maxByOrNull { it.second }?.first
+    }
+
+    private fun collectScored(
+        node: AccessibilityNodeInfo,
+        target: String,
+        out: MutableList<Pair<AccessibilityNodeInfo, Double>>,
+        depth: Int
+    ) {
+        if (depth > 40) return
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            var best = 0.0
+            if (text.isNotEmpty()) best = maxOf(best, scoreMatch(target, text))
+            if (desc.isNotEmpty()) best = maxOf(best, scoreMatch(target, desc) * 0.95)
+            if (best > 0) {
+                var score = best
+                if (node.isClickable) score += 4.0
+                if (hasClickableAncestor(node)) score += 2.0
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.top < 110) score -= 30.0
+                if (r.width() == 0 || r.height() == 0) score -= 40.0
+                out.add(node to score)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectScored(child, target, out, depth + 1)
+        }
+    }
+
+    private fun scoreMatch(target: String, screenText: String): Double {
+        val t = target.trim()
+        val s = screenText.trim()
+        if (t.isEmpty() || s.isEmpty()) return 0.0
+        return when {
+            s.equals(t, ignoreCase = true) -> 100.0
+            s.startsWith(t, ignoreCase = true) -> 92.0
+            s.contains(t, ignoreCase = true) -> 85.0
+            closeMatch(t, s) -> 70.0
+            else -> 0.0
+        }
+    }
+
+    private fun hasClickableAncestor(node: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = node.parent
+        var hops = 0
+        while (n != null && hops < 5) {
+            if (n.isClickable) return true
+            n = n.parent
+            hops++
+        }
+        return false
     }
 
     // ------------------------------------------------------------------ node matching

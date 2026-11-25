@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -25,14 +27,19 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.Settings as AndroidSettings
+import android.provider.Telephony
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.telephony.SmsManager
 import android.util.Log
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
@@ -97,6 +104,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var activeLocale: Locale? = null
 
     private val groqHistory = ArrayDeque<JSONObject>()
+    private val localHistory = ArrayDeque<String>()
+    private var lastCommand: String? = null
+    private var torchOn = false
 
     private data class PendingAction(
         val calls: List<Pair<String, JSONObject>>,
@@ -105,7 +115,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private data class PendingContact(
         val matches: List<ContactsHelper.Match>,
-        val message: String
+        val message: String,
+        val channel: String = "whatsapp"
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -127,6 +138,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         tts = preferredEngine?.let { TextToSpeech(this, this, it) } ?: TextToSpeech(this, this)
         Log.d(TAG, "TTS engine requested: ${preferredEngine ?: "system default"}")
         AssistantState.serviceRunning.value = true
+        JulyWidgetProvider.refresh(this)
         AssistantState.modelsReady.value = modelReady
         scope.launch(Dispatchers.IO) { loadModel() }
         scope.launch {
@@ -201,6 +213,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         running = false
         capturing = false
         systemAsrRunning = false
+        AssistantState.hearing.value = false
         runCatching {
             systemAsr?.cancel()
             systemAsr?.destroy()
@@ -220,6 +233,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             tts.shutdown()
         }
         AssistantState.serviceRunning.value = false
+        JulyWidgetProvider.refresh(this)
         AssistantState.modelsReady.value = modelReady
         AssistantState.status.value = "Stopped"
         super.onDestroy()
@@ -353,6 +367,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun containsTamil(text: String): Boolean =
         text.any { it.code in 0x0B80..0x0BFF }
 
+    private fun containsDevanagari(text: String): Boolean =
+        text.any { it.code in 0x0900..0x097F }
+
     private fun isPackageInstalled(pkg: String): Boolean = runCatching {
         packageManager.getPackageInfo(pkg, 0)
         true
@@ -402,19 +419,33 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             then?.invoke()
             return
         }
-        // Match the reply language: Tamil in, Tamil out.
-        val natural = AppSettings.state.value.naturalVoice
-        if (containsTamil(text)) {
-            if (activeLocale?.language != "ta") {
-                applyVoiceFor(Locale.forLanguageTag("ta-IN"), natural)
-            }
-        } else if (activeLocale?.language == "ta") {
-            applyVoice(preferNetwork = natural)
+        val settings = AppSettings.state.value
+        val natural = settings.naturalVoice
+        // Match the reply language: Tamil in, Tamil out; Hindi in, Hindi out.
+        val target = when {
+            containsTamil(text) -> "ta"
+            containsDevanagari(text) -> "hi"
+            else -> "en"
         }
+        if (activeLocale?.language != target) {
+            when (target) {
+                "ta" -> applyVoiceFor(Locale.forLanguageTag("ta-IN"), natural)
+                "hi" -> applyVoiceFor(Locale.forLanguageTag("hi-IN"), natural)
+                else -> applyVoice(natural)
+            }
+        }
+        val spoken = if (settings.briefReplies) shorten(text) else text
         requestAudioFocus()
         isSpeaking = true
         onSpeechDone = then
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "JulyTTS")
+        tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "JulyTTS")
+    }
+
+    /** Keeps a long answer to the first sentence or two (Jarvis is brief). */
+    private fun shorten(text: String, limit: Int = 220): String {
+        if (text.length <= limit) return text
+        val cut = text.lastIndexOfAny(charArrayOf('.', '!', '?', '\n'), limit)
+        return if (cut > 40) text.substring(0, cut + 1).trim() else text.take(limit).trim() + "…"
     }
 
     /** Pause music/podcasts briefly while July talks, then let go. */
@@ -496,8 +527,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun defaultIdleStatus(): String =
-        if (AppSettings.state.value.wakeWordRequired) "Waiting for \"Hey July\""
-        else "Listening"
+        if (AppSettings.state.value.wakeWordRequired) {
+            "Waiting for \"${AppSettings.state.value.customWakePhrase.ifBlank { "hey july" }}\""
+        } else {
+            "Listening"
+        }
 
     // ------------------------------------------------------------------ microphone
 
@@ -538,6 +572,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             main.postDelayed({ beginSystemListen() }, 250)
             return
         }
+        if (micPaused()) {
+            main.postDelayed({ beginSystemListen() }, 1000)
+            return
+        }
         runCatching {
             if (systemAsr == null) {
                 systemAsr = SpeechRecognizer.createSpeechRecognizer(this)
@@ -548,6 +586,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             Log.e(TAG, "System speech recogniser failed to start", it)
             fallbackToOfflineSpeech()
         }
+    }
+
+    /**
+     * "Listen only while the screen is on" saves a lot of battery: the mic is
+     * released while the phone is in a pocket. It is off by default.
+     */
+    private fun micPaused(): Boolean {
+        if (!AppSettings.state.value.listenOnlyScreenOn) return false
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return !pm.isInteractive
     }
 
     private fun buildRecognizerIntent(): Intent {
@@ -573,14 +621,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             if (!isSpeaking) updateStatus("Listening…")
         }
 
-        override fun onBeginningOfSpeech() {}
+        override fun onBeginningOfSpeech() {
+            AssistantState.hearing.value = true
+        }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
+        override fun onEndOfSpeech() {
+            AssistantState.hearing.value = false
+        }
         override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onError(error: Int) {
+            AssistantState.hearing.value = false
             if (!systemAsrRunning) return
             when (error) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
@@ -598,6 +651,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
 
         override fun onResults(results: Bundle?) {
+            AssistantState.hearing.value = false
             systemAsrFailures = 0
             val text = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -739,8 +793,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
             if (n == 0) continue
 
+            if (micPaused()) {
+                inSpeech = false
+                seg = ArrayList()
+                preRoll.clear()
+                loud = 0
+                quiet = 0
+                Thread.sleep(400)
+                continue
+            }
+
             if (isSpeaking || SystemClock.elapsedRealtime() < ignoreUntil) {
                 inSpeech = false
+                AssistantState.hearing.value = false
                 seg = ArrayList()
                 preRoll.clear()
                 loud = 0
@@ -763,6 +828,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 }
                 if (loud >= 2) {
                     inSpeech = true
+                    AssistantState.hearing.value = true
                     seg.addAll(preRoll)
                     preRoll.clear()
                     quiet = 0
@@ -776,6 +842,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     if (seg.size - quiet >= 10) submit(seg)
                     seg = ArrayList()
                     inSpeech = false
+                    AssistantState.hearing.value = false
                     loud = 0
                 }
             }
@@ -867,7 +934,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         // Wake-word gate.
         if (settings.wakeWordRequired && !isAwake) {
-            val wake = WAKE.find(text)
+            val wake = wakePattern().find(text)
             if (wake != null) {
                 isAwake = true
                 scheduleSleep()
@@ -891,10 +958,20 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
 
         if (settings.wakeWordRequired) scheduleSleep() else isAwake = true
-        val command = stripWake(text)
+        var command = stripWake(text)
         if (command.isBlank()) {
             speak("Yes, sir?")
             return
+        }
+        // "do that again" replays the last command without storing itself.
+        if (REPEAT_COMMAND.containsMatchIn(command)) {
+            val previous = lastCommand
+            if (previous != null) {
+                AuditLog.add("repeat", previous)
+                command = previous
+            }
+        } else {
+            lastCommand = command
         }
         val steps = CommandSplitter.split(command)
         queuedSteps.clear()
@@ -925,7 +1002,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun runNeedle(text: String): String {
         val settings = AppSettings.state.value
-        if (settings.cloudEnabled && BuildConfig.GROQ_API_KEY.isNotEmpty()) {
+        if (settings.cloudEnabled && GroqKey.get().isNotEmpty()) {
             groqToolCalls(text)?.let { return it }
         }
         return localNeedle(text)
@@ -954,7 +1031,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             conn.requestMethod = "POST"
             conn.connectTimeout = 4000
             conn.readTimeout = 8000
-            conn.setRequestProperty("Authorization", "Bearer ${BuildConfig.GROQ_API_KEY}")
+            conn.setRequestProperty("Authorization", "Bearer ${GroqKey.get()}")
             conn.setRequestProperty("Content-Type", "application/json")
             conn.doOutput = true
             conn.outputStream.use { it.write(root.toString().toByteArray()) }
@@ -1028,12 +1105,23 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun localNeedle(text: String): String {
         NeedleBridge.nativeReset()
-        var result = NeedleBridge.nativeComplete(text.take(300), 96)
+        // Small on-device memory: a follow-up that says "it"/"him"/"there"
+        // gets the last commands as context. Groq keeps its own 3 turns.
+        val followUp = localHistory.isNotEmpty() &&
+            FOLLOW_UP.containsMatchIn(text)
+        val prompt = if (followUp) {
+            "Earlier commands: ${localHistory.joinToString(" | ")}. Now: $text"
+        } else {
+            text
+        }
+        var result = NeedleBridge.nativeComplete(prompt.take(400), 96)
         if (result.startsWith("ERROR")) {
             // A previous compaction can knock the tool prefix out. Re-init once.
             NeedleBridge.nativeInit("", ToolRegistry.needleJson(onlyCore = true))
-            result = NeedleBridge.nativeComplete(text.take(300), 96)
+            result = NeedleBridge.nativeComplete(prompt.take(400), 96)
         }
+        localHistory.addLast(text.take(140))
+        while (localHistory.size > 2) localHistory.removeFirst()
         return result
     }
 
@@ -1078,6 +1166,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             AuditLog.add("blocked", "${call.first}: ${decision.reason}")
             AssistantState.lastAction.value = "Blocked ${call.first}"
             speak("I can't do that. ${decision.reason}", force = true) { afterCommand() }
+            return
+        }
+
+        if (AppSettings.state.value.dryRun) {
+            val plan = describe(calls)
+            AuditLog.add("dry", plan)
+            AssistantState.lastAction.value = "Dry run: $plan"
+            speak("Dry run, sir. I would $plan. Nothing was changed.", force = true) {
+                afterCommand()
+            }
             return
         }
 
@@ -1128,6 +1226,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "media_control" -> Decision(Risk.AUTO, "")
             "set_volume" -> Decision(Risk.AUTO, "")
             "read_notifications" -> Decision(Risk.AUTO, "")
+            "send_sms" -> Decision(Risk.CONFIRM, "")
+            "read_sms" -> if (hasPermission(Manifest.permission.READ_SMS)) {
+                Decision(Risk.AUTO, "")
+            } else {
+                Decision(
+                    Risk.BLOCK,
+                    "I need SMS permission to read messages. Open July and allow it."
+                )
+            }
+            "create_calendar_event", "navigate_to", "system_control" -> Decision(Risk.AUTO, "")
             else -> Decision(spec.baseRisk, "")
         }
         if (decision.risk.ordinal < spec.baseRisk.ordinal) {
@@ -1168,6 +1276,30 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 "media_control" -> "${clean(args.optString("action"))} the music"
                 "set_volume" -> "set the volume to ${args.optInt("level")} percent"
                 "read_notifications" -> "read your notifications"
+                "send_sms" ->
+                    "text \"${clean(args.optString("message"))}\" to " +
+                        clean(args.optString("contact"))
+                "read_sms" -> "read your newest text messages"
+                "create_calendar_event" -> {
+                    val title = clean(args.optString("title"))
+                    val h = args.optInt("hour", -1)
+                    val m = args.optInt("minute", -1)
+                    if (h in 0..23) {
+                        val day = clean(args.optString("day"))
+                        val whenPart = (if (day.isEmpty()) "" else "$day at ") +
+                            "$h:${m.coerceAtLeast(0).toString().padStart(2, '0')}"
+                        "add \"$title\" to your calendar for $whenPart"
+                    } else {
+                        "add \"$title\" to your calendar"
+                    }
+                }
+                "navigate_to" -> "navigate to ${clean(args.optString("destination"))}"
+                "system_control" -> {
+                    val target = clean(args.optString("target"))
+                    val action = clean(args.optString("action"))
+                    if (action.isEmpty() || action == "open") "open $target settings"
+                    else "turn $target $action"
+                }
                 "read_screen" -> "read the screen"
                 "open_search_result" -> "open result ${args.optInt("index", 1)}"
                 "press_back" -> "go back"
@@ -1196,7 +1328,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         // A "then …" step keeps the app it just opened; do not reset it yet.
         if (queuedSteps.isNotEmpty()) {
             scope.launch {
-                delay(700)
+                // Let the screen finish animating so the next tap looks at the
+                // new page, not the old one.
+                withContext(Dispatchers.IO) {
+                    JulyAccessibilityService.instance?.waitForScreenSettle(3000)
+                }
+                delay(400)
                 runNextStep()
             }
             return
@@ -1261,7 +1398,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         AuditLog.add("confirm", "chose ${chosen.name}")
         if (pending.message.isNotEmpty()) {
             scope.launch {
-                performWhatsApp(chosen.name, pending.message, chosen.name)
+                if (pending.channel == "sms") {
+                    sendSmsTo(chosen.number, pending.message, chosen.name)
+                } else {
+                    performWhatsApp(chosen.name, pending.message, chosen.name)
+                }
                 afterCommand()
             }
         } else {
@@ -1270,15 +1411,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun askContactChoice(matches: List<ContactsHelper.Match>, message: String = ""): Boolean {
+    private fun askContactChoice(
+        matches: List<ContactsHelper.Match>,
+        message: String = "",
+        channel: String = "whatsapp"
+    ): Boolean {
         val options = matches.take(MAX_CONTACT_CHOICES)
-        pendingContact = PendingContact(options, message)
+        pendingContact = PendingContact(options, message, channel)
         startContactChoiceTimeout()
         val names = options.joinToString(", ") { it.name }
-        val prompt = if (message.isEmpty()) {
-            "I found $names. Which one should I call?"
-        } else {
-            "I found $names. Who should I message?"
+        val prompt = when {
+            message.isEmpty() -> "I found $names. Which one should I call?"
+            channel == "sms" -> "I found $names. Who should I text?"
+            else -> "I found $names. Who should I message?"
         }
         speak(prompt, force = true)
         return true
@@ -1333,6 +1478,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "media_control" -> controlMedia(args)
             "set_volume" -> setVolume(args)
             "read_notifications" -> readNotifications(args)
+            "send_sms" -> sendSms(args)
+            "read_sms" -> readSms(args)
+            "create_calendar_event" -> createCalendarEvent(args)
+            "navigate_to" -> navigateTo(args)
+            "system_control" -> systemControl(args)
             "read_screen" -> readScreen(args)
             "open_search_result" -> openSearchResult(args)
             "press_back" -> JulyAccessibilityService.instance?.pressBack() == true
@@ -1461,6 +1611,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         val ok = withContext(Dispatchers.IO) {
             if (!svc.waitForPackage("com.whatsapp", 10_000)) return@withContext false
+            svc.dismissWhatsAppDialogs()
             var opened = svc.clickOnTextBlocking(contact, 5, allowRisky = true)
             if (!opened && !originalName.equals(contact, ignoreCase = true)) {
                 // The chat may be saved under the spoken name, not the contact.
@@ -1473,6 +1624,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
             if (!opened) return@withContext false
             if (!svc.waitForWhatsAppMessageBox(8_000)) return@withContext false
+            svc.dismissWhatsAppDialogs()
             // Safety: make sure we really are in the right chat before typing.
             val candidates = listOf(contact, originalName)
                 .map { it.trim() }
@@ -1483,7 +1635,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
             if (!onTarget) return@withContext false
             if (!svc.typeWhatsAppMessage(message).first) return@withContext false
-            Thread.sleep(600)
+            // Wait for the text to attach and the Send button to appear instead
+            // of guessing with a fixed sleep.
+            if (!svc.waitForMessageText(message, 3_000)) return@withContext false
+            if (!svc.waitForSendButton(4_000)) return@withContext false
             svc.clickSendButtonBlocking(4)
         }
         if (ok) speak("Message delivered to $contact, sir.")
@@ -1677,6 +1832,20 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 return false
             }
         }
+        // "play Spotify" opens the app first, then sends the key once it is up.
+        val app = clean(args.optString("app"))
+        if (app.isNotEmpty()) {
+            val resolved = resolveApp(app)
+            if (resolved != null && launchPackage(resolved.first)) {
+                JulyAccessibilityService.instance?.allowPackage(resolved.first)
+                main.postDelayed({ sendMediaKey(key) }, 1400)
+                return true
+            }
+        }
+        return sendMediaKey(key)
+    }
+
+    private fun sendMediaKey(key: Int): Boolean {
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
         return runCatching {
             am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
@@ -1726,6 +1895,276 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         speak(spoken.take(700))
         AuditLog.add("action", "read ${entries.size} notifications")
         return true
+    }
+
+    // ------------------------------------------------------------------ SMS
+
+    private suspend fun sendSms(args: JSONObject): Boolean {
+        if (!hasPermission(Manifest.permission.SEND_SMS)) {
+            speak("I need SMS permission to send that. Open July and allow it.", force = true)
+            return false
+        }
+        var contact = clean(args.optString("contact"))
+        if (contact.lowercase(Locale.US) in PRONOUN_CONTACTS) {
+            contact = lastContactName ?: contact
+        }
+        val message = clean(args.optString("message"))
+        if (contact.isEmpty() || message.isEmpty()) {
+            speak("I am missing the contact or the message.", force = true)
+            return false
+        }
+
+        val digits = contact.filter { it.isDigit() }
+        if (digits.length >= 7 && contact.none { it.isLetter() }) {
+            return sendSmsTo(digits, message, digits)
+        }
+
+        val matches = resolveContacts(contact)
+        val numbers = matches.map { it.number }.distinct()
+        if (numbers.size > 1) {
+            return askContactChoice(matches, message, channel = "sms")
+        }
+        if (numbers.isEmpty()) {
+            speak("I'm afraid I couldn't find $contact in your contacts, sir.")
+            return false
+        }
+        val best = matches.first()
+        return sendSmsTo(best.number, message, best.name)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun sendSmsTo(number: String, message: String, label: String): Boolean {
+        if (!hasPermission(Manifest.permission.SEND_SMS)) {
+            speak("I need SMS permission to send that.", force = true)
+            return false
+        }
+        val sms = if (Build.VERSION.SDK_INT >= 31) {
+            getSystemService(SmsManager::class.java)
+        } else {
+            SmsManager.getDefault()
+        } ?: return false
+        val ok = runCatching {
+            val parts = sms.divideMessage(message)
+            sms.sendMultipartTextMessage(number, null, parts, null, null)
+            true
+        }.onFailure { Log.e(TAG, "SMS failed", it) }.getOrDefault(false)
+        if (ok) speak("Message sent to $label, sir.")
+        else speak("I'm afraid the message did not send, sir.", force = true)
+        return ok
+    }
+
+    private fun readSms(args: JSONObject): Boolean {
+        if (!hasPermission(Manifest.permission.READ_SMS)) {
+            speak("I need SMS permission to read messages. Open July and allow it.", force = true)
+            return false
+        }
+        val count = args.optInt("count", 2).coerceIn(1, 5)
+        val projection = arrayOf(
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE
+        )
+        val out = mutableListOf<String>()
+        var skipped = 0
+        runCatching {
+            contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${Telephony.Sms.DATE} DESC"
+            )?.use { c ->
+                while (c.moveToNext() && out.size < count) {
+                    val sender = c.getString(0) ?: ""
+                    val body = c.getString(1) ?: ""
+                    if (body.isBlank()) continue
+                    // Codes, bank alerts and password messages never leave the
+                    // phone, even when the user asks to read SMS.
+                    if (NotificationPolicy.isSensitiveMessage(sender, body)) {
+                        skipped++
+                        continue
+                    }
+                    out.add(NotificationPolicy.summary(sender.ifBlank { "Unknown" }, "", body))
+                }
+            }
+        }.onFailure { Log.e(TAG, "SMS read failed", it) }
+        if (out.isEmpty()) {
+            speak(
+                if (skipped > 0) "The newest messages look private, sir, so I won't read them."
+                else "You have no text messages I can read, sir.",
+                force = true
+            )
+            return skipped == 0
+        }
+        speak(out.joinToString(". ").take(600))
+        AuditLog.add("action", "read ${out.size} SMS")
+        return true
+    }
+
+    // ------------------------------------------------------------------ calendar
+
+    private fun createCalendarEvent(args: JSONObject): Boolean {
+        val title = clean(args.optString("title"))
+        if (title.isEmpty()) {
+            speak("I need a title for the event, sir.", force = true)
+            return false
+        }
+        val cal = java.util.Calendar.getInstance()
+        val day = clean(args.optString("day")).lowercase(Locale.US)
+        if (day == "tomorrow" || day == "tmrw") cal.add(java.util.Calendar.DAY_OF_MONTH, 1)
+
+        var hour = args.optInt("hour", -1)
+        var minute = args.optInt("minute", -1)
+        if (hour !in 0..23) {
+            // No time given: start at the next whole hour.
+            cal.add(java.util.Calendar.HOUR_OF_DAY, 1)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+            minute = 0
+        }
+        if (minute !in 0..59) minute = 0
+        cal.set(java.util.Calendar.HOUR_OF_DAY, hour)
+        cal.set(java.util.Calendar.MINUTE, minute)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        if (day.isEmpty() && cal.timeInMillis <= System.currentTimeMillis()) {
+            cal.add(java.util.Calendar.DAY_OF_MONTH, 1)
+        }
+        val duration = args.optInt("duration_minutes", 60).coerceIn(15, 1440)
+        val end = cal.timeInMillis + duration * 60_000L
+
+        val intent = Intent(Intent.ACTION_INSERT)
+            .setData(CalendarContract.Events.CONTENT_URI)
+            .putExtra(CalendarContract.Events.TITLE, title)
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, cal.timeInMillis)
+            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runCatching { startActivity(intent); true }.getOrDefault(false)
+        if (ok) {
+            val dayWord = if (day == "tomorrow" || day == "tmrw") "tomorrow" else "today"
+            speak(
+                "I've opened your calendar for \"$title\", $dayWord at " +
+                    "$hour:${minute.toString().padStart(2, '0')}, sir."
+            )
+        } else {
+            speak("I'm afraid I couldn't reach a calendar app, sir.", force = true)
+        }
+        return ok
+    }
+
+    // ------------------------------------------------------------------ maps & system
+
+    private fun navigateTo(args: JSONObject): Boolean {
+        val destination = clean(args.optString("destination"))
+        if (destination.isEmpty()) return false
+        val encoded = URLEncoder.encode(destination, "UTF-8")
+        val mapPkg = "com.google.android.apps.maps"
+        val installed = isPackageInstalled(mapPkg)
+        val uri = if (installed) {
+            Uri.parse("google.navigation:q=$encoded")
+        } else {
+            Uri.parse("geo:0,0?q=$encoded")
+        }
+        var intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (installed) intent = intent.setPackage(mapPkg)
+        val ok = runCatching { startActivity(intent); true }.getOrDefault(false)
+        if (ok) {
+            speak("Navigating to $destination, sir.")
+            JulyAccessibilityService.instance?.allowPackage(mapPkg)
+        } else {
+            speak("I'm afraid I couldn't open a maps app, sir.", force = true)
+        }
+        return ok
+    }
+
+    private fun systemControl(args: JSONObject): Boolean {
+        val target = clean(args.optString("target")).lowercase(Locale.US)
+        val action = clean(args.optString("action")).lowercase(Locale.US)
+        return when (target) {
+            "flashlight", "torch", "light" -> setTorch(action)
+            "dnd", "do not disturb", "silent" -> setDoNotDisturb(action)
+            "wifi", "wi-fi" -> openSystemPanel("wifi")
+            "bluetooth", "bt" -> openSystemPanel("bluetooth")
+            "sound", "volume", "ring" -> openSystemPanel("sound")
+            else -> {
+                speak("I can open Wi-Fi, Bluetooth or sound settings, or switch Do Not Disturb and the torch.", force = true)
+                false
+            }
+        }
+    }
+
+    private fun setTorch(action: String): Boolean {
+        val cm = getSystemService(CameraManager::class.java) ?: return false
+        val id = runCatching {
+            cm.cameraIdList.firstOrNull { cameraId ->
+                val chars = cm.getCameraCharacteristics(cameraId)
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull()
+        if (id == null) {
+            speak("This phone does not have a usable flashlight, sir.", force = true)
+            return false
+        }
+        val on = when (action) {
+            "on", "enable" -> true
+            "off", "disable" -> false
+            else -> !torchOn
+        }
+        val ok = runCatching { cm.setTorchMode(id, on); true }.getOrDefault(false)
+        if (ok) {
+            torchOn = on
+            speak(if (on) "Torch on, sir." else "Torch off, sir.")
+        } else {
+            speak("I couldn't switch the torch, sir.", force = true)
+        }
+        return ok
+    }
+
+    private fun setDoNotDisturb(action: String): Boolean {
+        val nm = getSystemService(NotificationManager::class.java) ?: return false
+        if (!nm.isNotificationPolicyAccessGranted) {
+            speak(
+                "I need Do Not Disturb access, sir. I'm opening the setting for you.",
+                force = true
+            )
+            runCatching {
+                startActivity(
+                    Intent(AndroidSettings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return false
+        }
+        val on = when (action) {
+            "on", "enable" -> true
+            "off", "disable" -> false
+            else -> nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
+        }
+        val filter = if (on) {
+            NotificationManager.INTERRUPTION_FILTER_PRIORITY
+        } else {
+            NotificationManager.INTERRUPTION_FILTER_ALL
+        }
+        val ok = runCatching { nm.setInterruptionFilter(filter); true }.getOrDefault(false)
+        if (ok) speak(if (on) "Do Not Disturb on, sir." else "Do Not Disturb off, sir.")
+        else speak("I couldn't change Do Not Disturb, sir.", force = true)
+        return ok
+    }
+
+    private fun openSystemPanel(panel: String): Boolean {
+        val intent = when (panel) {
+            "wifi" -> if (Build.VERSION.SDK_INT >= 29) {
+                Intent(AndroidSettings.Panel.ACTION_WIFI)
+            } else {
+                Intent(AndroidSettings.ACTION_WIFI_SETTINGS)
+            }
+            "bluetooth" -> Intent(AndroidSettings.ACTION_BLUETOOTH_SETTINGS)
+            else -> Intent(AndroidSettings.ACTION_SOUND_SETTINGS)
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runCatching { startActivity(intent); true }.getOrDefault(false)
+        if (ok) speak("Opening ${panel} settings, sir.")
+        else speak("I couldn't open ${panel} settings, sir.", force = true)
+        return ok
     }
 
     private fun openUrl(url: String, preferredPkg: String?): Boolean {
@@ -1844,6 +2283,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun isDeviceLocked(): Boolean =
         getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
     private fun clean(s: String): String =
         s.filter { !it.isISOControl() }.trim().take(MAX_ARG_LEN)
 
@@ -1854,9 +2296,22 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun isNo(t: String) = words(t).any { it in NO_WORDS }
 
     private fun stripWake(text: String): String {
-        val m = WAKE.find(text) ?: return text
+        val m = wakePattern().find(text) ?: return text
         if (m.range.first > 6) return text
         return text.substring(m.range.last + 1).trim(' ', ',', '.', '!', '?')
+    }
+
+    /**
+     * The default matcher tolerates the usual mishearings of "july". A custom
+     * phrase wakes on its last word (the assistant's name), so "jarvis" works
+     * without keeping "hey july" alive.
+     */
+    private fun wakePattern(): Regex {
+        val phrase = AppSettings.state.value.customWakePhrase.trim().lowercase(Locale.US)
+        if (phrase.isEmpty() || phrase == "july" || phrase == "hey july") return WAKE
+        val name = phrase.split(Regex("\\s+")).last().trim()
+        if (name.length < 3) return WAKE
+        return Regex("\\b${Regex.escape(name)}\\b", RegexOption.IGNORE_CASE)
     }
 
     companion object {
@@ -1891,7 +2346,17 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         private val WAKE = Regex("\\b(july|julie|julia|jully|joly|juli)\\b")
 
         private val COMMAND_START = Regex(
-            "^\\s*(open|click|tap|type|send|call|message|search|play|read|answer|decline|go|scroll|set|pause|stop|next|previous)\\b"
+            "^\\s*(open|click|tap|type|send|text|sms|call|message|search|play|read|answer|decline|go|scroll|set|pause|stop|next|previous|navigate|add|remind|turn|torch|whatsapp)\\b"
+        )
+
+        private val REPEAT_COMMAND = Regex(
+            "\\b(again|do that again|repeat that|same thing|once more)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val FOLLOW_UP = Regex(
+            "\\b(it|that|this|him|her|them|there|again|same|previous)\\b",
+            RegexOption.IGNORE_CASE
         )
 
         private val STOP_COMMAND = Regex(
@@ -1936,12 +2401,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             Address the user as "sir". Answer in one short sentence with no filler.
             Choose the best tool calls for the user's command. Never invent tool names.
             Use open_app to launch an app, click_text to tap visible text, type_text for the
-            focused text field, send_whatsapp_message for WhatsApp, call_contact for calls,
-            set_alarm / set_timer for clocks, media_control for playback,
-            and web_search / youtube_search for searches.
-            The user may speak English, Tamil, or a mix (Tanglish). Understand either
-            language. If the user speaks Tamil, reply in Tamil; if they mix, reply in
-            the same mix. Keep the Jarvis tone in either language.
+            focused text field, send_whatsapp_message for WhatsApp, send_sms for text
+            messages, call_contact for calls, set_alarm / set_timer for clocks,
+            create_calendar_event for appointments, navigate_to for maps,
+            media_control for playback, system_control for Wi-Fi/Bluetooth/Do Not
+            Disturb/torch, and web_search / youtube_search for searches.
+            The user may speak English, Tamil, Hindi, or a mix (Tanglish/Hinglish).
+            Understand either language. If the user speaks Tamil, reply in Tamil; if
+            Hindi, reply in Hindi; if they mix, reply in the same mix. Keep the
+            Jarvis tone in every language.
             Convert times to 24-hour hours and minutes. Convert durations to seconds.
             For a long command ("open WhatsApp, then message Krishna saying I am late"),
             return every step as separate tool calls in the right order.

@@ -11,7 +11,9 @@ have · **P3** later.
 ## Current state (verified in this workspace)
 
 - `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~66 MB).
-- `:app:testDebugUnitTest` passes → **62 tests**, 0 failures.
+- `:app:assembleRelease` passes → `app-release-unsigned.apk` (~53 MB) with R8
+  shrinking on. It is unsigned unless `AndroidApp/keystore.properties` exists.
+- `:app:testDebugUnitTest` passes → **74 tests**, 0 failures.
   - `ActionPolicyTest` (17): package blocks, password/OTP/PIN pads, click/type risk.
   - `ToolRegistryTest` (9): unique names, required fields exist, schemas valid, risk tiers.
   - `NotificationPolicyTest` (9): OTP/password/bank redaction, false-positive guards.
@@ -20,6 +22,8 @@ have · **P3** later.
   - `LocalCommandsTest` (6): alarm/timer grammar without the model.
   - `CommandSplitterTest` (4): "then" chains keep message bodies intact.
   - `MyPeopleTest` (3): alias-list parsing.
+  - `HardeningTest` (12): chat-screen allowlist, PIN screen still blocked, promo
+    codes, multi-line OTPs, bank SMS, finance-label detection.
   - `ExampleUnitTest` (1).
 - `:app:lintDebug` passes → **0 errors** (warnings are version-suggestion noise).
 - Groq `openai/gpt-oss-120b` was verified live: correct tool calls for "message
@@ -27,8 +31,9 @@ have · **P3** later.
   the UPI pin".
 - **No runtime test on a physical phone yet.** The only emulator here is x86_64
   and the native models are arm64-only.
-- Baseline commit `e3a161b`; the features below are in the working tree on top
-  of it. Commit them before handing the project to someone else.
+- Baseline commit `e3a161b`; older feature batches are committed through
+  `ce25adf`. The hardening/features batch below is in the working tree — commit
+  it before handing the project on.
 
 ### Added after the baseline commit
 
@@ -108,6 +113,48 @@ have · **P3** later.
   reply (`july`) is written to the local audit log; the home screen's
   **Conversation** card shows them as "You:" / "July:" with a Clear button.
 
+### Hardening / feature-completion round (this batch, uncommitted)
+
+- **Chat allowlist (`ActionPolicy.isChatApp`)**: a chat that literally says
+  "send money" and "upi id" no longer trips the two-weak-phrase payment-screen
+  heuristic. Secret-entry screens, strong credential phrases and every bank /
+  payment package still block. Covered by `HardeningTest`.
+- **Encrypted Groq key (`GroqKey.kt`)**: AES-GCM key in Android Keystore; key can
+  be typed in the UI, saved, forgotten, and wins over the build-time fallback.
+  `GroqHealth.check` now reads the effective key and reports the source.
+- **Crash log (`CrashLog.kt`)**: local uncaught-exception log with a UI card,
+  Share and Clear. Installed from `JulyApp`.
+- **Finance drift check (`ProtectedApps.scanUnknownFinance`)**: at startup, lists
+  installed user apps whose labels look financial but are not protected, shows a
+  UI warning and logs it. Pure `looksFinancial` is unit-tested.
+- **Notification hardening**: promo/coupon codes no longer look like secrets; the
+  listener now checks title + `EXTRA_BIG_TEXT` + `EXTRA_TEXT` and joins them for
+  multi-line notifications.
+- **SMS**: `send_sms` (CONFIRM, multipart, contact or number) and `read_sms`
+  (skips OTP/password/bank messages). Both guarded by runtime permission and a
+  UI permission card.
+- **Calendar & maps**: `create_calendar_event` (insert intent, today/tomorrow,
+  duration) and `navigate_to` (`google.navigation:` then `geo:` fallback).
+- **System control**: torch and Do Not Disturb switch directly; Wi-Fi, Bluetooth
+  and sound open their panels. Media control can open a named app first.
+- **Dry run**: speaks the plan and executes nothing.
+- **Brief answers**: trims long spoken replies to the first sentence or two.
+- **Custom wake phrase**: editable; the last word is the name July matches.
+- **Screen-on-only listening**: pauses the mic while the screen is off (battery).
+- **Hindi**: speech-language option, Devanagari detection and Hindi TTS switch.
+- **"Do that again"** replays the previous command.
+- **On-device follow-up memory**: a follow-up containing it/that/him/there gets
+  the last two commands as context before the local model.
+- **Accessibility**: ranked click matching (exact > prefix > substring > fuzzy,
+  with status-bar penalty), result-row heuristic for `open_search_result`,
+  `waitForScreenSettle` between chained steps, WhatsApp send-button/message-text
+  waits and benign-dialog dismissal.
+- **Widget (`JulyWidgetProvider`)**: home-screen Listen/Stop with live status.
+- **Audit retention/export**: 200 entries / 7 days, `exportText()`, Share buttons.
+- **Release config**: version 1.1 (code 2), optional `keystore.properties`
+  signing, R8 keep rules verified with `assembleRelease`.
+- **Tests**: `HardeningTest` (12 new tests).
+
 ---
 
 ## P0 — verify on the real phone (the only blocking work)
@@ -121,7 +168,7 @@ $adb = 'E:\Android\Sdk\platform-tools\adb.exe'
 & $adb connect <phone-ip>:<debug-port>
 & $adb devices
 & $adb -s <serial> install -r "E:\AndroidProjects\JulyAssistant\AndroidApp\app\build\outputs\apk\debug\app-debug.apk"
-& $adb -s <serial> logcat -v time JulyAssistant:V JulyAccessibility:V JulyNotifications:V ProtectedApps:V AndroidRuntime:E *:S
+& $adb -s <serial> logcat -v time JulyAssistant:V JulyAccessibility:V JulyNotifications:V ProtectedApps:V JulyFinanceWatch:W JulyCrash:E AndroidRuntime:E *:S
 ```
 
 Then check, in order:
@@ -189,7 +236,33 @@ Then check, in order:
     - Chained: "open WhatsApp then click Krishna then send him I am late" →
       each step runs, "him" resolves to Krishna.
     - Confirm a message containing "and" is not split.
-11. **Quick Settings tile** start/stop mirrors the app buttons.
+11. **Quick Settings tile and widget** start/stop mirrors the app buttons; the
+    widget status line updates.
+12. **SMS, calendar, maps, system**
+    - Tap **Allow SMS tools**, then "text Krishna saying I am on my way" → July
+      confirms, then sends; check the phone's Messages app.
+    - "read my messages" → normal messages read; an OTP/bank SMS must be skipped.
+    - "add a meeting to my calendar tomorrow at 4 pm" → calendar insert screen
+      pre-filled with the right time.
+    - "navigate to the nearest petrol pump" → Maps navigation starts.
+    - "turn on the torch" / "turn on Do Not Disturb" → switches; DND asks for
+      policy access the first time.
+    - "open Wi-Fi settings" → panel opens.
+13. **Dry run, wake phrase, brief answers**
+    - Turn **Dry run** on → "open WhatsApp" describes the action and changes
+      nothing.
+    - Set the wake phrase to "hey jarvis" → "jarvis, open Chrome" wakes; plain
+      "open Chrome" is ignored while the wake gate is on.
+    - Turn **Brief answers** on and ask a general question → reply is one or two
+      sentences.
+14. **Hindi**
+    - Install Hindi voice data, choose **Hindi** or **Auto**, ask a simple
+      command with Groq on → July answers in Hindi.
+15. **Crash and finance cards**
+    - The crash card is hidden when there is no crash; if the app ever dies, the
+      next launch shows the trace and Share works.
+    - The finance card lists only lookalike apps you actually have installed; it
+      must not list WhatsApp or the gallery.
 
 **Acceptance:** every item above works twice in a row without restarting the
 service, and all safety refusals reproduce.
@@ -206,76 +279,89 @@ accessibility timing.
    actual phone; add labels per OEM if needed.
 2. ~~Ambiguous app resolution~~ — done: two close labels are read aloud, and
    queries shorter than 3 characters are refused.
-3. **Groq key storage** — the key is compiled into `BuildConfig` and extractable
-   from the APK. Move to an encrypted preference entered in the UI, or accept
-   and document the personal-device risk. **Never share the APK.**
+3. ~~Groq key storage~~ — done: `GroqKey` stores an AES-GCM-encrypted key under
+   an Android Keystore key, editable in the UI; the compiled key remains only as
+   a development fallback. Still never share an APK built with a compiled key.
 4. **Prompt injection** — screen text is only used locally today. If it is ever
    sent to Groq, delimit and label it as untrusted data first.
-5. **Per-app policy profiles** — a chat that literally says "send money" and
-   "upi id" can trip the two-phrase screen check and block a normal tap. Add a
-   narrow allowlist for the chat list of messaging apps, never for banks.
-6. **Notification redaction edge cases** — test promo notifications with 6-digit
-   coupon codes, and multi-line notifications where the code is in `BIG_TEXT`.
+5. ~~Per-app policy profiles~~ — done: `ActionPolicy.isChatApp` lets a narrow set
+   of messaging packages skip only the two-weak-phrase screen heuristic. Banks,
+   password fields, PIN pads and strong credential phrases still block.
+6. ~~Notification redaction edge cases~~ — done in code (promo/coupon exclusion,
+   `BIG_TEXT` + short text joined and checked); still verify with real promo and
+   OTP notifications on the phone.
 7. **Confirmation timeouts** — 20 s is a guess; check how it feels in real use
    and whether the notification buttons disappear cleanly.
-8. **Protected list drift** — `protected_packages.txt` is manual. Re-check the
-   list when installing a new financial app, and consider reading installed
-   packages at startup to warn about unknown finance apps.
+8. ~~Protected list drift~~ — partly done: `ProtectedApps.scanUnknownFinance`
+   lists installed finance-looking apps that are not protected and the UI warns
+   about them. Adding them to `protected_packages.txt` is still manual.
 
 ---
 
 ## P1 — reliability still open
 
-9. **WhatsApp state machine** — replace remaining `Thread.sleep` calls with
-   waits on the message box/send button; handle "Message yourself", groups,
-   archived chats and disappearing-message dialogs.
-10. **Click disambiguation** — rank by exact text > view id > bounds; avoid
-    status-bar/notification rows; optionally verify the screen changed.
-11. **Search results** — `open_search_result` uses "longest text"; replace with
-    a result-container heuristic on Chrome and YouTube.
-12. **Wake word** — regex on the transcript wakes on "in July" and misses quiet
-    speech. Options: a small KWS model (Porcupine/openWakeWord) or push-to-talk.
-    Also add a visible listening indicator tied to the real audio state.
-13. **Battery/lifecycle** — test a one-hour listening session and measure drain;
-    handle Bluetooth headsets and audio focus stolen by calls; consider
-    "listen only while screen on".
+9. ~~WhatsApp state machine~~ — done in code: fixed sleeps replaced with
+   `waitForMessageText` / `waitForSendButton` / `waitForPackage` /
+   `dismissWhatsAppDialogs`. Still verify groups, archived chats and
+   disappearing-message dialogs on the phone.
+10. ~~Click disambiguation~~ — done: ranked matching (exact > prefix > substring
+    > fuzzy, clickable bonus, status-bar penalty) and the screen-settle wait.
+11. ~~Search results~~ — done: `collectResultRows` picks body rows by container
+    and vertical position instead of "longest text".
+12. **Wake word** — custom wake phrase and a real "Hearing you…" indicator are
+    done. A dedicated KWS model (Porcupine/openWakeWord) and press-to-talk are
+    still open; regex can still wake on "in July".
+13. **Battery/lifecycle** — "listen only while screen is on" is implemented, but
+    profile a one-hour session and check Bluetooth headsets and audio focus
+    stolen by calls.
 14. **Auto-start on boot** — blocked by Android 14+ rules for
-    `FOREGROUND_SERVICE_TYPE_MICROPHONE` from `BOOT_COMPLETED`; needs a
-    user-visible launch path instead (tile, widget, notification).
-15. **Onboarding** — first-run explanation of the accessibility permission in
-    plain words, plus a short privacy summary.
+    `FOREGROUND_SERVICE_TYPE_MICROPHONE` from `BOOT_COMPLETED`; the tile and the
+    new widget are the user-visible launch paths.
+15. ~~Onboarding~~ — done: first-run card explains the accessibility permission,
+    what July can do, and the privacy model.
 
 ---
 
 ## P2 — features that make it feel complete
 
-16. SMS send/read (needs `SEND_SMS`, treat like WhatsApp with confirmation).
-17. Alarms/timers are done; add calendar events and reminders.
-18. Maps: "navigate home", "petrol pump nearby" via `geo:` / Maps intents.
-19. Media: explicit app targets (Spotify/YouTube Music) in addition to media keys.
-20. Settings shortcuts: Wi-Fi panel, Bluetooth, DND, torch (torch needs CAMERA
-    permission — decide whether that trade is acceptable).
-21. Multi-step commands with verification between steps ("open YouTube, search
-    X, play the first result").
-22. Conversation memory for the on-device brain (Groq already keeps 3 turns).
-23. Hindi/Hinglish speech and bilingual TTS; language picker in settings.
-24. Home-screen widget in addition to the tile.
-25. Custom wake phrase.
-26. Verbosity setting (short vs full spoken confirmations).
-27. "Dry-run" mode: speak what July *would* do without touching the screen.
+16. ~~SMS send/read~~ — done: `send_sms` (CONFIRM) and `read_sms` (code/bank
+    filtering), with a runtime-permission card.
+17. ~~Calendar events and reminders~~ — done: `create_calendar_event` insert
+    intent. (True background reminders with alarms still need a separate design.)
+18. ~~Maps~~ — done: `navigate_to` via `google.navigation:` / `geo:`.
+19. ~~Media app targets~~ — done: `media_control` accepts an `app`.
+20. ~~Settings shortcuts~~ — done: torch and DND switch directly; Wi-Fi,
+    Bluetooth and sound panels open. Torch uses the camera2 torch API rather than
+    a CAMERA permission.
+21. ~~Multi-step with verification~~ — partly done: each chained step waits for
+    the screen to settle. Verifying a specific end state (e.g. "first result
+    playing") is still open.
+22. ~~Conversation memory for the on-device brain~~ — done: last two commands are
+    prepended when the follow-up contains it/that/him/there/again.
+23. ~~Hindi/Hinglish TTS~~ — done: Hindi option, Devanagari detection and Hindi
+    TTS switching.
+24. ~~Home-screen widget~~ — done: `JulyWidgetProvider` Listen/Stop + status.
+25. ~~Custom wake phrase~~ — done.
+26. ~~Verbosity setting~~ — done: **Brief answers**.
+27. ~~Dry-run mode~~ — done.
 
 ---
 
 ## P2 — quality
 
 28. Instrumented tests on the real device (Compose UI + accessibility helpers).
-29. Release build: keystore, R8, keep rules for `NeedleBridge`, verify the models
-    still load after shrinking.
-30. Local crash log file (no cloud SDK).
-31. Audit log retention/export settings.
+29. ~~Release build~~ — done: `assembleRelease` succeeds with R8 and keep rules;
+    version 1.1 / code 2. Signing is optional via `keystore.properties`; without
+    it the release APK is unsigned. Verify the models still load after shrinking
+    on the phone.
+30. ~~Local crash log file~~ — done: `CrashLog` + UI card with Share/Clear.
+31. ~~Audit log retention/export~~ — done: 200 entries, 7-day retention, manual
+    Share export.
 32. Move remaining UI strings to `strings.xml`; add localisation.
-33. Review the accessibility package allowlist (`accessibility_service_config.xml`)
-    against the dynamic `allowPackage` behaviour and document the boundary.
+33. ~~Accessibility package allowlist review~~ — partly done: the static list was
+    expanded (Maps, calendar, music, messaging) and the dynamic `allowPackage`
+    path is documented in `ActionPolicy`/the README. Re-review after adding a new
+    tool.
 34. Profile memory and battery during a long listening session.
 
 ---
@@ -300,11 +386,12 @@ accessibility timing.
   fragments, or `protected_packages.txt`).
 - Never tap `pay`, `pay now`, `transfer`, `send money`, `place order`,
   `checkout`, `add beneficiary`, `scan QR`, or a `pay ₹…` label.
-- Every `send_whatsapp_message` and `call_contact` must be confirmed.
+- Every `send_whatsapp_message`, `send_sms` and `call_contact` must be confirmed.
 - Payment/credential screens must be detected from visible text before any tap
-  or type.
-- Never read aloud a notification that looks like a code, password, or bank
-  alert. Rejected notifications never enter the in-memory list.
+  or type. The chat-app allowlist may skip only the two-weak-phrase heuristic,
+  never a password field, PIN pad, strong credential phrase or protected package.
+- Never read aloud a notification or SMS that looks like a code, password, bank
+  alert or credential. Rejected notifications never enter the in-memory list.
 - Actions are refused while the device is locked (except answering/declining a
   call).
 - The LLM is never trusted; `ActionPolicy` and `NotificationPolicy` are the
@@ -318,6 +405,20 @@ accessibility timing.
 
 - **Add a tool:** `ToolRegistry.ALL` → `executeAction` → any dynamic risk in
   `evaluate` → accessibility primitive if needed. Then add a `describe` entry.
+  If it needs a runtime permission, add the manifest entry, a UI card request,
+  and a `hasPermission` check in the service.
+- **SMS/calendar/maps/system:** `sendSms`/`readSms`/`createCalendarEvent`/
+  `navigateTo`/`systemControl` in `AssistantService`; SMS redaction lives in
+  `NotificationPolicy.isSensitiveMessage`. System panels use `Settings.Panel`;
+  torch uses `CameraManager.setTorchMode`.
+- **Groq key:** `GroqKey.get()` is the only place the effective key should be
+  read. `hasStored()` / `source()` power the UI. Never log the value.
+- **Dry run / brief / wake phrase / screen-on:** `AppSettings` + the checks in
+  `handleResponse`, `speak`, `wakePattern` and `micPaused`.
+- **Widget:** `JulyWidgetProvider.refresh` is called when the service starts and
+  stops; the layout is `res/layout/widget_july.xml`.
+- **Audit export:** `AuditLog.exportText()` feeds the Share buttons; retention is
+  in `AuditLog.init`.
 - **Add a safety rule:** `ActionPolicy.kt` (actions) or `NotificationPolicy.kt`
   (notification text). Both are pure Kotlin and unit-tested — keep them free of
   Android types so tests stay fast.
@@ -368,3 +469,14 @@ accessibility timing.
   add the exact spelling as an alias in **My people** rather than lowering the
   threshold.
 - Native models are x86-incompatible; do not try the default emulator.
+- SMS delivery is fire-and-forget; there is no delivery report. Bank/OTP SMS is
+  skipped by keyword/finance heuristics, not by sender verification.
+- Do Not Disturb needs notification-policy access; the first request opens the
+  system setting and the action then fails until the user grants it.
+- Calendar inserts open the OEM calendar's insert screen; some calendars still
+  require a manual Save tap.
+- If the Keystore entry is invalidated (device reset, key rotation), the stored
+  Groq key fails to decrypt; July logs it and falls back to the compiled key or
+  on-device brain. Paste the key again to recover.
+- The finance drift scan runs at app start only; install a new finance app and
+  reopen July (or restart) to see the warning.

@@ -16,7 +16,8 @@ data class AuditEntry(val at: Long, val kind: String, val text: String)
  * harmless but the UI only ever shows the newest [MAX] entries.
  */
 object AuditLog {
-    private const val MAX = 80
+    private const val MAX = 200
+    private const val RETENTION_MS = 7L * 24 * 60 * 60 * 1000
 
     private val _entries = MutableStateFlow<List<AuditEntry>>(emptyList())
     val entries: StateFlow<List<AuditEntry>> = _entries
@@ -25,6 +26,7 @@ object AuditLog {
     private var file: File? = null
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val fullFormat = SimpleDateFormat("dd MMM HH:mm:ss", Locale.US)
 
     fun init(context: Context) {
         if (file != null) return
@@ -32,7 +34,13 @@ object AuditLog {
         file = f
         runCatching {
             if (f.exists()) {
-                _entries.value = f.readLines().takeLast(MAX).mapNotNull(::parse)
+                val cutoff = System.currentTimeMillis() - RETENTION_MS
+                val kept = f.readLines().mapNotNull(::parse)
+                    .filter { it.at >= cutoff }
+                    .takeLast(MAX)
+                _entries.value = kept
+                // Rewrite once so the file does not grow for ever.
+                f.writeText(kept.joinToString("") { "${it.at}|${it.kind}|${it.text}\n" })
             }
         }
     }
@@ -52,6 +60,15 @@ object AuditLog {
 
     fun format(entry: AuditEntry): String =
         "${timeFormat.format(Date(entry.at))}  ${entry.kind}: ${entry.text}"
+
+    /** Full transcript for the share sheet (manual export, nothing automatic). */
+    fun exportText(): String {
+        val list = _entries.value
+        if (list.isEmpty()) return "(July has no saved history yet.)"
+        return list.joinToString("\n") { entry ->
+            "${fullFormat.format(Date(entry.at))}  ${entry.kind}: ${entry.text}"
+        }
+    }
 
     private fun parse(line: String): AuditEntry? {
         val parts = line.split("|", limit = 3)

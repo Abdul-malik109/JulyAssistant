@@ -1,6 +1,8 @@
 package com.july.assistant
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.util.Log
 
 /**
@@ -64,4 +66,60 @@ object ProtectedApps {
     }
 
     fun count(): Int = exact.size + prefixes.size
+
+    // ---------------------------------------------------------------- drift check
+
+    /** A finance-looking app that is not in the protected list yet. */
+    data class FinanceApp(val label: String, val packageName: String)
+
+    // Deliberately broad: a false suggestion is only a warning in the UI, while
+    // a missed bank app means July could interact with it.
+    private val FINANCE_WORDS = listOf(
+        "bank", "banking", "pay", "payment", "wallet", "upi", "finance",
+        "financial", "loan", "lending", "credit", "insurance", "insure",
+        "invest", "investment", "trading", "broker", "broking", "mutual fund",
+        "mutual", "sip", "crypto", "bitcoin", "money", "cash", "fintech",
+        "nbfc", "chit fund", "gold loan", "prepaid", "remit", "forex",
+        "securities", "demat", "pension", "tax"
+    )
+
+    // Well-known apps whose display name contains none of the words above.
+    private val FINANCE_BRANDS = listOf(
+        "slice", "jupiter", "navi", "kreditbee", "monee", "fampay",
+        "junio", "supermoney", "jar", "fold", "kiwi", "onecard", "uni",
+        "payzapp", "bharatpe", "mobikwik", "freecharge"
+    )
+
+    /** Pure name test, so the suggestion list can be unit-tested. */
+    fun looksFinancial(label: String): Boolean {
+        val n = label.lowercase().trim()
+        if (n.isEmpty()) return false
+        return FINANCE_WORDS.any { n.contains(it) } ||
+            FINANCE_BRANDS.any { n == it || n.startsWith("$it ") || n.contains(" $it") }
+    }
+
+    /**
+     * Lists installed user apps that look financial but are not already
+     * covered by the built-in or asset list. Called off the main thread.
+     */
+    fun scanUnknownFinance(context: Context): List<FinanceApp> {
+        val pm = context.packageManager
+        val apps = runCatching {
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        }.getOrDefault(emptyList())
+        val out = mutableListOf<FinanceApp>()
+        for (info in apps) {
+            if (info.packageName == context.packageName) continue
+            val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            if (isSystem) continue
+            if (isProtected(info.packageName) || ActionPolicy.isSensitivePackage(info.packageName)) {
+                continue
+            }
+            val label = runCatching { pm.getApplicationLabel(info).toString() }
+                .getOrDefault("")
+            if (label.isBlank() || !looksFinancial(label)) continue
+            out.add(FinanceApp(label, info.packageName))
+        }
+        return out.sortedBy { it.label.lowercase() }
+    }
 }
