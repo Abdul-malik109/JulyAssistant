@@ -44,6 +44,18 @@ class NamesTest {
     }
 
     @Test
+    fun oneLetterContactDoesNotMatchLongWords() {
+        assertEquals(0.0, Names.score("T", "jawan"), 0.0)
+        assertEquals(0.0, Names.score("EB", "jawan"), 0.0)
+    }
+
+    @Test
+    fun exactShortNameStillMatches() {
+        assertEquals(1.0, Names.score("T", "t"), 0.001)
+        assertEquals(1.0, Names.score("Jawan", "jawan"), 0.001)
+    }
+
+    @Test
     fun prefixMatchesListEverySai() {
         assertTrue(Names.score("Sai SRM", "sai") >= Names.MATCH_THRESHOLD)
         assertTrue(Names.score("Sai MGCV", "sai") >= Names.MATCH_THRESHOLD)

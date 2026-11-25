@@ -73,24 +73,19 @@ object Names {
 
         var best = similarity(n, q)
         if (q.length >= 4) {
-            val nameTokens = tokens(name)
             val spokenTokens = tokens(spoken)
-            if (nameTokens.isNotEmpty()) {
-                var matched = 0
-                for (nt in nameTokens) {
-                    if (nt.length < 3) {
-                        matched++ // ignore tiny particles such as "of"
-                        continue
-                    }
-                    val hit = spokenTokens.any { st ->
-                        st.length >= 3 && (st == nt || similarity(nt, st) >= 0.85)
-                    }
-                    if (hit) matched++
+            // Only tokens with real letters count. A contact literally named
+            // "T" or "EB" must not match every long word just because it has
+            // no meaningful token of its own.
+            val meaningful = tokens(name).filter { it.length >= 3 }
+            if (meaningful.isNotEmpty()) {
+                val matched = meaningful.count { nt ->
+                    spokenTokens.any { st -> st.length >= 3 && (st == nt || similarity(nt, st) >= 0.85) }
                 }
-                // A shared first name alone is weak evidence ("Krishna" vs
-                // "Krishna Home"). Scale by how much of the saved name matched.
-                val coverage = matched.toDouble() / nameTokens.size
-                if (matched > 0) best = maxOf(best, 0.70 + 0.20 * coverage)
+                if (matched > 0) {
+                    val coverage = matched.toDouble() / meaningful.size
+                    best = maxOf(best, 0.70 + 0.20 * coverage)
+                }
             }
         }
         return if (best >= 0.75) best else 0.0

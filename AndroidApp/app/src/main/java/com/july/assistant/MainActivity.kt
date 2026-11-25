@@ -481,6 +481,44 @@ private fun Home(
             }
         }
 
+        val conversation = log.filter { it.kind == "heard" || it.kind == "july" }
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Conversation", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { AuditLog.clear() }) { Text("Clear") }
+                }
+                Text(
+                    "Saved automatically on this phone. Nothing is uploaded.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (conversation.isEmpty()) {
+                    Text(
+                        "Nothing yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    conversation.takeLast(16).reversed().forEach { entry ->
+                        Text(
+                            (if (entry.kind == "heard") "You: " else "July: ") + entry.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
+
         Card(Modifier.fillMaxWidth()) {
             Column(
                 Modifier.padding(16.dp),

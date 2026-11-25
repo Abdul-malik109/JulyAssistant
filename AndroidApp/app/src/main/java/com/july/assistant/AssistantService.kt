@@ -94,6 +94,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var lastSettings: Settings? = null
     private var preferredEngine: String? = null
     private var fellBackToSystemTts = false
+    private var activeLocale: Locale? = null
 
     private val groqHistory = ArrayDeque<JSONObject>()
 
@@ -192,7 +193,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             runCalls(pending.calls)
         } else {
             AuditLog.add("confirm", "no (notification)")
-            speak("Cancelled.", force = true) { afterCommand() }
+            speak("Very well, sir.", force = true) { afterCommand() }
         }
     }
 
@@ -312,31 +313,45 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
      */
     private fun applyVoice(preferNetwork: Boolean, attempt: Int = 0) {
         if (!ttsReady) return
-        val indian = Locale.forLanguageTag("en-IN")
-        runCatching {
-            tts.language = if (tts.isLanguageAvailable(indian) >= 0) indian else Locale.US
-        }
         val voices = runCatching { tts.voices }.getOrNull().orEmpty()
         if (voices.isEmpty() && attempt < 10) {
             main.postDelayed({ applyVoice(preferNetwork, attempt + 1) }, 400)
             return
         }
-        val chosen = voices
-            .filter { it.locale.language == "en" }
-            .map { voice -> voice to voiceScore(voice, preferNetwork) }
-            .filter { it.second > 0 }
-            .maxByOrNull { it.second }
-            ?.first
+        applyVoiceFor(Locale.forLanguageTag("en-IN"), preferNetwork)
+    }
+
+    /**
+     * Switches the TTS language for one utterance. English replies use the
+     * Indian English voice; Tamil replies use a Tamil voice when the engine
+     * has one installed.
+     */
+    private fun applyVoiceFor(locale: Locale, preferNetwork: Boolean) {
+        if (!ttsReady) return
+        val available = runCatching { tts.isLanguageAvailable(locale) >= 0 }.getOrDefault(false)
+        if (!available) {
+            Log.w(TAG, "TTS language unavailable: $locale")
+            return
+        }
+        runCatching { tts.language = locale }
+        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+        val sameLanguage = voices.filter { it.locale.language == locale.language }
+        val exact = sameLanguage.filter {
+            it.locale.country.equals(locale.country, ignoreCase = true)
+        }
+        val pool = exact.ifEmpty { sameLanguage }
+        val chosen = pool.maxByOrNull { voiceScore(it, preferNetwork) }
         if (chosen != null) runCatching { tts.voice = chosen }
+        activeLocale = chosen?.locale ?: locale
         tts.setPitch(1.0f)
-        tts.setSpeechRate(0.96f)
+        // Jarvis pace: measured and calm, never hurried.
+        tts.setSpeechRate(0.88f)
         Log.d(TAG, "TTS engine=${preferredEngine ?: "default"} voices=${voices.size} " +
             "chosen=${chosen?.name}/${chosen?.locale}")
-        if (voices.isNotEmpty() && chosen == null) {
-            Log.w(TAG, "No English voice scored; voices=" +
-                voices.take(8).joinToString { "${it.name}/${it.locale}" })
-        }
     }
+
+    private fun containsTamil(text: String): Boolean =
+        text.any { it.code in 0x0B80..0x0BFF }
 
     private fun isPackageInstalled(pkg: String): Boolean = runCatching {
         packageManager.getPackageInfo(pkg, 0)
@@ -382,9 +397,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             then?.invoke()
             return
         }
+        AuditLog.add("july", text)
         if (!ttsReady) {
             then?.invoke()
             return
+        }
+        // Match the reply language: Tamil in, Tamil out.
+        val natural = AppSettings.state.value.naturalVoice
+        if (containsTamil(text)) {
+            if (activeLocale?.language != "ta") {
+                applyVoiceFor(Locale.forLanguageTag("ta-IN"), natural)
+            }
+        } else if (activeLocale?.language == "ta") {
+            applyVoice(preferNetwork = natural)
         }
         requestAudioFocus()
         isSpeaking = true
@@ -453,7 +478,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 AssistantState.error.value = null
                 updateStatus(defaultIdleStatus())
                 startListeningSource()
-                speak("July is ready.")
+                speak("At your service, sir.")
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Error loading models", e)
@@ -818,7 +843,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             when {
                 isNo(text) -> {
                     clearPending()
-                    speak("Cancelled.") { afterCommand() }
+                    speak("Very well, sir.") { afterCommand() }
                     return
                 }
                 isYes(text) -> {
@@ -836,7 +861,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         // "stop" is the only command that works while locked.
         if (STOP_COMMAND.matches(text) && (isAwake || !settings.wakeWordRequired)) {
-            speak("Stopping July.") { stopSelf() }
+            speak("Shutting down. Goodbye, sir.") { stopSelf() }
             return
         }
 
@@ -850,7 +875,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 if (rest.split(Regex("\\s+")).count { it.isNotBlank() } >= 2) {
                     processVoiceCommand(rest)
                 } else {
-                    speak("Yes?")
+                    speak("Yes, sir?")
                 }
                 return
             }
@@ -868,7 +893,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (settings.wakeWordRequired) scheduleSleep() else isAwake = true
         val command = stripWake(text)
         if (command.isBlank()) {
-            speak("Yes?")
+            speak("Yes, sir?")
             return
         }
         val steps = CommandSplitter.split(command)
@@ -1017,7 +1042,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun handleResponse(json: String) {
         val root = runCatching { JSONObject(json) }.getOrNull()
         if (root == null) {
-            speak("I did not understand that.") { afterCommand() }
+            speak("I'm afraid I didn't catch that, sir.") { afterCommand() }
             return
         }
 
@@ -1027,7 +1052,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 AuditLog.add("answer", answer)
                 speak(answer) { afterCommand() }
             } else {
-                speak("I am not sure what you meant.") { afterCommand() }
+                speak("I'm afraid I didn't understand that, sir.") { afterCommand() }
             }
             return
         }
@@ -1038,11 +1063,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val confidence = root.optDouble("confidence", 0.0)
 
         if (!root.optBoolean("success", true) || calls.isEmpty()) {
-            speak("I am not sure what you meant.") { afterCommand() }
+            speak("I'm afraid I didn't understand that, sir.") { afterCommand() }
             return
         }
         if (confidence < CONF_MIN) {
-            speak("I am not sure I heard that correctly.") { afterCommand() }
+            speak("I'm afraid I didn't catch that, sir.") { afterCommand() }
             return
         }
 
@@ -1061,7 +1086,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (needsConfirm) {
             pendingAction = PendingAction(calls, describe(calls))
             startConfirmationTimeout()
-            speak("${describe(calls)}. Say yes or no.", force = true)
+            speak("${describe(calls)}. Shall I proceed, sir?", force = true)
             return
         }
 
@@ -1202,7 +1227,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             delay(CONFIRM_TIMEOUT_MS)
             if (pendingAction != null) {
                 pendingAction = null
-                speak("Cancelled.") { afterCommand() }
+                speak("Very well, sir.") { afterCommand() }
             }
         }
     }
@@ -1220,7 +1245,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (pending == null) return
         if (isNo(text) || STOP_COMMAND.matches(text)) {
             clearPendingContact()
-            speak("Cancelled.", force = true) { afterCommand() }
+            speak("Very well, sir.", force = true) { afterCommand() }
             return
         }
         val chosen = ContactsHelper.pick(pending.matches, text)
@@ -1278,7 +1303,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             delay(CONFIRM_TIMEOUT_MS)
             if (pendingContact != null) {
                 clearPendingContact()
-                speak("Cancelled.", force = true) { afterCommand() }
+                speak("Very well, sir.", force = true) { afterCommand() }
             }
         }
     }
@@ -1324,7 +1349,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (spoken.isEmpty()) return false
         val resolved = resolveApp(spoken)
         if (resolved == null) {
-            speak("I could not find $spoken.")
+            speak("I'm afraid I couldn't find $spoken, sir.")
             return false
         }
         if (lastAppAlternatives.size > 1) {
@@ -1342,7 +1367,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return false
         }
         if (!launchPackage(pkg)) {
-            speak("I could not open $label.")
+            speak("I'm afraid I couldn't open $label, sir.")
             return false
         }
         JulyAccessibilityService.instance?.allowPackage(pkg)
@@ -1377,7 +1402,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 svc.clickOnTextBlocking(target, 12, allowRisky = true)
             }
         }
-        if (!ok) speak("I could not find $target on the screen.")
+        if (!ok) speak("I'm afraid I couldn't find $target on the screen, sir.")
         else lastContactName = target
         return ok
     }
@@ -1461,8 +1486,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             Thread.sleep(600)
             svc.clickSendButtonBlocking(4)
         }
-        if (ok) speak("Message sent to $contact.")
-        else speak("I could not finish sending the message. Please check WhatsApp.")
+        if (ok) speak("Message delivered to $contact, sir.")
+        else speak("I'm afraid I couldn't finish the message, sir. Please check WhatsApp.")
         return ok
     }
 
@@ -1503,7 +1528,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         val matches = resolveContacts(query)
         if (matches.isEmpty()) {
-            speak("I could not find $query in your contacts.")
+            speak("I'm afraid I couldn't find $query in your contacts, sir.")
             return false
         }
 
@@ -1537,7 +1562,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             speak("I could not start the call.", force = true)
             return false
         }
-        if (canCall) speak("Calling $label.") else speak("Opening the dialer for $label.")
+        if (canCall) speak("Connecting you to $label, sir.")
+        else speak("Opening the dialer for $label, sir.")
         return true
     }
 
@@ -1591,7 +1617,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             .putExtra(AlarmClock.EXTRA_MESSAGE, label)
             .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
         val ok = startClockIntent(intent)
-        if (ok) speak("Alarm set for $hour:${minute.toString().padStart(2, '0')}.")
+        if (ok) speak("Alarm set for $hour:${minute.toString().padStart(2, '0')}, sir.")
         else speak("I could not reach a clock app. Please check that the Clock app is installed.", force = true)
         return ok
     }
@@ -1631,7 +1657,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             .putExtra(AlarmClock.EXTRA_MESSAGE, label)
             .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
         val ok = startClockIntent(intent)
-        if (ok) speak("Timer started for $seconds seconds.")
+        if (ok) speak("Timer started for $seconds seconds, sir.")
         else speak("I could not reach a clock app that accepts timers.", force = true)
         return ok
     }
@@ -1675,7 +1701,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val max = am.getStreamMaxVolume(stream)
         val target = (max * level / 100f).roundToInt().coerceIn(0, max)
         val ok = runCatching { am.setStreamVolume(stream, target, 0); true }.getOrDefault(false)
-        if (ok) speak("Volume set to $level percent.")
+        if (ok) speak("Volume set to $level percent, sir.")
         else speak("I could not change the volume.", force = true)
         return ok
     }
@@ -1906,13 +1932,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         private val SYSTEM_PROMPT = """
             You are July, a voice assistant running on the user's Android phone.
+            Your manner is that of Jarvis: calm, precise, unflappable and brief.
+            Address the user as "sir". Answer in one short sentence with no filler.
             Choose the best tool calls for the user's command. Never invent tool names.
             Use open_app to launch an app, click_text to tap visible text, type_text for the
             focused text field, send_whatsapp_message for WhatsApp, call_contact for calls,
             set_alarm / set_timer for clocks, media_control for playback,
             and web_search / youtube_search for searches.
             The user may speak English, Tamil, or a mix (Tanglish). Understand either
-            language and answer in the language they used, briefly.
+            language. If the user speaks Tamil, reply in Tamil; if they mix, reply in
+            the same mix. Keep the Jarvis tone in either language.
             Convert times to 24-hour hours and minutes. Convert durations to seconds.
             For a long command ("open WhatsApp, then message Krishna saying I am late"),
             return every step as separate tool calls in the right order.
