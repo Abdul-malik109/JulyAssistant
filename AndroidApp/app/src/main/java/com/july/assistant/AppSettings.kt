@@ -10,7 +10,13 @@ data class Settings(
     val cloudEnabled: Boolean = true,
     val wakeWordRequired: Boolean = false,
     val allowCalls: Boolean = true,
-    val speakReplies: Boolean = true
+    val speakReplies: Boolean = true,
+    /** Prefer a high-quality (often network) female voice for speech. */
+    val naturalVoice: Boolean = true,
+    /** Use Android's speech recogniser instead of the bundled Whistle model. */
+    val useSystemSpeech: Boolean = true,
+    /** "en-IN", "ta-IN" or "auto" (English + Tamil detection on Android 13+). */
+    val speechLanguage: String = "en-IN"
 )
 
 object AppSettings {
@@ -30,7 +36,10 @@ object AppSettings {
             cloudEnabled = p.getBoolean("cloud_enabled", true),
             wakeWordRequired = p.getBoolean("wake_required", false),
             allowCalls = p.getBoolean("allow_calls", true),
-            speakReplies = p.getBoolean("speak_replies", true)
+            speakReplies = p.getBoolean("speak_replies", true),
+            naturalVoice = p.getBoolean("natural_voice", true),
+            useSystemSpeech = p.getBoolean("system_speech", true),
+            speechLanguage = p.getString("speech_language", "en-IN") ?: "en-IN"
         )
     }
 
@@ -42,6 +51,9 @@ object AppSettings {
             .putBoolean("wake_required", next.wakeWordRequired)
             .putBoolean("allow_calls", next.allowCalls)
             .putBoolean("speak_replies", next.speakReplies)
+            .putBoolean("natural_voice", next.naturalVoice)
+            .putBoolean("system_speech", next.useSystemSpeech)
+            .putString("speech_language", next.speechLanguage)
             .apply()
         _state.value = next
     }

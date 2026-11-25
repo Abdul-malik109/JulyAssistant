@@ -11,11 +11,15 @@ have · **P3** later.
 ## Current state (verified in this workspace)
 
 - `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~66 MB).
-- `:app:testDebugUnitTest` passes → **41 tests**, 0 failures.
+- `:app:testDebugUnitTest` passes → **62 tests**, 0 failures.
   - `ActionPolicyTest` (17): package blocks, password/OTP/PIN pads, click/type risk.
   - `ToolRegistryTest` (9): unique names, required fields exist, schemas valid, risk tiers.
   - `NotificationPolicyTest` (9): OTP/password/bank redaction, false-positive guards.
   - `ContactsHelperTest` (5): ambiguous contact picking.
+  - `NamesTest` (8): hyphen/case/initial normalisation and fuzzy scoring.
+  - `LocalCommandsTest` (6): alarm/timer grammar without the model.
+  - `CommandSplitterTest` (4): "then" chains keep message bodies intact.
+  - `MyPeopleTest` (3): alias-list parsing.
   - `ExampleUnitTest` (1).
 - `:app:lintDebug` passes → **0 errors** (warnings are version-suggestion noise).
 - Groq `openai/gpt-oss-120b` was verified live: correct tool calls for "message
@@ -57,6 +61,32 @@ have · **P3** later.
 - Deleted the stale tracked `gradle/gradle-daemon-jvm.properties`. It made Gradle
   auto-provision a JDK 25 under VS Code's JRE (no `jlink`) even though
   `gradle.properties` pins Android Studio's JBR. It is now gitignored.
+
+### Device-feedback round (aliases, voice, Tamil, long commands, alarms)
+
+- **My people** editor (`MyPeople.kt` + UI card): saved-contact ↔ spoken-name
+  aliases, stored locally, e.g. `Sudhar-son | sudharson, sudhar son`.
+- Contact matching rewritten (`Names.kt`): normalises case, hyphens, dots and
+  accents; exact → prefix → substring → edit-distance; whole-name matches beat
+  a shared first name. Handles "sudharson" → "Sudhar-son" and lists every
+  "Sai …" when the name is ambiguous.
+- WhatsApp now resolves through the alias list and asks **which person** when
+  several contacts match, then sends to the chosen one.
+- **Voice**: best installed Indian English female voice, network voices when
+  available, pitch 1.0, rate 0.96, engine pre-warmed, no more 0.85 crawl.
+- **Speech input switch**: Android's recogniser by default (better Indian
+  accents, English/Tamil, long sentences), with automatic fallback to Whistle.
+  Speech-language setting: English / Tamil / Both.
+- **Long commands**: silence window raised from 0.6 s to 0.9 s; max utterance
+  from 12 s to 24 s. `CommandSplitter` turns "open X then click Y then send Z"
+  into sequential steps, and "him/her" resolves to the chat just opened.
+- **Alarms/timers**: `LocalCommands` parses the clock grammar locally (no model
+  arithmetic); `startClockIntent` falls back through common OEM clock packages;
+  "clock app" resolves to the Clock app.
+- Ambiguous app names: two labels within 0.08 → July reads both instead of
+  silently picking one; 1–2 character app queries are refused.
+- Groq system prompt now understands English, Tamil and Tanglish and is told to
+  emit one tool call per step for long commands.
 
 ---
 
@@ -109,12 +139,31 @@ Then check, in order:
      notification buttons.
 7. **New tools**
    - "set an alarm for 7:30" → alarm exists in the clock app.
+   - "set an alarm for tomorrow 11.30 am" → alarm exists, correct time.
    - "set a timer for 30 seconds" → timer runs.
    - "pause the music" / "play" → media responds.
    - "set volume to 30 percent" → volume changes.
    - Enable notification access, receive a normal message → "read my
      notifications" reads it; an OTP SMS must **not** be read.
-8. **Quick Settings tile** start/stop mirrors the app buttons.
+8. **Aliases and names**
+   - Add `Sudhar-son | sudharson, sudhar son` and say "call Sudharson" /
+     "message Sudharson on WhatsApp saying test" → reaches Sudhar-son.
+   - Save three contacts `Sai SRM`, `Sai MGCV`, `Sai CARE`; say "call Sai" →
+     July lists all three; answer "Sai MGCV" and "the second one".
+   - Say a name with a Tamil pronunciation and confirm the alias still matches.
+9. **Voice and language**
+   - First sentence is not slow (engine pre-warmed).
+   - Voice is female and the pace stays even between prompts.
+   - Switch Speech language → Tamil, say a simple Tamil command with Groq on.
+   - Switch to Both and mix Tamil + English in one sentence.
+   - Turn Phone speech recognition off → Whistle drives the mic again.
+10. **Long commands**
+    - One breath: "go to WhatsApp and send Krishna saying I will be late on
+      Monday" → opens the chat and sends.
+    - Chained: "open WhatsApp then click Krishna then send him I am late" →
+      each step runs, "him" resolves to Krishna.
+    - Confirm a message containing "and" is not split.
+11. **Quick Settings tile** start/stop mirrors the app buttons.
 
 **Acceptance:** every item above works twice in a row without restarting the
 service, and all safety refusals reproduce.
@@ -129,9 +178,8 @@ accessibility timing.
 
 1. **OEM call UI** — verify `Answer`/`Decline`/`End call` descriptions on the
    actual phone; add labels per OEM if needed.
-2. **Ambiguous app resolution** — `resolveApp` still picks the best score
-   silently. Ask for confirmation when two labels score within 0.1, and never
-   match on queries shorter than 3 characters.
+2. ~~Ambiguous app resolution~~ — done: two close labels are read aloud, and
+   queries shorter than 3 characters are refused.
 3. **Groq key storage** — the key is compiled into `BuildConfig` and extractable
    from the APK. Move to an encrypted preference entered in the UI, or accept
    and document the personal-device risk. **Never share the APK.**
@@ -252,6 +300,16 @@ accessibility timing.
 - **Conversation state:** `AssistantService.handleVoiceInput` (contact choice →
   confirmation → wake gate → command), `handleResponse` (risk/confirm),
   `runCalls`/`executeAction`.
+- **Multi-step:** `CommandSplitter.split` → `queuedSteps` → `runNextStep`;
+  `afterCommand` keeps `lastOpenedPkg`/`lastContactName` alive between steps.
+- **Names:** `Names.kt` (pure scoring), `MyPeople.kt` (alias text),
+  `ContactsHelper.findAll` (fuzzy scan), `resolveContacts` in the service.
+- **Clock commands:** `LocalCommands.kt` runs before the model; edit the regex
+  there, not the prompt.
+- **Speech input:** `startListeningSource` picks Android `SpeechRecognizer`
+  (`buildRecognizerIntent`) or the bundled Whistle loop (`runCaptureSession`).
+- **Voice:** `AssistantService.applyVoice` scores `tts.voices`; tweak
+  `voiceScore` for other OEMs/engines.
 - **UI state:** `AssistantState` flows; the service updates them.
 - **Build:** set `JAVA_HOME` to `E:\Android\Android Studio\jbr` and keep
   `AndroidApp/gradle/gradle-daemon-jvm.properties` deleted (gitignored).
@@ -275,4 +333,12 @@ accessibility timing.
 - Notification access must be re-granted if the app is reinstalled or the
   permission is revoked; the UI shows the card again when that happens.
 - The in-call UI package and button labels vary by OEM; verify on the phone.
+- Android's speech service may need data or a downloaded offline pack, and some
+  OEMs do not offer Tamil. The app falls back to English-only Whistle after
+  repeated failures (and flips the setting off).
+- The Whisper-style bundled model is English-only; Tamil correctness depends on
+  the phone recogniser plus Groq.
+- Fuzzy contact matching is deliberately generous; if a wrong person appears,
+  add the exact spelling as an alias in **My people** rather than lowering the
+  threshold.
 - Native models are x86-incompatible; do not try the default emulator.

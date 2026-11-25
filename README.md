@@ -7,7 +7,7 @@ send WhatsApp messages, search, and place calls. It is built to be useful while
 refusing the things that must never be automated: passwords, PINs, OTPs, banking
 apps and payment buttons.
 
-> **Status:** the code compiles, 41 unit tests pass, Android lint passes with no
+> **Status:** the code compiles, 62 unit tests pass, Android lint passes with no
 > errors, and a debug APK is produced
 > (`AndroidApp/app/build/outputs/apk/debug/app-debug.apk`, ~66 MB). It has not
 > yet been runtime-tested on a physical phone in this workspace (no device was
@@ -21,20 +21,22 @@ apps and payment buttons.
 
 | Area | Implemented |
 |---|---|
-| Speech input | Continuous 16 kHz mono capture, RMS voice-activity detection, pre-roll, silence trimming, on-device transcription via Needle's `whistle.cact` speech model |
+| Speech input | Two engines: Android's speech recogniser (better Indian accents, English/Tamil, longer sentences) and the bundled offline `whistle.cact` model. Falls back automatically if the phone's service is missing |
 | Wake word | Optional `"Hey July"` gate (regex variants) plus command-verb wake (`open`, `click`, `send`, `call`, `search`, …); can be turned off for always-listening |
-| Intent brain | Groq `openai/gpt-oss-120b` with a full tool schema, falling back to the on-device `needle3.cact` model |
-| Speech output | Android TTS, Indian English when available, rate 0.85; can be muted |
-| Phone control | Open any installed app, tap text, type text, back, home, scroll, read screen |
+| Intent brain | Groq `openai/gpt-oss-120b` with a full tool schema (English, Tamil and Tanglish), falling back to the on-device `needle3.cact` model |
+| Speech output | Android TTS with the best installed Indian English female voice, network voices when available, rate 0.96; can be muted |
+| Phone control | Open any installed app, tap text, type text, back, home, scroll, read screen; asks when two installed apps score almost the same |
 | Messaging | WhatsApp send with a yes/no confirmation, chat-title verification, message-box detection and Send-button detection |
-| Calls | Contact lookup with ambiguity prompt ("which Krishna?"), `ACTION_CALL` (or `ACTION_DIAL` if permission denied), answer/decline via Accessibility on the in-call UI |
-| Clock | Set alarms and timers through the system clock app (no screen automation) |
+| Contacts | Your own "My people" alias list (`Sudhar-son \| sudharson, sudhar son`), fuzzy matching that ignores hyphens/case/accents, and a spoken "which one?" list when several contacts share a name (Sai SRM / Sai MGCV / Sai CARE) |
+| Calls | Contact lookup with ambiguity prompt, `ACTION_CALL` (or `ACTION_DIAL` if permission denied), answer/decline via Accessibility on the in-call UI |
+| Clock | Alarms and timers parsed locally (no model arithmetic) and set through the system clock app, with explicit OEM clock-package fallbacks |
+| Multi-step | Long commands are split ("open WhatsApp **then** click Krishna **then** send him …"), and "him/her" resolves to the chat just opened |
 | Media & volume | Play/pause/next/previous via media keys; set music/ring/alarm volume by percentage |
 | Notifications | Optional notification access reads recent notifications aloud, with automatic redaction of OTPs, passwords, banking alerts and short bare codes |
 | Search | Google search and YouTube search, plus opening an nth search result |
 | Safety | Central `ActionPolicy`, sensitive-package blocking (built-in + asset list), password-field refusal, PIN-pad/OTP screen detection, payment-screen detection, destructive-action confirmation, locked-device blocking, notification Yes/No buttons, audit log |
-| UI | Home screen with service/model/accessibility status, last heard command, last action, settings toggles, Groq key test, notification-access onboarding, activity log, and a Quick Settings tile |
-| Settings | Groq on/off, wake-word required, calls on/off, speak replies on/off (SharedPreferences) |
+| UI | Home screen with service/model/accessibility status, last heard command, last action, settings toggles, My people editor, Groq key test, notification-access onboarding, activity log, and a Quick Settings tile |
+| Settings | Groq on/off, wake word, calls, speak replies, natural female voice, phone speech recognition, speech language (English / Tamil / Both), My people list |
 | Logging | Local-only rolling audit log (file + in-memory), no uploads |
 
 ---
@@ -220,6 +222,10 @@ JulyAssistant/
 │       │   ├── AssistantState.kt          live UI state
 │       │   ├── AuditLog.kt                local activity log
 │       │   ├── ContactsHelper.kt          contact lookup + disambiguation
+│       │   ├── Names.kt                   normalise + fuzzy name matching
+│       │   ├── MyPeople.kt                user alias directory
+│       │   ├── LocalCommands.kt           deterministic alarms/timers
+│       │   ├── CommandSplitter.kt         "then" multi-step splitting
 │       │   ├── ProtectedApps.kt           loads protected_packages.txt
 │       │   ├── GroqHealth.kt              key/network test
 │       │   ├── NeedleBridge.kt            JNI declarations
@@ -357,9 +363,11 @@ the prompt, then use the same `adb install` command without `-s <serial>`.
 ``` 
 Open Instagram
 Message Krishna on WhatsApp saying I will be late
+Go to WhatsApp then click Krishna then send him I will be late on Monday
+Send it to Sai SRM saying I reached home
 Call Amma
 Answer the call
-Set an alarm for 7:30
+Set an alarm for tomorrow 11.30 am
 Set a timer for 10 minutes
 Pause the music
 Set volume to 40 percent
@@ -369,8 +377,22 @@ Read the screen
 Stop
 ```
 
+To make names reliable, fill in **My people** on the home screen:
+
+```
+Sudhar-son | sudharson, sudhar son
+Sai SRM    | sai srm, sai
+Sai MGCV   | sai mgcv
+Sai CARE   | sai care
+```
+
+Say "call Sai", and when July lists *Sai SRM, Sai MGCV, Sai CARE*, answer
+"call Sai SRM" or "the second one".
+
 With the "Require Hey July" setting off (the default), speak the command
-directly. Turn it on to require "Hey July, …" first.
+directly. Turn it on to require "Hey July, …" first. For Tamil, choose
+**Tamil** (or **Both**) under Speech language; Groq is needed to understand
+Tamil text.
 
 WhatsApp sending always asks first:
 
@@ -383,14 +405,21 @@ message and press Send.
 
 ## 8. Privacy
 
-- Speech recognition is on-device (Whistle).
+- **Speech input:** with "Phone speech recognition" ON (the default), audio is
+  handled by Android's speech service — usually Google, which may send audio to
+  its servers unless you have downloaded the offline language pack. Turn the
+  switch OFF to keep everything on the phone with the bundled `whistle.cact`
+  model. The app falls back to Whistle automatically if the phone service is
+  unavailable.
 - Tool selection is on-device (Needle 3) unless Groq is enabled.
 - With Groq enabled, only the recognised **text** of the command (and up to
   three previous text exchanges) is sent over HTTPS. No audio, screen text,
   notifications or contacts are sent.
+- The **My people** alias list and the contacts database never leave the phone.
+  Only the contact name you actually spoke may appear in text sent to Groq.
 - Notifications stay on the phone. July keeps at most 30 filtered entries in
   memory and never uploads, edits or dismisses them.
-- Audit logs, settings and the protected-app list are local files/assets.
+- Audit logs, settings, the people list and the protected-app list are local.
 - `android:allowBackup="false"`.
 - The app never records while it is speaking and never records without the
   visible foreground notification.
@@ -400,6 +429,15 @@ message and press Send.
 ## 9. Known limitations
 
 - Runtime behaviour is unverified on a real phone in this workspace.
+- Phone speech recognition depends on the phone's speech service. Without an
+  offline language pack it needs data, and some OEMs do not support Tamil.
+  July falls back to the bundled English-only model in that case.
+- Tamil commands need Groq (or a model that understands Tamil); the on-device
+  Needle model is English-only.
+- "Send him …" only works inside one chain after July clicked that chat, or
+  after a contact was chosen; a fresh command needs the name again.
+- Two people with the same name are listed only when their saved names differ
+  enough to be scored separately; exact duplicates still need the alias list.
 - `type_text` falls back to the last visible editable field when nothing is
   focused; this is convenient but can target the wrong box in unusual layouts.
 - Custom PIN pads are detected by combining digit-button counts with screen

@@ -1,0 +1,52 @@
+package com.july.assistant
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NamesTest {
+
+    @Test
+    fun normalizesPunctuationAndCase() {
+        assertEquals("sudharson", Names.normalize("Sudhar-Son"))
+        assertEquals("krishnasrm", Names.normalize("Krishna  S.R.M"))
+    }
+
+    @Test
+    fun hyphenatedContactMatchesSpokenName() {
+        assertEquals(1.0, Names.score("Sudhar-son", "sudharson"), 0.001)
+    }
+
+    @Test
+    fun oneLetterAccentDifferenceStillMatches() {
+        val score = Names.score("Sudhar-son", "sudharsan")
+        assertTrue("expected fuzzy hit, was $score", score >= Names.MATCH_THRESHOLD)
+    }
+
+    @Test
+    fun initialsWithSpacesMatch() {
+        assertTrue(Names.score("Krishna SRM", "krishna s r m") >= Names.MATCH_THRESHOLD)
+    }
+
+    @Test
+    fun surnameOnlyMatches() {
+        assertTrue(Names.score("Krishna Home", "krishna home") >= Names.MATCH_THRESHOLD)
+    }
+
+    @Test
+    fun unrelatedNameIsRejected() {
+        assertEquals(0.0, Names.score("Amma", "Ramesh"), 0.0)
+    }
+
+    @Test
+    fun veryShortWordsDoNotFuzzyMatch() {
+        assertEquals(0.0, Names.score("Sai SRM", "ra"), 0.0)
+    }
+
+    @Test
+    fun prefixMatchesListEverySai() {
+        assertTrue(Names.score("Sai SRM", "sai") >= Names.MATCH_THRESHOLD)
+        assertTrue(Names.score("Sai MGCV", "sai") >= Names.MATCH_THRESHOLD)
+        assertTrue(Names.score("Sai CARE", "sai") >= Names.MATCH_THRESHOLD)
+    }
+}

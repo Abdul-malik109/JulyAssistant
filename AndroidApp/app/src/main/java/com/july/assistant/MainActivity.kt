@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -34,7 +35,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -217,6 +221,55 @@ private fun Home(
             }
         }
 
+        var peopleText by remember { mutableStateOf(MyPeople.raw()) }
+        var peopleSaved by remember { mutableStateOf(false) }
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("My people", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Teach July how you say your friends' names. The left side is how the " +
+                        "contact is saved; the right side is every name you might speak.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = peopleText,
+                    onValueChange = {
+                        peopleText = it
+                        peopleSaved = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 4,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    placeholder = { Text(MyPeople.HELP, style = MaterialTheme.typography.bodySmall) }
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(onClick = {
+                        MyPeople.save(peopleText)
+                        peopleSaved = true
+                    }) { Text("Save people") }
+                    if (peopleSaved) {
+                        Text(
+                            "Saved",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Text(
+                    MyPeople.HELP,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         Card(Modifier.fillMaxWidth()) {
             Column(
                 Modifier.padding(16.dp),
@@ -247,6 +300,42 @@ private fun Home(
                     checked = settings.speakReplies,
                     onChange = { on -> AppSettings.update { it.copy(speakReplies = on) } }
                 )
+                SwitchRow(
+                    title = "Natural female voice",
+                    subtitle = "Uses the best Indian English voice installed, including Google's network voices when online.",
+                    checked = settings.naturalVoice,
+                    onChange = { on -> AppSettings.update { it.copy(naturalVoice = on) } }
+                )
+                SwitchRow(
+                    title = "Phone speech recognition",
+                    subtitle = "Better with Indian accents and Tamil; may use the phone's online speech service. Falls back to July's offline model.",
+                    checked = settings.useSystemSpeech,
+                    onChange = { on -> AppSettings.update { it.copy(useSystemSpeech = on) } }
+                )
+                Text(
+                    "Speech language",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "en-IN" to "English",
+                        "ta-IN" to "Tamil",
+                        "auto" to "Both"
+                    ).forEach { (code, label) ->
+                        if (settings.speechLanguage == code) {
+                            Button(onClick = { AppSettings.update { it.copy(speechLanguage = code) } }) {
+                                Text(label, style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { AppSettings.update { it.copy(speechLanguage = code) } }
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
 
                 val scope = rememberCoroutineScope()
                 val groqStatus by GroqHealth.status.collectAsState()
@@ -365,6 +454,7 @@ private fun Home(
                 listOf(
                     "\"Open WhatsApp\"",
                     "\"Message Krishna on WhatsApp saying I will be late\"",
+                    "\"Go to WhatsApp then click Krishna then send him I am late\"",
                     "\"Call Amma\"",
                     "\"Answer the call\"",
                     "\"Set an alarm for 7:30\"",

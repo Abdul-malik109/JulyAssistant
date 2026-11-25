@@ -1,0 +1,43 @@
+package com.july.assistant
+
+/**
+ * Splits one long spoken sentence into a short chain of commands.
+ *
+ * "go to WhatsApp then click Krishna then send him …"
+ *   → ["go to WhatsApp", "click Krishna", "send him …"]
+ *
+ * "message Krishna saying I will be late and tired"
+ *   → left alone, because "tired" is not a command.
+ */
+object CommandSplitter {
+
+    private const val MAX_STEPS = 4
+
+    private val SPLIT = Regex(
+        "\\s*(?:,\\s*)?(?:and\\s+then|after\\s+that|then|and)\\s+",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val VERB = Regex(
+        "^\\s*(?:please\\s+|can\\s+you\\s+|could\\s+you\\s+)?" +
+            "(open|launch|start|go\\s+to|click|tap|type|send|message|text|call|dial|" +
+            "search|play|read|answer|decline|set|scroll|pause|resume|next|previous|" +
+            "stop|turn|show|find)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun split(text: String): List<String> {
+        val raw = text.trim()
+        if (raw.isEmpty()) return listOf(raw)
+        val parts = raw.split(SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size < 2) return listOf(raw)
+
+        // Only split when every extra part starts with a command verb. This
+        // keeps message bodies intact ("late and tired" stays one message).
+        val firstLooksLikeCommand = VERB.containsMatchIn(parts.first())
+        val restLookLikeCommands = parts.drop(1).all { VERB.containsMatchIn(it) }
+        if (!firstLooksLikeCommand || !restLookLikeCommands) return listOf(raw)
+
+        return parts.take(MAX_STEPS)
+    }
+}
