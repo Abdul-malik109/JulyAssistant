@@ -13,7 +13,7 @@ have · **P3** later.
 - `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~66 MB).
 - `:app:assembleRelease` passes → `app-release-unsigned.apk` (~53 MB) with R8
   shrinking on. It is unsigned unless `AndroidApp/keystore.properties` exists.
-- `:app:testDebugUnitTest` passes → **74 tests**, 0 failures.
+- `:app:testDebugUnitTest` passes → **85 tests**, 0 failures.
   - `ActionPolicyTest` (17): package blocks, password/OTP/PIN pads, click/type risk.
   - `ToolRegistryTest` (9): unique names, required fields exist, schemas valid, risk tiers.
   - `NotificationPolicyTest` (9): OTP/password/bank redaction, false-positive guards.
@@ -24,16 +24,61 @@ have · **P3** later.
   - `MyPeopleTest` (3): alias-list parsing.
   - `HardeningTest` (12): chat-screen allowlist, PIN screen still blocked, promo
     codes, multi-line OTPs, bank SMS, finance-label detection.
+  - `FormSessionTest` (8): profile field matching, custom fields, secret-field
+    refusal, missing-field queue.
+  - `AgentToolsTest` (4): agent tools exist, sending and submitting require
+    confirmation, `send_message` requires app+contact+message.
   - `ExampleUnitTest` (1).
-- `:app:lintDebug` passes → **0 errors** (warnings are version-suggestion noise).
-- Groq `openai/gpt-oss-120b` was verified live: correct tool calls for "message
-  Krishna on WhatsApp saying I will be late", correct refusal for "type 1234 as
-  the UPI pin".
+- `:app:lintDebug` passes → **0 errors** (warnings are version-suggestion and
+  deprecated status-bar colour noise).
+- The multi-provider brain was previously verified live on Groq; the new
+  OpenRouter/Gemini/Cerebras paths compile but still need a live test with the
+  user's own free keys on the phone.
 - **No runtime test on a physical phone yet.** The only emulator here is x86_64
   and the native models are arm64-only.
-- Baseline commit `e3a161b`; older feature batches are committed through
-  `ce25adf`. The hardening/features batch below is in the working tree — commit
-  it before handing the project on.
+- The latest committed baseline is `efceca5`. The multi-provider / Azure /
+  forms / UI batch below is in the working tree — commit it before handing the
+  project on.
+
+### Multi-provider brain, Azure voice, forms and new UI (this batch, uncommitted)
+
+- **Free multi-provider brain (`Brain.kt` + `BrainPrompts.kt`)**: OpenRouter →
+  Gemini → Groq → Cerebras, automatic fallback on 402/429, auth or network
+  failure; one provider at a time. Per-provider preferred order, model ids,
+  rolling 8-turn text history, `BrainState` for the UI, `probe()` for the
+  **Test** button. Same `ToolRegistry` schema is translated to OpenAI tools and
+  Gemini `functionDeclarations`.
+- **Unified prompt**: Jarvis tone, English/Tamil/Tanglish, one short spoken
+  sentence, one `ask_user` question when a detail is missing, never passwords/
+  PINs/OTPs/payments. Profile *labels* only.
+- **Encrypted key store (`ApiKeys.kt` + `SecretBox.kt`)**: per-provider
+  Keystore AES-GCM alias; legacy `GroqKey` now delegates to it so existing keys
+  keep working.
+- **Azure neural voice (`NeuralVoice.kt`)**: `en-IN-NeerjaNeural` and
+  `ta-IN-PallaviNeural`, SSML with a slightly slower rate, MediaPlayer playback,
+  generation-based cancellation, automatic fallback to the phone TTS on any
+  failure. Free tier ~500k chars/month.
+- **Messaging (`Messaging.kt` + `send_message`)**: WhatsApp/SMS/Telegram deep
+  links, plus an accessibility fallback for Instagram, Messenger, Signal and any
+  other installed app. Contact disambiguation carries the chosen app through.
+- **Forms (`FormSession.kt` + accessibility helpers)**: `open_url`, `read_form`,
+  `fill_form`, `submit_form`; local field-to-profile matching, custom fields win,
+  company/college never answered with the person's name, secret fields skipped,
+  missing fields asked one at a time, submit always confirmed.
+- **Profiles (`Profiles.kt`)**: encrypted multi-profile store with label, name,
+  phone, email, address and `key=value` extras; values never sent to a model.
+- **New tools**: `ask_user`, `send_message`, `open_url`, `read_form`, `fill_form`,
+  `submit_form`; `AgentToolsTest` locks their risk levels and required fields.
+- **UI rewrite**: “Aurora” palette, bottom navigation with **Home / Chats /
+  People / Settings**, gradient hero with live status, provider order card,
+  try-saying chips, capability cards, chat bubbles and an activity timeline,
+  profile editor dialog, per-provider key/model/test cards, Azure controls,
+  permissions, privacy and about. First-run dialog updated.
+- **Service integration**: brain fallback to on-device Needle, multi-turn
+  `ask_user` history, contact/app routing, full form conversation, Azure TTS in
+  `speak()`, `Brain.reset()`/`NeuralVoice.stop()` on destroy.
+- **README/TODO** updated; `assembleDebug`, `testDebugUnitTest` (85 tests) and
+  `lintDebug` pass.
 
 ### Added after the baseline commit
 
@@ -188,11 +233,16 @@ Then check, in order:
 2. **Voice baseline**
    - "open WhatsApp", "open Chrome", "go home", "scroll down", "go back".
    - Read the audit log on screen to confirm what was heard.
-3. **Groq path**
-   - Tap **Test Groq** → "Connection OK".
-   - Enable airplane mode → command still works via the on-device brain.
-   - Ask a general question with cloud on (e.g. "what is the capital of France")
-     and confirm the spoken answer.
+3. **Cloud brain and fallback**
+   - Add each free key in **Settings → Cloud brain** and tap **Test** on each card
+     → "Connected · <model>".
+   - Set a preferred provider, speak one command, and confirm the Home **Brain**
+     card marks it "used last".
+   - Temporarily replace one key with a wrong value → July must name that
+     provider's failure and continue with the next one, then the on-device model.
+   - Enable airplane mode → the command still works via the on-device brain.
+   - Ask a general question with the cloud on (e.g. "what is the capital of
+     France") and confirm the spoken answer.
 4. **WhatsApp**
    - Existing chat on the home list.
    - Contact only reachable through Search.
@@ -231,12 +281,12 @@ Then check, in order:
    - First sentence is not slow (engine pre-warmed).
    - Voice is female and the pace stays even between prompts, and slower than
      the old build (Jarvis pace).
-   - Switch Speech language → Tamil, say a simple Tamil command with Groq on;
-     July must **speak** the Tamil reply in Tamil.
+   - Switch Speech language → Tamil, say a simple Tamil command with the cloud
+     on; July must **speak** the Tamil reply in Tamil.
    - Switch to Both and mix Tamil + English in one sentence.
    - Turn Phone speech recognition off → Whistle drives the mic again.
-   - The home screen **Conversation** card shows the last "You:" and "July:"
-     lines without anything being typed.
+   - The **Chats** tab shows the last exchanges as bubbles without anything
+     being typed.
 10. **Long commands**
     - One breath: "go to WhatsApp and send Krishna saying I will be late on
       Monday" → opens the chat and sends.
@@ -266,13 +316,42 @@ Then check, in order:
     - Install **Speech Services by Google** and its Tamil + English (India)
       voice data.
     - Choose **Tamil**; the log should say `Recogniser service=Google`.
-    - Say a Tamil command with the Groq key on → July answers in Tamil.
-    - Tap **Tamil voice** repeatedly; confirm one of them is female and that the
-      choice persists after restarting the service.
+    - Say a Tamil command with the cloud on → July answers in Tamil.
+    - In **Settings → Voice**, tap **Tamil sample** repeatedly; confirm one is
+      female and that the choice persists after restarting the service.
     - Turn the cloud brain off and say a Tamil command → July must explain that
-      Tamil needs the Groq key (not fail silently).
-    - Also confirm the English voice is female via **English voice**.
-15. **Crash and finance cards**
+      Tamil needs a cloud key (not fail silently).
+    - Also confirm the English voice is female via **English sample**.
+15. **Azure neural voice**
+    - Add an Azure Speech key and region in **Settings → Voice**; the status
+      becomes "Ready · ta-IN-PallaviNeural".
+    - Ask for an English reply and a Tamil reply; both must sound natural and
+      female. Turn the phone's data off mid-sentence → the same sentence falls
+      back to the local voice instead of going silent.
+    - Forget the Azure key → July returns to the phone voice.
+16. **Messaging across apps**
+    - "message Krishna on WhatsApp saying …" → confirm → correct chat.
+    - "send an SMS to Krishna saying …" → confirm → Messages.
+    - "send a Telegram message to Krishna saying …" → deep link or UI fallback.
+    - "send an Instagram message to Krishna saying …" → UI fallback searches the
+      contact and presses Send.
+    - Two contacts named Sai → July asks which one and keeps the chosen app.
+17. **Profiles and forms**
+    - Create two profiles in **People** (e.g. "Drew" and "Office") with extra
+      fields such as `company=July Labs`.
+    - Open a shared Google Form link, say "fill this form" → July asks which
+      profile, fills name/phone/email/address/company, asks only for missing
+      fields, then asks to submit; say yes and confirm the response arrived.
+    - A field labelled "Company" must never be filled with the person's name.
+    - A Password/OTP/Card field must never be filled or asked for.
+    - Say "no" to the submit question → the form is left untouched.
+18. **App shell**
+    - Switch between **Home / Chats / People / Settings**; each section scrolls
+      and survives rotation.
+    - Chats → activity timeline shows tool calls, confirmations and failures;
+      Share exports the transcript.
+    - Settings → every provider card, permission row and voice control responds.
+19. **Crash and finance cards**
     - The crash card is hidden when there is no crash; if the app ever dies, the
       next launch shows the trace and Share works.
     - The finance card lists only lookalike apps you actually have installed; it
@@ -297,7 +376,7 @@ accessibility timing.
    an Android Keystore key, editable in the UI; the compiled key remains only as
    a development fallback. Still never share an APK built with a compiled key.
 4. **Prompt injection** — screen text is only used locally today. If it is ever
-   sent to Groq, delimit and label it as untrusted data first.
+   sent to a cloud provider, delimit and label it as untrusted data first.
 5. ~~Per-app policy profiles~~ — done: `ActionPolicy.isChatApp` lets a narrow set
    of messaging packages skip only the two-weak-phrase screen heuristic. Banks,
    password fields, PIN pads and strong credential phrases still block.
@@ -412,7 +491,12 @@ accessibility timing.
 - The LLM is never trusted; `ActionPolicy` and `NotificationPolicy` are the
   authority.
 - Audit, settings, notification text and the protected list stay local; no
-  screen content, audio or notification text goes to Groq.
+  screen content, audio, profile value or notification text goes to a cloud
+  provider.
+- Form fields that look like a password, PIN, OTP, card, bank/account number or
+  captcha are never filled and never asked for.
+- Profile values are written only by local code after field matching; they are
+  never placed in a prompt, log or spoken reply.
 
 ---
 
@@ -426,8 +510,15 @@ accessibility timing.
   `navigateTo`/`systemControl` in `AssistantService`; SMS redaction lives in
   `NotificationPolicy.isSensitiveMessage`. System panels use `Settings.Panel`;
   torch uses `CameraManager.setTorchMode`.
-- **Groq key:** `GroqKey.get()` is the only place the effective key should be
-  read. `hasStored()` / `source()` power the UI. Never log the value.
+- **Keys:** `ApiKeys.get(id)` is the only place an effective key should be read;
+  `ApiKeys.save/clear/source` power the UI. Never log a key value. `GroqKey` is
+  only a legacy facade.
+- **Brain:** `Brain.complete()` returns a `BrainReply` or null; add a provider in
+  the `providers` map and its model setting in `AppSettings`. Prompts live in
+  `BrainPrompts.kt`.
+- **Profiles/forms:** `Profiles` (encrypted store) → `FormSession.plan` →
+  `JulyAccessibilityService.formFields/fillFormField/clickSubmitForm`. Keep
+  secret-field blocking in `FormMatching`.
 - **Dry run / brief / wake phrase / screen-on:** `AppSettings` + the checks in
   `handleResponse`, `speak`, `wakePattern` and `micPaused`.
 - **Widget:** `JulyWidgetProvider.refresh` is called when the service starts and
@@ -456,7 +547,7 @@ accessibility timing.
 - **Build:** set `JAVA_HOME` to `E:\Android\Android Studio\jbr` and keep
   `AndroidApp/gradle/gradle-daemon-jvm.properties` deleted (gitignored).
 - **Models:** `needle3.cact` (text/tools), `whistle.cact` (speech), arm64 only.
-- **Do not commit** `local.properties` (Groq key) or `.venv/`.
+- **Do not commit** `local.properties` (development Groq key) or `.venv/`.
 - **Before calling it done:** `assembleDebug`, `testDebugUnitTest`,
   `lintDebug`, and the P0 checklist on a phone.
 
@@ -468,8 +559,8 @@ accessibility timing.
   setting while running only takes full effect after the next command.
 - `readScreenTexts` drops strings shorter than 15 characters, so very short UI
   choices may not be read aloud.
-- The on-device brain can return no tool call for unusual phrasing; Groq is more
-  reliable but needs network.
+- The on-device brain can return no tool call for unusual phrasing; a cloud
+  provider is more reliable but needs network.
 - `set_volume` cannot change ringer state under Do Not Disturb; the volume
   change silently does nothing on some OEMs.
 - Notification access must be re-granted if the app is reinstalled or the
@@ -478,10 +569,10 @@ accessibility timing.
 - Android's speech service may need data or a downloaded offline pack, and some
   OEMs do not offer Tamil. The app falls back to English-only Whistle after
   repeated failures (and flips the setting off).
-- The Whisper-style bundled model is English-only; Tamil correctness depends on
-  the phone recogniser plus Groq.
+- The bundled speech model is English-only; Tamil correctness depends on the
+  phone recogniser plus a cloud provider.
 - Fuzzy contact matching is deliberately generous; if a wrong person appears,
-  add the exact spelling as an alias in **My people** rather than lowering the
+  add the exact spelling as an alias in **People** rather than lowering the
   threshold.
 - Native models are x86-incompatible; do not try the default emulator.
 - SMS delivery is fire-and-forget; there is no delivery report. Bank/OTP SMS is
@@ -490,8 +581,8 @@ accessibility timing.
   system setting and the action then fails until the user grants it.
 - Calendar inserts open the OEM calendar's insert screen; some calendars still
   require a manual Save tap.
-- If the Keystore entry is invalidated (device reset, key rotation), the stored
-  Groq key fails to decrypt; July logs it and falls back to the compiled key or
+- If a Keystore entry is invalidated (device reset, key rotation), the stored
+  key fails to decrypt; July logs it and falls back to the compiled key or
   on-device brain. Paste the key again to recover.
 - The finance drift scan runs at app start only; install a new finance app and
   reopen July (or restart) to see the warning.

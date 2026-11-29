@@ -433,6 +433,68 @@ class JulyAccessibilityService : AccessibilityService() {
         return isPasswordNode(node)
     }
 
+    // ------------------------------------------------------------------ forms
+
+    /** One visible form field. Passwords, PINs and OTP fields are flagged. */
+    data class FormFieldInfo(
+        val index: Int,
+        val label: String,
+        val hint: String,
+        val filled: Boolean,
+        val sensitive: Boolean
+    )
+
+    /**
+     * Reads the editable fields on the current screen. Only labels are exposed;
+     * entered values are reduced to "already filled" so nothing sensitive is
+     * ever handed to the language model.
+     */
+    fun formFields(): List<FormFieldInfo> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        return edits.mapIndexed { index, node ->
+            val hint = node.hintText?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val id = node.viewIdResourceName
+                ?.substringAfterLast('/')
+                ?.replace('_', ' ')
+                ?.trim()
+                .orEmpty()
+            val label = listOf(desc, hint, id)
+                .firstOrNull { it.length > 1 && !it.equals("text", true) }
+                .orEmpty()
+            FormFieldInfo(
+                index = index,
+                label = label,
+                hint = hint,
+                filled = !node.text.isNullOrBlank(),
+                sensitive = isPasswordNode(node)
+            )
+        }
+    }
+
+    /** Writes one value into the field at [index]; refuses secret fields. */
+    fun fillFormField(index: Int, value: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        val node = edits.getOrNull(index) ?: return false
+        if (isPasswordNode(node)) return false
+        return setText(node, value)
+    }
+
+    /** Taps the first visible Submit/Send/Done-style button. */
+    fun clickSubmitForm(): Boolean {
+        for (word in SUBMIT_WORDS) {
+            if (clickOnText(word, allowRisky = true)) return true
+            if (clickDescriptionBlocking(word, 1)) return true
+        }
+        return false
+    }
+
+    private val SUBMIT_WORDS = listOf("Submit", "Send", "Done", "Finish", "Apply", "Register")
+
     private fun focusedEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
         return if (focused != null && focused.isEditable) focused else null

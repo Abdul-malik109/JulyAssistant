@@ -137,6 +137,49 @@ object ToolRegistry {
             )
         ),
         tool(
+            "send_message",
+            "Send a message through any messaging app: WhatsApp, SMS/Messages, Instagram, Telegram or another installed app.",
+            risk = Risk.CONFIRM,
+            required = listOf("app", "contact", "message"),
+            properties = arrayOf(
+                "app" to prop("string", "App name, e.g. WhatsApp, Instagram, Telegram or SMS"),
+                "contact" to prop("string", "Contact or chat name exactly as spoken"),
+                "message" to prop("string", "The exact message to send")
+            )
+        ),
+        tool(
+            "ask_user",
+            "Ask the user one short question when a required detail is missing. Use instead of guessing.",
+            required = listOf("question"),
+            properties = arrayOf(
+                "question" to prop("string", "A short question to speak aloud")
+            )
+        ),
+        tool(
+            "open_url",
+            "Open an http or https link, for example a form shared in a chat group.",
+            required = listOf("url"),
+            properties = arrayOf("url" to prop("string", "Full http(s) link"))
+        ),
+        tool(
+            "read_form",
+            "Look at the form on the current screen and report which fields it has.",
+            properties = emptyArray()
+        ),
+        tool(
+            "fill_form",
+            "Fill the visible form from a saved profile. Values never leave the phone.",
+            properties = arrayOf(
+                "profile" to prop("string", "Profile label to use, or empty to ask")
+            )
+        ),
+        tool(
+            "submit_form",
+            "Submit the current form. The app always asks the user to confirm first.",
+            risk = Risk.CONFIRM,
+            properties = emptyArray()
+        ),
+        tool(
             "send_sms",
             "Send a text message (SMS) to a contact. Use for 'text Krishna saying I am late'.",
             risk = Risk.CONFIRM,

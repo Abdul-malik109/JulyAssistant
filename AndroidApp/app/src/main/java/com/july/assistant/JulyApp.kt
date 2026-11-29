@@ -14,6 +14,7 @@ class JulyApp : Application() {
         AuditLog.init(this)
         MyPeople.init(this)
         GroqKey.init(this)
+        Profiles.init(this)
         CrashLog.install(this)
         ProtectedApps.load(this)
         // Warn (in the log and the home screen) about finance-looking apps that

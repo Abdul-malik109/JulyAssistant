@@ -56,8 +56,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.ArrayDeque
 import java.util.Locale
@@ -104,10 +102,14 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var fellBackToSystemTts = false
     private var activeLocale: Locale? = null
 
-    private val groqHistory = ArrayDeque<JSONObject>()
     private val localHistory = ArrayDeque<String>()
     private var lastCommand: String? = null
     private var torchOn = false
+
+    // Multi-turn form filling. Values stay local; only field labels are spoken.
+    private var formSession: FormSession? = null
+    private var pendingFormField: FormField? = null
+    private var pendingFormProfileAsk = false
 
     private data class PendingAction(
         val calls: List<Pair<String, JSONObject>>,
@@ -129,6 +131,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         AppSettings.init(this)
         AuditLog.init(this)
         MyPeople.init(this)
+        ApiKeys.init(this)
+        Profiles.init(this)
         ProtectedApps.load(this)
         createChannel()
         preferredEngine = if (isPackageInstalled("com.google.android.tts")) {
@@ -231,7 +235,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         systemAsr = null
         pendingAction = null
         pendingContact = null
+        pendingFormField = null
+        pendingFormProfileAsk = false
+        formSession = null
         queuedSteps.clear()
+        Brain.reset()
+        NeuralVoice.stop()
         confirmationJob?.cancel()
         awakeJob?.cancel()
         abandonAudioFocus()
@@ -525,14 +534,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return
         }
         AuditLog.add("july", text)
-        if (!ttsReady) {
+        if (!ttsReady && !NeuralVoice.configured()) {
             then?.invoke()
             return
         }
         val settings = AppSettings.state.value
         val natural = settings.naturalVoice
+        val tamil = containsTamil(text)
         // Match the reply language: Tamil in, Tamil out; otherwise Indian English.
-        val target = if (containsTamil(text)) "ta" else "en"
+        val target = if (tamil) "ta" else "en"
         if (activeLocale?.language != target) {
             when (target) {
                 "ta" -> applyVoiceFor(Locale.forLanguageTag("ta-IN"), natural)
@@ -540,9 +550,40 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
         }
         val spoken = if (settings.briefReplies) shorten(text) else text
+
+        // Prefer the natural Azure voice when the user configured it. On any
+        // failure the same sentence is spoken with the phone's own engine.
+        if (settings.azureTtsEnabled && NeuralVoice.configured()) {
+            requestAudioFocus()
+            isSpeaking = true
+            onSpeechDone = then
+            val started = NeuralVoice.speak(
+                this,
+                spoken,
+                tamil,
+                onDone = { main.post { speechFinished() } },
+                onFailure = { main.post { speakLocally(spoken) } }
+            )
+            if (started) return
+            isSpeaking = false
+            onSpeechDone = null
+        }
+
         requestAudioFocus()
+        speakLocally(spoken)
+    }
+
+    /** The Android engine path, also used when Azure synthesis fails. */
+    private fun speakLocally(spoken: String) {
+        if (!ttsReady) {
+            val cb = onSpeechDone
+            onSpeechDone = null
+            isSpeaking = false
+            cb?.invoke()
+            return
+        }
+        NeuralVoice.stop()
         isSpeaking = true
-        onSpeechDone = then
         tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "JulyTTS")
     }
 
@@ -1069,6 +1110,17 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
+        // A form question ("what should I put for Company?") must consume the
+        // next sentence before it is mistaken for a new command.
+        if (pendingFormField != null) {
+            handleFormAnswer(text)
+            return
+        }
+        if (pendingFormProfileAsk) {
+            handleFormProfileChoice(text)
+            return
+        }
+
         // Pending yes/no confirmation comes before the global "stop" command,
         // so "stop" while July is asking a question means "no".
         val pending = pendingAction
@@ -1152,133 +1204,71 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun processVoiceCommand(text: String) {
         updateStatus("Thinking…")
-        // The on-device Needle model is English-only. Rather than silently
-        // failing, tell the user why a Tamil command needs the cloud brain.
-        val settings = AppSettings.state.value
-        if (containsTamil(text) &&
-            !(settings.cloudEnabled && GroqKey.get().isNotEmpty())
-        ) {
-            AuditLog.add("failed", "Tamil command without the cloud brain")
-            speak(
-                "தமிழ் கட்டளைகளுக்கு Groq தேவை. அமைப்புகளில் Groq விசையைச் சேர்க்கவும்.",
-                force = true
-            ) { afterCommand() }
-            return
-        }
         // Alarms and timers have a fixed grammar; do the clock arithmetic here
-        // instead of trusting the model with it.
+        // instead of trusting a model with it.
         LocalCommands.parse(text)?.let { quick ->
             AuditLog.add("ai", "local: ${quick.toString().take(200)}")
             handleResponse(quick.toString())
             return
         }
         scope.launch {
-            val json = withContext(Dispatchers.IO) { runNeedle(text) }
+            val reply = withContext(Dispatchers.IO) {
+                if (AppSettings.state.value.cloudEnabled && Brain.hasProvider()) {
+                    Brain.complete(text)
+                } else {
+                    null
+                }
+            }
+            if (reply != null) {
+                AuditLog.add("ai", "[${reply.provider}] " + reply.calls.joinToString { it.first })
+                handleBrainReply(reply)
+                return@launch
+            }
+            // No key, cloud off, or every provider refused: use the on-device
+            // model, which understands simple English commands.
+            if (AppSettings.state.value.cloudEnabled && Brain.hasProvider()) {
+                AssistantState.error.value =
+                    "Cloud providers are busy or out of free quota; using the on-device brain."
+            }
+            val json = withContext(Dispatchers.IO) { localNeedle(text) }
             AuditLog.add("ai", json.take(240))
             handleResponse(json)
         }
     }
 
-    private fun runNeedle(text: String): String {
-        val settings = AppSettings.state.value
-        if (settings.cloudEnabled && GroqKey.get().isNotEmpty()) {
-            groqToolCalls(text)?.let { return it }
+    /** Turns a provider reply into the same JSON shape the action layer expects. */
+    private fun handleBrainReply(reply: BrainReply) {
+        if (reply.calls.isEmpty()) {
+            val answer = clean(reply.text)
+            if (answer.isNotEmpty()) {
+                AuditLog.add("answer", answer)
+                speak(answer) { afterCommand() }
+            } else {
+                speak("I'm afraid I didn't understand that, sir.") { afterCommand() }
+            }
+            return
         }
-        return localNeedle(text)
-    }
-
-    // ------------------------------------------------------------------ Groq brain
-
-    private fun groqToolCalls(text: String): String? {
-        var conn: HttpURLConnection? = null
-        return try {
-            val messages = JSONArray()
-                .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-            for (m in groqHistory) messages.put(m)
-            messages.put(JSONObject().put("role", "user").put("content", text.take(300)))
-
-            val root = JSONObject()
-                .put("model", GROQ_MODEL)
-                .put("messages", messages)
-                .put("temperature", 0)
-                .put("max_tokens", 250)
-                .put("tool_choice", "auto")
-                .put("tools", ToolRegistry.groqJson())
-
-            conn = URL("https://api.groq.com/openai/v1/chat/completions")
-                .openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 4000
-            conn.readTimeout = 8000
-            conn.setRequestProperty("Authorization", "Bearer ${GroqKey.get()}")
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.doOutput = true
-            conn.outputStream.use { it.write(root.toString().toByteArray()) }
-
-            if (conn.responseCode != 200) {
-                val body = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull()
-                Log.e(TAG, "Groq HTTP ${conn.responseCode}: ${body?.take(300)}")
-                return null
-            }
-
-            val resp = JSONObject(conn.inputStream.bufferedReader().readText())
-            val msg = resp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?: return null
-
-            val calls = msg.optJSONArray("tool_calls")
-            if (calls != null && calls.length() > 0) {
-                val out = JSONArray()
-                val names = mutableListOf<String>()
-                for (i in 0 until calls.length()) {
-                    val c = calls.optJSONObject(i)?.optJSONObject("function") ?: continue
-                    val name = c.optString("name")
-                    val args = runCatching {
-                        JSONObject(c.optString("arguments", "{}"))
-                    }.getOrDefault(JSONObject())
-                    out.put(JSONObject().put("name", name).put("arguments", args))
-                    names.add(name)
-                }
-                if (out.length() == 0) return makeNoCalls()
-                remember(text, "Used tools: ${names.joinToString()}")
-                return JSONObject()
-                    .put("type", "call")
-                    .put("success", true)
-                    .put("function_calls", out)
-                    .put("confidence", 0.95)
-                    .toString()
-            }
-
-            val content = msg.optString("content", "").trim()
-            if (content.isNotEmpty()) {
-                remember(text, content.take(250))
-                return JSONObject()
-                    .put("type", "answer")
-                    .put("text", content.take(400))
-                    .toString()
-            }
-
-            remember(text, "(no action)")
-            return makeNoCalls()
-        } catch (e: Exception) {
-            Log.e(TAG, "Groq failed, using the on-device model", e)
-            null
-        } finally {
-            conn?.disconnect()
+        val ask = reply.calls.firstOrNull { it.first == "ask_user" }
+        if (ask != null) {
+            val question = clean(ask.second.optString("question"))
+                .ifBlank { "Could you tell me a little more, sir?" }
+            AuditLog.add("answer", question)
+            Brain.rememberAssistant(question)
+            speak(question, force = true) { afterCommand() }
+            return
         }
+        val arr = JSONArray()
+        reply.calls.forEach { (name, args) ->
+            arr.put(JSONObject().put("name", name).put("arguments", args))
+        }
+        val json = JSONObject()
+            .put("type", "call")
+            .put("success", true)
+            .put("function_calls", arr)
+            .put("confidence", reply.confidence)
+            .toString()
+        handleResponse(json)
     }
-
-    private fun remember(user: String, assistant: String) {
-        groqHistory.addLast(JSONObject().put("role", "user").put("content", user.take(300)))
-        groqHistory.addLast(JSONObject().put("role", "assistant").put("content", assistant.take(300)))
-        while (groqHistory.size > 6) groqHistory.removeFirst()
-    }
-
-    private fun makeNoCalls(): String = JSONObject()
-        .put("type", "call")
-        .put("success", true)
-        .put("function_calls", JSONArray())
-        .put("confidence", 0.95)
-        .toString()
 
     // ------------------------------------------------------------------ on-device brain
 
@@ -1455,6 +1445,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 "media_control" -> "${clean(args.optString("action"))} the music"
                 "set_volume" -> "set the volume to ${args.optInt("level")} percent"
                 "read_notifications" -> "read your notifications"
+                "send_message" ->
+                    "send \"${clean(args.optString("message"))}\" to " +
+                        "${clean(args.optString("contact"))} on ${clean(args.optString("app")).ifBlank { "messages" }}"
+                "ask_user" -> "ask you a question"
+                "open_url" -> "open the link ${clean(args.optString("url")).take(60)}"
+                "read_form" -> "read the form"
+                "fill_form" -> "fill the form" +
+                    clean(args.optString("profile")).let { if (it.isBlank()) "" else " with $it" }
+                "submit_form" -> "submit the form"
                 "send_sms" ->
                     "text \"${clean(args.optString("message"))}\" to " +
                         clean(args.optString("contact"))
@@ -1577,10 +1576,17 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         AuditLog.add("confirm", "chose ${chosen.name}")
         if (pending.message.isNotEmpty()) {
             scope.launch {
-                if (pending.channel == "sms") {
-                    sendSmsTo(chosen.number, pending.message, chosen.name)
-                } else {
-                    performWhatsApp(chosen.name, pending.message, chosen.name)
+                when {
+                    pending.channel == "sms" ->
+                        sendSmsTo(chosen.number, pending.message, chosen.name)
+                    pending.channel.startsWith("app:") ->
+                        sendToChosen(
+                            pending.channel.removePrefix("app:"),
+                            chosen,
+                            pending.message,
+                            chosen.name
+                        )
+                    else -> performWhatsApp(chosen.name, pending.message, chosen.name)
                 }
                 afterCommand()
             }
@@ -1647,6 +1653,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "click_text" -> clickText(args)
             "type_text" -> typeText(args)
             "send_whatsapp_message" -> sendWhatsApp(args)
+            "send_message" -> sendMessage(args)
+            "open_url" -> openUrl(args)
+            "read_form" -> readForm()
+            "fill_form" -> fillForm(args)
+            "submit_form" -> submitForm()
             "call_contact" -> callContact(args)
             "answer_call" -> answerCall(true)
             "decline_call" -> answerCall(false)
@@ -1822,6 +1833,288 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         if (ok) speak("Message delivered to $contact, sir.")
         else speak("I'm afraid I couldn't finish the message, sir. Please check WhatsApp.")
+        return ok
+    }
+
+    // ------------------------------------------------------------------ any messaging app
+
+    private suspend fun sendMessage(args: JSONObject): Boolean {
+        val appName = clean(args.optString("app")).ifBlank { "whatsapp" }
+        var contact = clean(args.optString("contact"))
+        if (contact.lowercase(Locale.US) in PRONOUN_CONTACTS) {
+            contact = lastContactName ?: contact
+        }
+        val message = clean(args.optString("message"))
+        if (contact.isEmpty() || message.isEmpty()) {
+            speak("I am missing the contact or the message, sir.")
+            return false
+        }
+        val matches = resolveContacts(contact)
+        val numbers = matches.map { it.number }.distinct()
+        val names = matches.map { it.name.lowercase(Locale.US) }.distinct()
+        if (numbers.size > 1 && names.size > 1) {
+            return askContactChoice(matches, message, channel = "app:$appName")
+        }
+        val target = matches.firstOrNull()
+        return sendToChosen(appName, target, message, contact)
+    }
+
+    /** Sends through a deep link, then the app's own UI, for any messaging app. */
+    private suspend fun sendToChosen(
+        appName: String,
+        target: ContactsHelper.Match?,
+        message: String,
+        spokenName: String = ""
+    ): Boolean {
+        val name = target?.name ?: spokenName
+        val app = Messaging.resolve(this, appName)
+        if (target != null && app != null &&
+            Messaging.openChat(this, app, target.number, message)
+        ) {
+            AuditLog.add("sent", "$appName → ${target.name}")
+            speak("Message sent to ${target.name}, sir.")
+            return true
+        }
+        return performGenericChat(appName, name, message)
+    }
+
+    /**
+     * Fallback for apps without a usable deep link (Instagram, Messenger…):
+     * open the app, search the contact, type the message and press Send.
+     */
+    private suspend fun performGenericChat(appName: String, contact: String, message: String): Boolean {
+        val pkg = Messaging.packageFor(this, appName)
+        if (pkg == null) {
+            speak("I couldn't find $appName on this phone, sir.")
+            return false
+        }
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        if (!launchPackage(pkg)) {
+            speak("I couldn't open $appName, sir.")
+            return false
+        }
+        svc.allowPackage(pkg)
+        val ok = withContext(Dispatchers.IO) {
+            if (!svc.waitForPackage(pkg, 10_000)) return@withContext false
+            if (!svc.searchAndClickBlocking(contact)) {
+                svc.clickDescriptionBlocking("Search", 2)
+                if (!svc.searchAndClickBlocking(contact)) return@withContext false
+            }
+            delay(800)
+            if (!svc.typeTextSafe(message).first) return@withContext false
+            delay(300)
+            svc.clickSendButtonBlocking(4) || svc.clickDescriptionBlocking("Send", 4)
+        }
+        if (ok) speak("Message sent to $contact on $appName, sir.")
+        else speak("I'm afraid I couldn't finish the message on $appName, sir.")
+        return ok
+    }
+
+    // ------------------------------------------------------------------ forms
+
+    private suspend fun openUrl(args: JSONObject): Boolean {
+        val raw = clean(args.optString("url"))
+        if (raw.isEmpty()) return false
+        val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase(Locale.US) !in setOf("http", "https")) {
+            speak("I can only open web links, sir.")
+            return false
+        }
+        val opened = runCatching {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        }.onFailure { speak("I couldn't open that link, sir.") }.getOrDefault(false)
+        if (opened) {
+            // Give the browser or app time to render the form before July asks
+            // which profile to use.
+            withContext(Dispatchers.IO) {
+                JulyAccessibilityService.instance?.waitForScreenSettle(4_000)
+            }
+            delay(800)
+        }
+        return opened
+    }
+
+    private fun readForm(): Boolean {
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        val raw = svc.formFields()
+        if (raw.isEmpty()) {
+            speak("I can't see a form on this screen, sir.")
+            return false
+        }
+        formSession = FormSession(
+            raw.map { FormField(it.index, it.label, it.hint, it.filled, it.sensitive) }
+        )
+        AuditLog.add("form", "${raw.size} fields found")
+        startFormProfileChoice()
+        return true
+    }
+
+    private suspend fun fillForm(args: JSONObject): Boolean {
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        val raw = svc.formFields()
+        if (raw.isEmpty()) {
+            speak("I can't see a form on this screen, sir.")
+            return false
+        }
+        val session = FormSession(
+            raw.map { FormField(it.index, it.label, it.hint, it.filled, it.sensitive) }
+        )
+        formSession = session
+        val requested = clean(args.optString("profile"))
+        val all = Profiles.all()
+        val chosen = when {
+            requested.isNotBlank() -> Profiles.find(requested).firstOrNull()
+            all.size == 1 -> all.first()
+            else -> null
+        }
+        if (chosen == null && all.size > 1) {
+            pendingFormProfileAsk = true
+            speak(
+                "Which profile should I use, sir — " +
+                    all.joinToString(" or ") { it.label } + "?",
+                force = true
+            )
+            return true
+        }
+        fillWithProfile(chosen)
+        return true
+    }
+
+    private fun startFormProfileChoice() {
+        val all = Profiles.all()
+        when {
+            all.size == 1 -> scope.launch { fillWithProfile(all.first()) }
+            all.isEmpty() -> scope.launch { fillWithProfile(null) }
+            else -> {
+                pendingFormProfileAsk = true
+                speak(
+                    "Which profile should I use, sir — " +
+                        all.joinToString(" or ") { it.label } + "?",
+                    force = true
+                )
+            }
+        }
+    }
+
+    /** Fills the fields this profile can supply, then asks for the rest. */
+    private suspend fun fillWithProfile(profile: Profile?) {
+        val session = formSession ?: return
+        val svc = JulyAccessibilityService.instance
+        val writable = session.plan(profile)
+        val filled = withContext(Dispatchers.IO) {
+            var count = 0
+            for ((field, value) in writable) {
+                if (svc?.fillFormField(field.index, value) == true) count++
+                delay(120)
+            }
+            count
+        }
+        AuditLog.add("form", "filled $filled fields from ${profile?.label ?: "manual"}")
+        val who = profile?.label
+        when {
+            filled > 0 && who != null ->
+                speak("I filled $filled fields from $who, sir.") { continueForm() }
+            filled > 0 -> speak("I filled $filled fields, sir.") { continueForm() }
+            else -> continueForm()
+        }
+    }
+
+    /** Asks for the next missing field, or moves to the submit confirmation. */
+    private fun continueForm() {
+        val session = formSession ?: return
+        val next = session.nextMissing()
+        if (next != null) {
+            pendingFormField = next
+            speak("What should I put for ${next.display}?", force = true)
+            return
+        }
+        pendingAction = PendingAction(
+            listOf("submit_form" to JSONObject()),
+            "submit the form"
+        )
+        startConfirmationTimeout()
+        speak("Shall I submit the form, sir?", force = true)
+    }
+
+    private fun handleFormAnswer(text: String) {
+        val field = pendingFormField ?: return
+        pendingFormField = null
+        if (isNo(text) || STOP_COMMAND.matches(text)) {
+            formSession = null
+            speak("Very well, sir.", force = true) { afterCommand() }
+            return
+        }
+        val value = clean(text)
+        if (value.isBlank()) {
+            pendingFormField = field
+            speak("Sorry, sir. What should I put for ${field.display}?", force = true)
+            return
+        }
+        val ok = runCatching {
+            JulyAccessibilityService.instance?.fillFormField(field.index, value) == true
+        }.getOrDefault(false)
+        if (!ok) {
+            pendingFormField = field
+            speak("I couldn't write that into ${field.display}, sir.", force = true)
+            return
+        }
+        // Never log the value itself; the audit log is shared on request.
+        AuditLog.add("form", "filled ${field.display}")
+        main.postDelayed({ continueForm() }, 250)
+    }
+
+    private fun handleFormProfileChoice(text: String) {
+        if (isNo(text) || STOP_COMMAND.matches(text)) {
+            pendingFormProfileAsk = false
+            formSession = null
+            speak("Very well, sir.", force = true) { afterCommand() }
+            return
+        }
+        val all = Profiles.all()
+        val chosen = Profiles.find(text).firstOrNull()
+        if (chosen == null) {
+            if (all.isEmpty()) {
+                pendingFormProfileAsk = false
+                scope.launch { fillWithProfile(null) }
+            } else {
+                speak(
+                    "Which profile, sir — " + all.joinToString(" or ") { it.label } + "?",
+                    force = true
+                )
+            }
+            return
+        }
+        pendingFormProfileAsk = false
+        scope.launch { fillWithProfile(chosen) }
+    }
+
+    private fun submitForm(): Boolean {
+        val svc = JulyAccessibilityService.instance
+        val ok = svc?.clickSubmitForm() == true
+        formSession = null
+        pendingFormField = null
+        pendingFormProfileAsk = false
+        if (ok) {
+            AuditLog.add("form", "submitted")
+            speak("Submitted, sir.")
+        } else {
+            speak("I couldn't find the submit button, sir.")
+        }
         return ok
     }
 
@@ -2575,8 +2868,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "settings" to "com.android.settings"
         )
 
-        private const val GROQ_MODEL = "openai/gpt-oss-120b"
-
         private val CLOCK_PACKAGES = listOf(
             "com.google.android.deskclock",
             "com.android.deskclock",
@@ -2588,30 +2879,5 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "com.vivo.clock",
             "com.transsion.clock"
         )
-
-        private val SYSTEM_PROMPT = """
-            You are July, a voice assistant running on the user's Android phone.
-            Your manner is that of Jarvis: calm, precise, unflappable and brief.
-            Address the user as "sir". Answer in one short sentence with no filler.
-            Choose the best tool calls for the user's command. Never invent tool names.
-            Use open_app to launch an app, click_text to tap visible text, type_text for the
-            focused text field, send_whatsapp_message for WhatsApp, send_sms for text
-            messages, call_contact for calls, set_alarm / set_timer for clocks,
-            create_calendar_event for appointments, navigate_to for maps,
-            media_control for playback, system_control for Wi-Fi/Bluetooth/Do Not
-            Disturb/torch, and web_search / youtube_search for searches.
-            The user may speak English, Tamil, or Tanglish (a Tamil/English mix).
-            Understand either language. If the user speaks Tamil, reply in Tamil;
-            if they mix, reply in the same mix. Always write Tamil in Tamil script
-            (not Latin letters) so the phone can use its Tamil voice. Keep the
-            Jarvis tone in every language.
-            Convert times to 24-hour hours and minutes. Convert durations to seconds.
-            For a long command ("open WhatsApp, then message Krishna saying I am late"),
-            return every step as separate tool calls in the right order.
-            If the user names a contact, pass the name exactly as spoken; the phone
-            resolves it against the saved contacts and the user's alias list.
-            Never attempt payments, banking, passwords, PINs, OTPs or card details; those are blocked.
-            If the user asks a general question that needs no tool, answer in one short sentence.
-        """.trimIndent()
     }
 }

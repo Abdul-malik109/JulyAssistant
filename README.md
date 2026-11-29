@@ -1,20 +1,22 @@
 # July Assistant
 
 July is a personal Android voice assistant that runs on one phone. You speak, July
-transcribes on-device, decides which action to take (with an optional Groq cloud
-brain), and then uses Android's Accessibility Service to tap, type, open apps,
-send WhatsApp messages, search, and place calls. It is built to be useful while
-refusing the things that must never be automated: passwords, PINs, OTPs, banking
-apps and payment buttons.
+transcribes on-device, decides which action to take with a free cloud brain
+(OpenRouter → Gemini → Groq → Cerebras, automatic fallback), and then uses
+Android's Accessibility Service to tap, type, open apps, send messages on
+WhatsApp/SMS/Instagram/Telegram, fill forms, search, and place calls. It speaks
+with a natural female Indian English/Tamil voice (Azure neural, or the phone's
+own engine). It is built to be useful while refusing the things that must never
+be automated: passwords, PINs, OTPs, banking apps and payment buttons.
 
-> **Status:** the code compiles, **74 unit tests pass**, Android lint passes with
-> no errors, and both debug and release builds succeed
-> (`AndroidApp/app/build/outputs/apk/debug/app-debug.apk`, ~66 MB; the release
-> APK is unsigned unless `keystore.properties` exists). It has not yet been
-> runtime-tested on a physical phone in this workspace (no device was attached,
-> and the only emulator is x86_64 while the native model is arm64-only).
-> See `TODO.md` for the exact verification checklist and section 6 for wireless
-> install steps.
+> **Status:** the code compiles, **85 unit tests pass**, Android lint passes with
+> no errors, and the debug APK builds at
+> `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~66 MB). Everything is
+> designed around **free tiers only** — no paid plan, no card, no overage. It has
+> not yet been runtime-tested on a physical phone in this workspace (no device
+> was attached, and the only emulator is x86_64 while the native model is
+> arm64-only). See `TODO.md` for the exact verification checklist and section 6
+> for wireless install steps.
 
 ---
 
@@ -24,10 +26,12 @@ apps and payment buttons.
 |---|---|
 | Speech input | Two engines: Android's speech recogniser (better Indian accents, English/Tamil, longer sentences) and the bundled offline `whistle.cact` model. Falls back automatically if the phone's service is missing |
 | Wake word | Optional `"Hey July"` gate (regex variants) plus command-verb wake (`open`, `click`, `send`, `call`, `search`, …); can be turned off for always-listening |
-| Intent brain | Groq `openai/gpt-oss-120b` with a full tool schema (English, Tamil and Tanglish), falling back to the on-device `needle3.cact` model |
-| Speech output | Android TTS with the best installed Indian English female voice, network voices when available, Jarvis pace (rate 0.88), and a calm "sir" manner; switches to a Tamil voice when the reply is Tamil; can be muted |
+| Intent brain | Free multi-provider brain (`Brain.kt`): OpenRouter, Google Gemini, Groq and Cerebras, tried in order with automatic fallback on rate limits, auth errors or network failure; falls back to the on-device `needle3.cact` model. Understands English, Tamil and Tanglish |
+| Speech output | Natural female Indian English and Tamil. Azure neural voice (`en-IN-NeerjaNeural`, `ta-IN-PallaviNeural`, ~500k chars/month free) when configured, with the phone's own female voice as an offline fallback; Jarvis pace and a calm "sir" manner; can be muted |
 | Phone control | Open any installed app, tap text, type text, back, home, scroll, read screen; asks when two installed apps score almost the same |
-| Messaging | WhatsApp send with a yes/no confirmation, chat-title verification, message-box detection and Send-button detection; SMS send (always confirmed) and SMS read with code/bank filtering |
+| Messaging | One `send_message` tool for WhatsApp, SMS, Instagram, Telegram, Signal, Messenger and other installed apps. Deep links first, then an accessibility fallback that searches the contact and presses Send; always confirmed |
+| Forms | `open_url` opens a shared link, `read_form` lists visible fields, `fill_form` fills from an encrypted local profile, `submit_form` clicks Submit after confirmation. Secret-looking fields are never filled or asked for |
+| Profiles | Encrypted multi-profile store (label, name, phone, email, address, unlimited custom `key=value` fields). Only profile *labels* ever reach a model; values stay on the phone |
 | Contacts | Your own "My people" alias list (`Sudhar-son \| sudharson, sudhar son`), fuzzy matching that ignores hyphens/case/accents, and a spoken "which one?" list when several contacts share a name (Sai SRM / Sai MGCV / Sai CARE). One- and two-letter saved names never match unrelated long words |
 | Calls | Contact lookup with ambiguity prompt, `ACTION_CALL` (or `ACTION_DIAL` if permission denied), answer/decline via Accessibility on the in-call UI |
 | Clock | Alarms and timers parsed locally (no model arithmetic) and set through the system clock app, with explicit OEM clock-package fallbacks |
@@ -38,10 +42,10 @@ apps and payment buttons.
 | Notifications | Optional notification access reads recent notifications aloud, with automatic redaction of OTPs, passwords, banking alerts, short bare codes, promo-coupon false positives and multi-line `BIG_TEXT` bodies |
 | Search | Google search and YouTube search, plus opening an nth result (result-row heuristic skips toolbars) |
 | Safety | Central `ActionPolicy`, sensitive-package blocking (built-in + asset list), password-field refusal, PIN-pad/OTP screen detection, payment-screen detection, destructive-action confirmation, locked-device blocking, notification Yes/No buttons, audit log, chat-app allowlist that still keeps banks and secret screens blocked |
-| Privacy tooling | Groq key typed in the UI and encrypted with an Android Keystore AES-GCM key (a compiled key is only a fallback); local crash log; finance-app drift scan |
-| UI | Home screen with service/model/accessibility status, "hearing you" chip, last heard command, last action, settings, My people editor, Groq key editor + test, notification-access onboarding, SMS permission card, finance-drift card, crash card, a **Conversation** card showing "You:" / "July:" lines, full activity log with Share, and a Quick Settings tile |
+| Privacy tooling | Every provider key typed in the UI and encrypted with a per-provider Android Keystore AES-GCM alias; profiles and the alias list encrypted the same way; local crash log; finance-app drift scan. Only the recognised command text is ever sent to a model |
+| UI | "Aurora" theme and bottom-navigation app shell: **Home** (live status, hero, brain order, try-saying chips, capabilities, recent conversation), **Chats** (bubbles + activity timeline, share/clear), **People** (profiles editor + name aliases), **Settings** (provider keys/models/tests, Azure voice, speech, behaviour, permissions, privacy, about). Plus a Quick Settings tile and widget |
 | Widget | Home-screen widget with **Listen** / **Stop** and a live status line |
-| Settings | Groq on/off, wake phrase (custom), calls, speak replies, brief answers, dry run, listen-only-screen-on, natural female voice, phone speech recognition, speech language (English / Tamil / English + Tamil), voice test/next, My people list |
+| Settings | Cloud brain on/off and preferred provider, per-provider API key + model + connection test, Azure key/region/voices, natural female voice, phone speech recognition, speech language (English / Tamil / English + Tamil), wake phrase (custom), calls, speak replies, brief answers, dry run, listen-only-screen-on, permissions, SMS tools, privacy controls |
 | Logging | Local-only rolling audit log (200 entries, 7-day retention) that automatically records every recognised phrase and every spoken reply, with manual Share export; no uploads |
 
 ---
@@ -62,9 +66,9 @@ apps and payment buttons.
                           └───────┬───────────────────────┬───────────┘
                                   │                       │
                     ┌─────────────▼──────────┐   ┌────────▼─────────────┐
-                    │   Needle (on-device)   │   │   Groq (cloud)       │
-                    │ needle3.cact (tools)   │   │ gpt-oss-120b         │
-                    │ whistle.cact (speech)  │   │ tool calling         │
+                    │   Needle (on-device)   │   │  Cloud brain (4)     │
+                    │ needle3.cact (tools)   │   │ OpenRouter · Gemini  │
+                    │ whistle.cact (speech)  │   │ Groq · Cerebras      │
                     └─────────────┬──────────┘   └────────┬─────────────┘
                                   │ JSON tool calls       │
                                   └───────────┬───────────┘
@@ -96,16 +100,34 @@ apps and payment buttons.
 5. While TTS is speaking, capture frames are discarded so July does not hear
    itself.
 
-### Two brains
+### The brains
 
-- **Groq (default when a key is present):** OpenAI-compatible chat completions
-  with all tools, temperature 0, 4 s connect / 8 s read timeouts. It sends only
-  the recognised command text and the last three exchanges, never mic audio or
-  screen content. If the request fails or returns nothing, July falls back to
-  the on-device model.
+- **Cloud brain (`Brain.kt`)** — one interface over four free providers. July
+  tries the user's preferred provider first (or OpenRouter → Gemini → Groq →
+  Cerebras in Auto), and on a 402/429, auth failure or network error silently
+  moves to the next one. Only the recognised command text plus a short rolling
+  history are sent; profile values, contacts, screen text and audio never are.
+  - OpenRouter (default `nvidia/nemotron-3-ultra-550b-a55b:free`) and Groq /
+    Cerebras use the OpenAI chat-completions shape; Gemini uses
+    `systemInstruction` + `functionDeclarations`. All four receive the same
+    `ToolRegistry` schema.
+  - `BrainState` exposes the last provider, the attempt chain and the failure
+    kind for the UI; `Brain.probe()` powers the per-provider **Test** button.
+  - The prompt (`BrainPrompts.kt`) makes July Jarvis-like, bilingual
+    English/Tamil/Tanglish, and instructs it to ask one short question when a
+    detail is missing rather than guess. It sees profile *labels* only.
 - **Needle 3 (on-device):** `needle3.cact` handles text/tool calls and
   `whistle.cact` handles speech. Static tools are declared at init. If the full
   tool set does not fit the context, July retries with the four core tools.
+  Used when no key is saved, the cloud brain is off, or every provider failed.
+
+### Voice output
+
+`NeuralVoice.kt` synthesises with Azure when a key and region are saved, using
+`ta-IN-PallaviNeural` for Tamil and `en-IN-NeerjaNeural` for English. If Azure is
+not configured, rate-limited or offline, `speak()` falls back to the phone's TTS
+with the best installed female Indian voice. Generation counters cancel stale
+audio when a new reply starts.
 
 ---
 
@@ -119,8 +141,14 @@ same list.
 | `open_app` | `app_name` | AUTO | Resolves any launcher activity by label; payment/banking packages are refused |
 | `click_text` | `text` | AUTO → policy | Exact/partial/fuzzy match, scroll, search fallback, skips ImageViews |
 | `type_text` | `text` | AUTO → policy | Focused field first, password/OTP fields refused |
+| `send_message` | `app`, `contact`, `message` | CONFIRM | Any messaging app: WhatsApp/SMS/Telegram deep link, then UI automation for Instagram, Messenger and others |
+| `ask_user` | `question` | AUTO | Speaks one short question instead of guessing a missing detail |
 | `send_whatsapp_message` | `contact`, `message` | CONFIRM | Verifies chat before typing; uses WhatsApp's `entry`/`send` IDs |
 | `send_sms` | `contact`, `message` | CONFIRM | Looks up the contact (or uses a number), then sends multipart SMS |
+| `open_url` | `url` | AUTO | Opens an http(s) link, waits for the page to settle, then can read a form |
+| `read_form` | — | AUTO | Lists visible field labels and filled state; secrets flagged, never values |
+| `fill_form` | `profile?` | AUTO | Fills the current form from a saved encrypted profile; asks for missing fields one at a time |
+| `submit_form` | — | CONFIRM | Taps Submit/Send/Done/Apply after spoken confirmation |
 | `read_sms` | `count?` | AUTO | Newest inbox messages; codes, bank alerts and credential text are skipped |
 | `call_contact` | `name_or_number` | CONFIRM | Contacts lookup; asks which person when a name is ambiguous |
 | `answer_call` | — | AUTO | Clicks Answer on the in-call UI |
@@ -236,16 +264,25 @@ JulyAssistant/
 │       ├── assets/protected_packages.txt  editable never-touch app list
 │       ├── cpp/                      ← JNI bridge + libneedle.a
 │       ├── java/com/july/assistant/
-│       │   ├── MainActivity.kt           home screen
-│       │   ├── AssistantService.kt       mic, brains, orchestration
-│       │   ├── JulyAccessibilityService.kt  tapping/typing/reading
+│       │   ├── MainActivity.kt           bottom-nav app shell
+│       │   ├── AssistantService.kt       mic, brain loop, tools, forms, TTS
+│       │   ├── Brain.kt                  multi-provider cloud brain + fallback
+│       │   ├── BrainPrompts.kt           the single system prompt
+│       │   ├── ApiKeys.kt                encrypted keys for every provider
+│       │   ├── SecretBox.kt              AES-GCM Keystore helper
+│       │   ├── NeuralVoice.kt            Azure neural TTS + fallback
+│       │   ├── Profiles.kt               encrypted multi-profile store
+│       │   ├── FormSession.kt            local form matching / missing-field queue
+│       │   ├── Messaging.kt              app resolution + deep links
+│       │   ├── ui/                       Home, Chats, People, Settings, components
+│       │   ├── JulyAccessibilityService.kt  tapping/typing/reading/forms
 │       │   ├── JulyNotificationListener.kt  filtered notification reader
 │       │   ├── JulyTileService.kt        Quick Settings tile
 │       │   ├── JulyWidgetProvider.kt     home-screen Listen/Stop widget
 │       │   ├── ActionPolicy.kt            the security gate
 │       │   ├── NotificationPolicy.kt      notification + SMS redaction rules
 │       │   ├── ToolRegistry.kt            tool list + schemas
-│       │   ├── AppSettings.kt             persisted toggles
+│       │   ├── AppSettings.kt             persisted toggles + provider models
 │       │   ├── AssistantState.kt          live UI state
 │       │   ├── AuditLog.kt                local activity log + export
 │       │   ├── ContactsHelper.kt          contact lookup + disambiguation
@@ -254,7 +291,7 @@ JulyAssistant/
 │       │   ├── LocalCommands.kt           deterministic alarms/timers
 │       │   ├── CommandSplitter.kt         "then" multi-step splitting
 │       │   ├── ProtectedApps.kt           protected list + finance drift scan
-│       │   ├── GroqKey.kt                 Keystore-encrypted API key
+│       │   ├── GroqKey.kt                 legacy facade over ApiKeys
 │       │   ├── GroqHealth.kt              key/network test
 │       │   ├── CrashLog.kt                local crash record
 │       │   ├── NeedleBridge.kt            JNI declarations
@@ -302,21 +339,27 @@ AndroidApp/app/build/outputs/apk/debug/app-debug.apk
 
 The APK is ~66 MB because it contains two uncompressed `.cact` models.
 
-### Groq key
+### API keys (free tiers)
 
-There are two ways to give July a Groq key:
+All keys are optional; add as many as you like and July will use the next one
+when a provider is rate-limited. Each is typed into **Settings → Cloud brain**
+(and the Azure key under **Voice**), encrypted with its own AES-GCM key in the
+Android Keystore, and stored in `july_secrets`. **Forget** deletes both the
+ciphertext and the Keystore entry.
 
-1. **Typed in the app (recommended).** Paste the key into the **Groq key** field
-   on the home screen and tap **Save key**. It is encrypted with an AES-GCM key
-   held in the Android Keystore and stored in `july_secrets`. **Forget key**
-   deletes both the ciphertext and the Keystore entry.
-2. **Build-time fallback.** `AndroidApp/local.properties` may hold
-   `groqApiKey=gsk_...`; it becomes `BuildConfig.GROQ_API_KEY`. This is a
-   development convenience only and **is extractable from the APK — do not share
-   an APK built this way.**
+| Provider | Where to get a free key | Default model |
+|---|---|---|
+| OpenRouter | openrouter.ai → Keys (free models end in `:free`) | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| Google Gemini | aistudio.google.com/apikey | `gemini-2.5-flash` |
+| Groq | console.groq.com/keys | `openai/gpt-oss-120b` |
+| Cerebras | cloud.cerebras.ai | `llama-3.3-70b` |
+| Azure Speech | Azure portal → Speech resource (free F0 tier) | `en-IN-NeerjaNeural`, `ta-IN-PallaviNeural` |
 
-A stored key always wins over the compiled fallback, so an APK can be made
-harmless by forgetting the key. Turn the cloud brain off in the UI to stay fully
+**Build-time fallback:** `AndroidApp/local.properties` may hold
+`groqApiKey=gsk_...`; it becomes `BuildConfig.GROQ_API_KEY`. This is a
+development convenience only and **is extractable from the APK — do not share an
+APK built this way.** A stored key always wins, so an APK can be made harmless
+by pressing **Forget**. Turn the cloud brain off in the UI to stay fully
 offline.
 
 ### Release build
@@ -455,7 +498,7 @@ setting is on. "Do that again" repeats the previous command without needing to
 repeat the whole sentence. With **Dry run** on, July only describes what it
 would do.
 
-To make names reliable, fill in **My people** on the home screen:
+To make names reliable, open the **People** tab and fill in **Name aliases**:
 
 ```
 Sudhar-son | sudharson, sudhar son
@@ -471,7 +514,7 @@ With the "Require Hey July" setting off (the default), speak the command
 directly. Turn it on to require "Hey July, …" first. The wake phrase is editable
 (July listens for its last word, so "hey jarvis" wakes on "jarvis", and "ஜூலை"
 also wakes it). For Tamil, choose **Tamil** (or **English + Tamil**). Tamil
-commands need the Groq key because the on-device model is English-only. If the
+commands need a cloud provider because the on-device model is English-only. If the
 phone's own recogniser lacks Tamil, install **Speech Services by Google** (July
 prefers it automatically).
 
@@ -489,14 +532,16 @@ July answers the way Jarvis would — calm, brief and addressed to "sir"
 Speech rate is 0.88, slower than a normal assistant. July prefers the installed
 **female** Indian English voice, and switches to a female Tamil voice when the
 reply is in Tamil. Tamil reply text is written in Tamil script. If the engine has
-no clearly female Tamil voice, July lifts the pitch slightly; use the **Tamil
-voice** button on the home screen to cycle through installed voices and stop on a
-female one (it is saved). **Brief answers** trims long replies to the first
-sentence or two.
+no clearly female Tamil voice, July lifts the pitch slightly; use the **English
+sample** / **Tamil sample** buttons in **Settings → Voice** to cycle through
+installed voices and stop on a female one (it is saved). When an Azure key and
+region are set, July uses the natural `en-IN-NeerjaNeural` /
+`ta-IN-PallaviNeural` voices instead. **Brief answers** trims long replies to the
+first sentence or two.
 
 Every recognised phrase and every spoken reply is saved automatically on the
-phone. The home screen's **Conversation** card shows them as "You:" / "July:"
-lines — nothing needs to be typed. The full list is in the Activity card.
+phone. The **Chats** tab shows them as bubbles, with a separate activity
+timeline for tool calls, confirmations and failures.
 
 ---
 
@@ -508,19 +553,21 @@ lines — nothing needs to be typed. The full list is in the Activity card.
   switch OFF to keep everything on the phone with the bundled `whistle.cact`
   model. The app falls back to Whistle automatically if the phone service is
   unavailable.
-- Tool selection is on-device (Needle 3) unless Groq is enabled.
-- With Groq enabled, only the recognised **text** of the command (and up to
-  three previous text exchanges) is sent over HTTPS. No audio, screen text,
-  notifications or contacts are sent.
-- The **My people** alias list and the contacts database never leave the phone.
-  Only the contact name you actually spoke may appear in text sent to Groq.
+- Tool selection is on-device (Needle 3) unless a cloud provider is configured.
+- With the cloud brain on, only the recognised **text** of the command (and up
+  to eight previous text exchanges) is sent over HTTPS to one provider at a
+  time. If it is rate-limited, the same text is tried with the next provider.
+  No audio, screen text, notifications, contacts or profile values are sent.
+- The **People** alias list, profiles and the contacts database never leave the
+  phone. Only the contact name you actually spoke may appear in text sent to a
+  provider. Profiles contribute only their labels to the system prompt.
 - Notifications stay on the phone. July keeps at most 30 filtered entries in
   memory and never uploads, edits or dismisses them. SMS bodies are read locally
   and filtered; they are never uploaded.
-- The Groq key is stored AES-GCM-encrypted under an Android Keystore key. A key
-  compiled from `local.properties` is a development fallback only.
+- Keys are stored AES-GCM-encrypted under per-provider Android Keystore aliases.
+  A key compiled from `local.properties` is a development fallback only.
 - The crash log and the finance-app drift scan are local files/lists; neither is
-  uploaded and neither is sent to Groq.
+  uploaded and neither is sent to a provider.
 - Audit logs, settings, the people list and the protected-app list are local.
 - `android:allowBackup="false"`.
 - The app never records while it is speaking and never records without the
@@ -534,10 +581,10 @@ lines — nothing needs to be typed. The full list is in the Activity card.
 - Phone speech recognition depends on the phone's speech service. Without an
   offline language pack it needs data, and some OEMs do not support Tamil.
   July falls back to the bundled English-only model in that case.
-- Tamil commands/replies need Groq (or a model that understands Tamil); the
+- Tamil commands/replies need a cloud provider that understands Tamil; the
   on-device Needle model is English-only. Tamil TTS needs Tamil voice data
-  installed in the phone's TTS engine. The app prefers Google's speech service,
-  but if it is missing the OEM service may not support `ta-IN`.
+  installed, or an Azure key. The app prefers Google's speech service, but if it
+  is missing the OEM service may not support `ta-IN`.
 - "Send him …" only works inside one chain after July clicked that chat, or
   after a contact was chosen; a fresh command needs the name again.
 - Two people with the same name are listed only when their saved names differ
@@ -563,7 +610,7 @@ lines — nothing needs to be typed. The full list is in the Activity card.
 - Wi-Fi and Bluetooth panels open the quick-settings panel rather than toggling
   silently (Android does not allow apps to flip them). Torch and Do Not Disturb
   do switch directly; DND needs notification-policy access.
-- Groq conversation history is text-only and resets when the service restarts.
+- Cloud conversation history is text-only and resets when the service restarts.
 - The finance drift scan is a name heuristic: it can flag a non-finance app and
   can miss a bank app whose display name contains none of its keywords. Extend
   `protected_packages.txt` when that happens.
@@ -574,7 +621,7 @@ lines — nothing needs to be typed. The full list is in the Activity card.
 ## 10. Where to start when continuing
 
 Read `TODO.md` first. The next milestone is a physical-device test pass:
-install, verify the models load, verify accessibility taps, verify Groq tool
-calls, and then tune the WhatsApp and wake-word flows. The most important code
-to understand is `ActionPolicy.kt` (safety) and `AssistantService.handleVoiceInput()`
-(the conversation state machine).
+install, verify the models load, verify accessibility taps, verify a cloud
+provider's tool calls, then tune messaging, forms and the wake-word flows. The
+most important code to understand is `ActionPolicy.kt` (safety) and
+`AssistantService.handleVoiceInput()` (the conversation state machine).

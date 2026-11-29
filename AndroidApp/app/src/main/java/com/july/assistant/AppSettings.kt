@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Everything the user can change from the app's home screen. */
+/** Everything the user can change from the app's screens. */
 data class Settings(
     val cloudEnabled: Boolean = true,
     val wakeWordRequired: Boolean = false,
@@ -29,7 +29,21 @@ data class Settings(
     /** Pause the microphone while the screen is off, to save battery. */
     val listenOnlyScreenOn: Boolean = false,
     /** False until the first-run explanation is dismissed. */
-    val onboarded: Boolean = false
+    val onboarded: Boolean = false,
+
+    // ---- brain ----
+    /** "auto" or one of openrouter / gemini / groq / cerebras. */
+    val brainProvider: String = "auto",
+    val openRouterModel: String = Brain.DEFAULT_OPENROUTER,
+    val geminiModel: String = Brain.DEFAULT_GEMINI,
+    val groqModel: String = Brain.DEFAULT_GROQ,
+    val cerebrasModel: String = Brain.DEFAULT_CEREBRAS,
+
+    // ---- Azure neural voice (optional, free tier) ----
+    val azureTtsEnabled: Boolean = true,
+    val azureRegion: String = "",
+    val azureVoiceEnglish: String = "en-IN-NeerjaNeural",
+    val azureVoiceTamil: String = "ta-IN-PallaviNeural"
 )
 
 object AppSettings {
@@ -63,7 +77,21 @@ object AppSettings {
             dryRun = p.getBoolean("dry_run", false),
             customWakePhrase = p.getString("wake_phrase", "hey july") ?: "hey july",
             listenOnlyScreenOn = p.getBoolean("screen_on_only", false),
-            onboarded = p.getBoolean("onboarded", false)
+            onboarded = p.getBoolean("onboarded", false),
+            brainProvider = p.getString("brain_provider", "auto") ?: "auto",
+            openRouterModel = p.getString("openrouter_model", Brain.DEFAULT_OPENROUTER)
+                ?: Brain.DEFAULT_OPENROUTER,
+            geminiModel = p.getString("gemini_model", Brain.DEFAULT_GEMINI)
+                ?: Brain.DEFAULT_GEMINI,
+            groqModel = p.getString("groq_model", Brain.DEFAULT_GROQ) ?: Brain.DEFAULT_GROQ,
+            cerebrasModel = p.getString("cerebras_model", Brain.DEFAULT_CEREBRAS)
+                ?: Brain.DEFAULT_CEREBRAS,
+            azureTtsEnabled = p.getBoolean("azure_tts", true),
+            azureRegion = p.getString("azure_region", "") ?: "",
+            azureVoiceEnglish = p.getString("azure_voice_en", "en-IN-NeerjaNeural")
+                ?: "en-IN-NeerjaNeural",
+            azureVoiceTamil = p.getString("azure_voice_ta", "ta-IN-PallaviNeural")
+                ?: "ta-IN-PallaviNeural"
         )
     }
 
@@ -85,6 +113,15 @@ object AppSettings {
             .putString("wake_phrase", next.customWakePhrase)
             .putBoolean("screen_on_only", next.listenOnlyScreenOn)
             .putBoolean("onboarded", next.onboarded)
+            .putString("brain_provider", next.brainProvider)
+            .putString("openrouter_model", next.openRouterModel)
+            .putString("gemini_model", next.geminiModel)
+            .putString("groq_model", next.groqModel)
+            .putString("cerebras_model", next.cerebrasModel)
+            .putBoolean("azure_tts", next.azureTtsEnabled)
+            .putString("azure_region", next.azureRegion)
+            .putString("azure_voice_en", next.azureVoiceEnglish)
+            .putString("azure_voice_ta", next.azureVoiceTamil)
             .apply()
         _state.value = next
     }
