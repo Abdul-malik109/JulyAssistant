@@ -36,11 +36,11 @@ have · **P3** later.
   user's own free keys on the phone.
 - **No runtime test on a physical phone yet.** The only emulator here is x86_64
   and the native models are arm64-only.
-- The latest committed baseline is `efceca5`. The multi-provider / Azure /
-  forms / UI batch below is in the working tree — commit it before handing the
-  project on.
+- The latest batches are committed at `ef96077` (multi-provider brain, Azure
+  voice, messaging, profiles, forms, new UI) and `1fd1569` (real send paths and
+  the compiled Groq dev key).
 
-### Multi-provider brain, Azure voice, forms and new UI (this batch, uncommitted)
+### Multi-provider brain, Azure voice, forms and new UI (committed `ef96077`)
 
 - **Free multi-provider brain (`Brain.kt` + `BrainPrompts.kt`)**: OpenRouter →
   Gemini → Groq → Cerebras, automatic fallback on 402/429, auth or network
