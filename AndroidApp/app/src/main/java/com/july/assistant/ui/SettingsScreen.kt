@@ -433,7 +433,7 @@ private fun ProviderCard(
     var keyInput by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(ApiKeys.has(id)) }
+    var saved by remember { mutableStateOf(ApiKeys.has(id) || ApiKeys.source(id) != "none") }
     val scope = rememberCoroutineScope()
     val preferred = AppSettings.state.collectAsState().value.brainProvider == id
 

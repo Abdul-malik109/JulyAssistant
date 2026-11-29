@@ -108,7 +108,14 @@ object Brain {
 
     fun hasProvider(): Boolean = available().isNotEmpty()
 
-    fun available(): List<String> = DEFAULT_ORDER.filter { ApiKeys.has(it) }
+    /** Stored key first, then the Groq development key compiled into the APK. */
+    private fun keyFor(id: String): String {
+        val stored = ApiKeys.get(id)
+        if (stored.isNotEmpty()) return stored
+        return if (id == "groq") BuildConfig.GROQ_API_KEY else ""
+    }
+
+    fun available(): List<String> = DEFAULT_ORDER.filter { keyFor(it).isNotEmpty() }
 
     fun modelFor(id: String): String {
         val s = AppSettings.state.value
@@ -125,7 +132,7 @@ object Brain {
 
     /** One-off connectivity check used by the Settings screen. */
     fun probe(id: String): String {
-        if (!ApiKeys.has(id)) return "No key saved"
+        if (!ApiKeys.has(id) && keyFor(id).isEmpty()) return "No key saved"
         val result = runCatching {
             call(id, "You are a connection test. Reply with the single word OK.", "ping", includeHistory = false)
         }.getOrNull() ?: return "Failed"
@@ -218,7 +225,7 @@ object Brain {
         includeHistory: Boolean = true
     ): BrainResult {
         val provider = providers[id] ?: return BrainResult.Fail(BrainFailure.NO_KEY, "unknown")
-        val key = ApiKeys.get(id)
+        val key = keyFor(id)
         if (key.isEmpty()) return BrainResult.Fail(BrainFailure.NO_KEY, "missing key")
         val model = modelFor(id)
         return if (provider.gemini) {

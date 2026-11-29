@@ -1868,12 +1868,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     ): Boolean {
         val name = target?.name ?: spokenName
         val app = Messaging.resolve(this, appName)
-        if (target != null && app != null &&
-            Messaging.openChat(this, app, target.number, message)
-        ) {
-            AuditLog.add("sent", "$appName → ${target.name}")
-            speak("Message sent to ${target.name}, sir.")
-            return true
+        // WhatsApp's wa.me link only pre-fills the text; it does not send. Drive
+        // the chat UI so the message is genuinely delivered.
+        if (app?.kind == Messaging.Kind.WHATSAPP) {
+            val ok = performWhatsApp(target?.name ?: name, message, spokenName.ifBlank { name })
+            if (ok) AuditLog.add("sent", "WhatsApp → ${target?.name ?: name}")
+            return ok
+        }
+        if (app?.kind == Messaging.Kind.SMS && target != null) {
+            return sendSmsTo(target.number, message, target.name)
         }
         return performGenericChat(appName, name, message)
     }
