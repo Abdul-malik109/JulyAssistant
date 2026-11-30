@@ -40,10 +40,10 @@ have · **P3** later.
   and the native models are arm64-only.
 - The latest committed batches are `ef96077` (multi-provider brain, Azure voice,
   messaging, profiles, forms, new UI), `1fd1569` (real send paths and the
-  compiled Groq dev key) and `409ea22` (handoff notes). The current batch adds
-  the OpenRouter free-model chain, a Gemini model chain and Sarvam voice.
+  compiled Groq dev key), `409ea22` (handoff notes) and `329266c` (OpenRouter
+  free chain, Gemini model chain, Sarvam voice, Azure removal).
 
-### OpenRouter chain + Sarvam voice (current batch)
+### OpenRouter chain + Sarvam voice (committed `329266c`)
 
 - **OpenRouter free chain (`Brain.kt` + `AppSettings.kt`)**: an editable list of
   free, tool-capable model ids (one per line). Only ids ending in `:free` are
