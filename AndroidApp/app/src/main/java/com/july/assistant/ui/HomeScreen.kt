@@ -185,6 +185,8 @@ fun HomeScreen(
                             when {
                                 settings.brainProvider == id -> "preferred"
                                 brainProvider == Brain.labelFor(id) -> "used last"
+                                id == "openrouter" -> "${Brain.openRouterModels().size} free models"
+                                id == "gemini" -> "${Brain.geminiModels().size} models"
                                 else -> Brain.modelFor(id)
                             },
                             style = MaterialTheme.typography.bodySmall,

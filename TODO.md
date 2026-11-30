@@ -10,10 +10,10 @@ have · **P3** later.
 
 ## Current state (verified in this workspace)
 
-- `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~66 MB).
+- `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~63 MB).
 - `:app:assembleRelease` passes → `app-release-unsigned.apk` (~53 MB) with R8
   shrinking on. It is unsigned unless `AndroidApp/keystore.properties` exists.
-- `:app:testDebugUnitTest` passes → **85 tests**, 0 failures.
+- `:app:testDebugUnitTest` passes → **89 tests**, 0 failures.
   - `ActionPolicyTest` (17): package blocks, password/OTP/PIN pads, click/type risk.
   - `ToolRegistryTest` (9): unique names, required fields exist, schemas valid, risk tiers.
   - `NotificationPolicyTest` (9): OTP/password/bank redaction, false-positive guards.
@@ -28,6 +28,8 @@ have · **P3** later.
     refusal, missing-field queue.
   - `AgentToolsTest` (4): agent tools exist, sending and submitting require
     confirmation, `send_message` requires app+contact+message.
+  - `BrainModelsTest` (4): paid OpenRouter ids are dropped, chains keep order,
+    deduplicate and cap at 8 / 6, and the shipped defaults are free.
   - `ExampleUnitTest` (1).
 - `:app:lintDebug` passes → **0 errors** (warnings are version-suggestion and
   deprecated status-bar colour noise).
@@ -36,11 +38,33 @@ have · **P3** later.
   user's own free keys on the phone.
 - **No runtime test on a physical phone yet.** The only emulator here is x86_64
   and the native models are arm64-only.
-- The latest batches are committed at `ef96077` (multi-provider brain, Azure
-  voice, messaging, profiles, forms, new UI) and `1fd1569` (real send paths and
-  the compiled Groq dev key).
+- The latest committed batches are `ef96077` (multi-provider brain, Azure voice,
+  messaging, profiles, forms, new UI), `1fd1569` (real send paths and the
+  compiled Groq dev key) and `409ea22` (handoff notes). The current batch adds
+  the OpenRouter free-model chain, a Gemini model chain and Sarvam voice.
+
+### OpenRouter chain + Sarvam voice (current batch)
+
+- **OpenRouter free chain (`Brain.kt` + `AppSettings.kt`)**: an editable list of
+  free, tool-capable model ids (one per line). Only ids ending in `:free` are
+  ever sent; the first is the primary and the rest become OpenRouter's `models`
+  fallback array. Settings can refresh the live free list and read the account's
+  daily free-request counter. Default primary is
+  `nvidia/nemotron-3-ultra-550b-a55b:free`.
+- **Gemini model chain**: editable list, default `gemini-2.5-flash`,
+  `gemini-2.5-flash-lite`, `gemini-2.0-flash`; tried in order after OpenRouter.
+  Needs a Google AI Studio key — an OpenRouter key does not authenticate here.
+- **Sarvam voice (`SarvamVoice.kt`)**: `bulbul:v3`, `priya` (English) / `kavya`
+  (Tamil), base64 MP3 playback through MediaPlayer, 2,400-character cap,
+  generation-based cancellation. On 402/429/403/network failure it pauses and
+  the same sentence is spoken by the phone. Replies containing a saved phone,
+  email or address always use the phone voice. Azure was removed.
+
 
 ### Multi-provider brain, Azure voice, forms and new UI (committed `ef96077`)
+
+> Historical note: Azure was removed in the current batch and replaced by Sarvam
+> voice. The rest of this section still describes the shipped architecture.
 
 - **Free multi-provider brain (`Brain.kt` + `BrainPrompts.kt`)**: OpenRouter →
   Gemini → Groq → Cerebras, automatic fallback on 402/429, auth or network
@@ -317,18 +341,23 @@ Then check, in order:
       voice data.
     - Choose **Tamil**; the log should say `Recogniser service=Google`.
     - Say a Tamil command with the cloud on → July answers in Tamil.
-    - In **Settings → Voice**, tap **Tamil sample** repeatedly; confirm one is
-      female and that the choice persists after restarting the service.
+    - In **Settings → Voice**, tap **Next Tamil voice** repeatedly; confirm one
+      is female and that the choice persists after restarting the service.
     - Turn the cloud brain off and say a Tamil command → July must explain that
       Tamil needs a cloud key (not fail silently).
-    - Also confirm the English voice is female via **English sample**.
-15. **Azure neural voice**
-    - Add an Azure Speech key and region in **Settings → Voice**; the status
-      becomes "Ready · ta-IN-PallaviNeural".
-    - Ask for an English reply and a Tamil reply; both must sound natural and
-      female. Turn the phone's data off mid-sentence → the same sentence falls
-      back to the local voice instead of going silent.
-    - Forget the Azure key → July returns to the phone voice.
+    - Also confirm the English voice is female via **Next English voice**.
+15. **Sarvam neural voice**
+    - Add the Sarvam subscription key in **Settings → Voice**; the status becomes
+      "Ready · bulbul:v3 · priya / kavya".
+    - Tap **Sarvam English** and **Sarvam Tamil**; both must sound natural and
+      female. If Tamil is too fast, try another v3 speaker such as `neha`,
+      `ishita` or `suhani` in the speaker field.
+    - Turn mobile data off mid-reply → the same sentence must fall back to the
+      phone voice instead of going silent, and the app must not crash.
+    - Spend the last credit (or temporarily use a wrong key) → the app should
+      say it is using the phone voice, then keep working.
+    - Reply with a saved phone/email/address → confirm the phone voice speaks it
+      (the sentence is not sent to Sarvam).
 16. **Messaging across apps**
     - "message Krishna on WhatsApp saying …" → confirm → correct chat.
     - "send an SMS to Krishna saying …" → confirm → Messages.

@@ -120,11 +120,107 @@ object Brain {
     fun modelFor(id: String): String {
         val s = AppSettings.state.value
         return when (id) {
-            "openrouter" -> s.openRouterModel.ifBlank { DEFAULT_OPENROUTER }
-            "gemini" -> s.geminiModel.ifBlank { DEFAULT_GEMINI }
+            "openrouter" -> openRouterModels().firstOrNull() ?: DEFAULT_OPENROUTER
+            "gemini" -> geminiModels().firstOrNull() ?: DEFAULT_GEMINI
             "groq" -> s.groqModel.ifBlank { DEFAULT_GROQ }
             "cerebras" -> s.cerebrasModel.ifBlank { DEFAULT_CEREBRAS }
             else -> ""
+        }
+    }
+
+    /**
+     * The OpenRouter fallback chain: only `:free` variants are ever used, so a
+     * paid model accidentally pasted into Settings can never spend money.
+     */
+    fun openRouterModels(): List<String> {
+        val parsed = parseOpenRouterModels(AppSettings.state.value.openRouterModels)
+        return parsed.ifEmpty { DEFAULT_OPENROUTER_MODELS }
+    }
+
+    /** Pure parser for the Settings text: paid ids are always discarded. */
+    fun parseOpenRouterModels(raw: String): List<String> = raw
+        .split('\n', ',', ';')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it.endsWith(":free") }
+        .distinct()
+        .take(8)
+
+    /**
+     * Gemini's fallback chain. Unlike OpenRouter there is no `:free` suffix;
+     * the AI Studio free tier is selected by keeping billing disabled there.
+     */
+    fun geminiModels(): List<String> {
+        val parsed = parseGeminiModels(AppSettings.state.value.geminiModels)
+        return parsed.ifEmpty { DEFAULT_GEMINI_MODELS }
+    }
+
+    fun parseGeminiModels(raw: String): List<String> = raw
+        .split('\n', ',', ';')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(6)
+
+    /** Current free, tool-capable OpenRouter models, strongest-known first. */
+    fun fetchFreeModels(): List<String> = withConnection(MODELS_ENDPOINT, null) { root ->
+        val data = root.optJSONArray("data") ?: return@withConnection emptyList()
+        val found = mutableListOf<String>()
+        for (i in 0 until data.length()) {
+            val model = data.optJSONObject(i) ?: continue
+            val id = model.optString("id")
+            if (!id.endsWith(":free")) continue
+            val params = model.optJSONArray("supported_parameters") ?: continue
+            var tools = false
+            for (p in 0 until params.length()) {
+                if (params.optString(p) == "tools") { tools = true; break }
+            }
+            if (tools) found += id
+        }
+        val preferred = DEFAULT_OPENROUTER_MODELS.filter { it in found }
+        preferred + found.filter { it !in preferred }
+    } ?: emptyList()
+
+    data class FreeQuota(val used: Int, val limit: Int, val remaining: Int)
+
+    /** Reads the account's free-model daily counter (no request is spent). */
+    fun freeQuota(): FreeQuota? {
+        val key = keyFor("openrouter")
+        if (key.isEmpty()) return null
+        return withConnection(KEY_ENDPOINT, key) { root ->
+            val info = root.optJSONObject("data")?.optJSONObject("free_model_daily_requests")
+                ?: return@withConnection null
+            FreeQuota(
+                used = info.optInt("used"),
+                limit = info.optInt("limit"),
+                remaining = info.optInt("remaining")
+            )
+        }
+    }
+
+    private fun <T> withConnection(
+        url: String,
+        bearer: String?,
+        parse: (JSONObject) -> T
+    ): T? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 6_000
+            conn.readTimeout = 20_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            if (bearer != null) conn.setRequestProperty("Authorization", "Bearer $bearer")
+            if (conn.responseCode != 200) {
+                Log.w(TAG, "GET $url HTTP ${conn.responseCode}")
+                null
+            } else {
+                parse(JSONObject(conn.inputStream.bufferedReader().readText()))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "GET $url failed", e)
+            null
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -229,10 +325,34 @@ object Brain {
         if (key.isEmpty()) return BrainResult.Fail(BrainFailure.NO_KEY, "missing key")
         val model = modelFor(id)
         return if (provider.gemini) {
-            gemini(provider, key, model, system, userText, includeHistory)
+            geminiChain(provider, key, system, userText, includeHistory)
         } else {
             openAiCompatible(provider, key, model, system, userText, includeHistory)
         }
+    }
+
+    /** Tries each configured Gemini model before giving up on the provider. */
+    private fun geminiChain(
+        provider: Provider,
+        key: String,
+        system: String,
+        userText: String,
+        includeHistory: Boolean
+    ): BrainResult {
+        var last: BrainResult = BrainResult.Fail(BrainFailure.BAD_RESPONSE, "no Gemini model")
+        for (model in geminiModels()) {
+            when (val result = geminiOnce(provider, key, model, system, userText, includeHistory)) {
+                is BrainResult.Ok -> return result
+                is BrainResult.Fail -> {
+                    last = result
+                    if (result.kind == BrainFailure.AUTH ||
+                        result.kind == BrainFailure.NO_KEY ||
+                        result.kind == BrainFailure.NETWORK
+                    ) break
+                }
+            }
+        }
+        return last
     }
 
     /** OpenAI-style providers: OpenRouter, Groq and Cerebras share this path. */
@@ -260,6 +380,15 @@ object Brain {
             .put("max_tokens", 400)
             .put("tool_choice", "auto")
             .put("tools", ToolRegistry.groqJson())
+
+        // OpenRouter can fail over between free models itself. Only `:free`
+        // entries are sent, so a fallback never bills a paid model.
+        if (provider.id == "openrouter") {
+            val chain = openRouterModels()
+            if (chain.size > 1) {
+                body.put("models", JSONArray(chain.drop(1)))
+            }
+        }
 
         var conn: HttpURLConnection? = null
         return try {
@@ -324,7 +453,7 @@ object Brain {
     }
 
     /** Gemini uses its own envelope but the same tool schema. */
-    private fun gemini(
+    private fun geminiOnce(
         provider: Provider,
         key: String,
         model: String,
@@ -427,7 +556,30 @@ object Brain {
     }
 
     const val DEFAULT_OPENROUTER = "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+    /** Curated free, tool-capable OpenRouter models, tried in this order. */
+    val DEFAULT_OPENROUTER_MODELS = listOf(
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "baidu/ernie-5.5-flash-preview:free",
+        "nvidia/nemotron-3.5-lightning:free",
+        "particle-ai/particle-1:free",
+        "liquid/lfm-3-1.7b:free"
+    )
+
+    private const val MODELS_ENDPOINT = "https://openrouter.ai/api/v1/models"
+    private const val KEY_ENDPOINT = "https://openrouter.ai/api/v1/key"
+
     const val DEFAULT_GEMINI = "gemini-2.5-flash"
+
+    /** Free AI Studio models, tried in this order. */
+    val DEFAULT_GEMINI_MODELS = listOf(
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash"
+    )
     const val DEFAULT_GROQ = "openai/gpt-oss-120b"
     const val DEFAULT_CEREBRAS = "llama-3.3-70b"
 }

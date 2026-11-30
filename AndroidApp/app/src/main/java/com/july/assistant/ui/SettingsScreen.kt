@@ -39,7 +39,7 @@ import com.july.assistant.Brain
 import com.july.assistant.BrainState
 import com.july.assistant.BuildConfig
 import com.july.assistant.CrashLog
-import com.july.assistant.NeuralVoice
+import com.july.assistant.SarvamVoice
 import com.july.assistant.ProtectedApps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -114,20 +114,10 @@ fun SettingsScreen(
         }
 
         item {
-            ProviderCard(
-                id = "openrouter",
-                title = "OpenRouter (recommended)",
-                model = settings.openRouterModel,
-                onModel = { value -> AppSettings.update { it.copy(openRouterModel = value) } }
-            )
+            OpenRouterCard()
         }
         item {
-            ProviderCard(
-                id = "gemini",
-                title = "Google Gemini",
-                model = settings.geminiModel,
-                onModel = { value -> AppSettings.update { it.copy(geminiModel = value) } }
-            )
+            GeminiCard()
         }
         item {
             ProviderCard(
@@ -150,49 +140,74 @@ fun SettingsScreen(
         item {
             SectionCard(
                 title = "Voice",
-                subtitle = "Female Indian English and Tamil. Azure sounds human; the phone voice " +
-                    "is the offline fallback."
+                subtitle = "Natural female Indian English and Tamil from Sarvam. If the " +
+                    "credits run out, July switches to the phone's female voice automatically."
             ) {
                 SettingSwitch(
                     title = "Natural female voice",
-                    subtitle = "Prefer the best female voice installed on the phone.",
+                    subtitle = "Prefer the best female voice installed on the phone for the fallback.",
                     checked = settings.naturalVoice,
                     onChange = { on -> AppSettings.update { it.copy(naturalVoice = on) } }
                 )
                 SettingSwitch(
-                    title = "Azure neural voice",
-                    subtitle = "Free tier: about 500k characters a month. Needs a key and region.",
-                    checked = settings.azureTtsEnabled,
-                    onChange = { on -> AppSettings.update { it.copy(azureTtsEnabled = on) } }
+                    title = "Sarvam neural voice",
+                    subtitle = "bulbul:v3. The signup credit is one-time, so the phone voice is the safety net.",
+                    checked = settings.sarvamTtsEnabled,
+                    onChange = { on -> AppSettings.update { it.copy(sarvamTtsEnabled = on) } }
                 )
-                AzureKeyRow()
-                OutlinedTextField(
-                    value = settings.azureRegion,
-                    onValueChange = { value ->
-                        AppSettings.update { it.copy(azureRegion = value.trim()) }
-                    },
-                    label = { Text("Azure region (e.g. centralindia)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                SarvamKeyRow()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = settings.sarvamVoiceEnglish,
+                        onValueChange = { value ->
+                            AppSettings.update { it.copy(sarvamVoiceEnglish = value.trim()) }
+                        },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("English speaker") },
+                        placeholder = { Text("priya", style = MaterialTheme.typography.bodySmall) }
+                    )
+                    OutlinedTextField(
+                        value = settings.sarvamVoiceTamil,
+                        onValueChange = { value ->
+                            AppSettings.update { it.copy(sarvamVoiceTamil = value.trim()) }
+                        },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("Tamil speaker") },
+                        placeholder = { Text("kavya", style = MaterialTheme.typography.bodySmall) }
+                    )
+                }
                 Text(
-                    "Voices: ${NeuralVoice.englishVoice()} · ${NeuralVoice.tamilVoice()}",
+                    "Voices: ${SarvamVoice.englishVoice()} · ${SarvamVoice.tamilVoice()}. " +
+                        "Sarvam v3 names are lowercase and case-sensitive.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    NeuralVoice.status(),
+                    SarvamVoice.status(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (NeuralVoice.configured()) MaterialTheme.colorScheme.secondary
+                    color = if (SarvamVoice.ready()) MaterialTheme.colorScheme.secondary
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { testVoice(context, "en") }) { Text("English sample") }
-                    OutlinedButton(onClick = { testVoice(context, "ta") }) { Text("Tamil sample") }
+                    OutlinedButton(onClick = { testSarvam(context, "en") }) { Text("Sarvam English") }
+                    OutlinedButton(onClick = { testSarvam(context, "ta") }) { Text("Sarvam Tamil") }
                 }
                 Text(
-                    "Each tap hears the next installed phone voice and saves it. " +
-                        "Azure is used automatically when configured.",
+                    "Replies that contain a saved phone number, email or address are always " +
+                        "spoken by the phone, so they are never sent to Sarvam.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SectionLabel("Phone fallback voice")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { testVoice(context, "en") }) { Text("Next English voice") }
+                    OutlinedButton(onClick = { testVoice(context, "ta") }) { Text("Next Tamil voice") }
+                }
+                Text(
+                    "Each tap hears and saves the next installed phone voice. Install " +
+                        "English (India) and Tamil data in Speech Services by Google.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -358,7 +373,8 @@ fun SettingsScreen(
                     "Command text → cloud provider only when the cloud brain is on.",
                     "Profile values → never sent to any model.",
                     "Microphone audio → only the phone's speech recogniser.",
-                    "Voice output → the sentence being spoken, to Azure if enabled."
+                    "Voice output → the sentence being spoken, to Sarvam if enabled.",
+                    "Replies with saved phone/email/address → phone voice only."
                 ).forEach { line ->
                     Text("•  $line", style = MaterialTheme.typography.bodySmall)
                 }
@@ -418,6 +434,259 @@ private fun ProviderChip(id: String, label: String, selected: String) {
     } else {
         OutlinedButton(onClick = { AppSettings.update { it.copy(brainProvider = id) } }) {
             Text(label, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun OpenRouterCard() {
+    val spec = ApiKeys.spec("openrouter")
+    val settings by AppSettings.state.collectAsState()
+    var keyInput by remember { mutableStateOf("") }
+    var models by remember { mutableStateOf(settings.openRouterModels) }
+    var message by remember { mutableStateOf("") }
+    var quota by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(ApiKeys.has("openrouter")) }
+    val scope = rememberCoroutineScope()
+
+    SectionCard(
+        title = "OpenRouter (recommended)",
+        subtitle = "One free key, then a chain of free models. Key status: " +
+            ApiKeys.source("openrouter")
+    ) {
+        OutlinedTextField(
+            value = keyInput,
+            onValueChange = { keyInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            label = { Text(spec?.label ?: "OpenRouter API key") },
+            placeholder = {
+                Text(spec?.hint ?: "sk-or-v1-…", style = MaterialTheme.typography.bodySmall)
+            }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                message = when {
+                    keyInput.isBlank() -> "Paste a key first."
+                    ApiKeys.save("openrouter", keyInput) -> {
+                        keyInput = ""
+                        saved = true
+                        "Key saved encrypted on this phone."
+                    }
+                    else -> "Could not save the key."
+                }
+            }) { Text("Save key") }
+            OutlinedButton(onClick = {
+                ApiKeys.clear("openrouter")
+                saved = false
+                quota = ""
+                message = "Key forgotten."
+            }) { Text("Forget") }
+            OutlinedButton(
+                onClick = {
+                    testing = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { Brain.probe("openrouter") }
+                        message = result
+                        testing = false
+                    }
+                },
+                enabled = !testing
+            ) { Text(if (testing) "Testing…" else "Test") }
+        }
+
+        SectionLabel("Free model chain")
+        OutlinedTextField(
+            value = models,
+            onValueChange = {
+                models = it
+                message = ""
+            },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 4,
+            label = { Text("One model id per line, tried in order") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                val free = models.split('\n', ',', ';')
+                    .map { it.trim() }
+                    .filter { it.endsWith(":free") }
+                    .distinct()
+                AppSettings.update { it.copy(openRouterModels = models) }
+                models = models
+                message = if (free.isEmpty()) {
+                    "No :free model ids found. Add at least one."
+                } else {
+                    "Saved ${free.size} free models. Paid ids are ignored automatically."
+                }
+            }) { Text("Save models") }
+            OutlinedButton(
+                onClick = {
+                    refreshing = true
+                    scope.launch {
+                        val found = withContext(Dispatchers.IO) { Brain.fetchFreeModels() }
+                        if (found.isEmpty()) {
+                            message = "Could not load the free model list. Check the connection."
+                        } else {
+                            models = found.joinToString("\n")
+                            AppSettings.update { it.copy(openRouterModels = models) }
+                            message = "Loaded ${found.size} free, tool-capable models."
+                        }
+                        refreshing = false
+                    }
+                },
+                enabled = !refreshing
+            ) { Text(if (refreshing) "Refreshing…" else "Refresh free models") }
+        }
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    val q = withContext(Dispatchers.IO) { Brain.freeQuota() }
+                    quota = if (q == null) {
+                        "Could not read the quota. Check the key and connection."
+                    } else {
+                        "Free requests today: ${q.remaining} left of ${q.limit} " +
+                            "(${q.used} used). Resets at 00:00 UTC."
+                    }
+                }
+            }
+        ) { Text("Check free quota") }
+        Text(
+            "OpenRouter's free tier is about 50 requests a day for the whole account. " +
+                "Extra free models keep July working when one model is busy or retired; " +
+                "they do not raise the daily cap. Only ids ending in :free are ever sent, " +
+                "so July cannot spend money.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (quota.isNotBlank()) {
+            Text(
+                quota,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        }
+        if (message.isNotBlank()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (message.contains("Connected") || message.contains("saved") ||
+                    message.contains("Saved") || message.contains("Loaded")
+                ) MaterialTheme.colorScheme.secondary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (saved) {
+            Text(
+                "Free requests are counted per day; July spends one only when you speak.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeminiCard() {
+    val spec = ApiKeys.spec("gemini")
+    val settings by AppSettings.state.collectAsState()
+    var keyInput by remember { mutableStateOf("") }
+    var models by remember { mutableStateOf(settings.geminiModels) }
+    var message by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(ApiKeys.has("gemini")) }
+    val scope = rememberCoroutineScope()
+
+    SectionCard(
+        title = "Google Gemini (fallback)",
+        subtitle = "A free Google AI Studio key. OpenRouter keys do not work here. " +
+            "July uses Gemini only after OpenRouter fails."
+    ) {
+        OutlinedTextField(
+            value = keyInput,
+            onValueChange = { keyInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            label = { Text(spec?.label ?: "Google AI Studio key") },
+            placeholder = { Text(spec?.hint ?: "AIza…", style = MaterialTheme.typography.bodySmall) }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                message = when {
+                    keyInput.isBlank() -> "Paste a key first."
+                    ApiKeys.save("gemini", keyInput) -> {
+                        keyInput = ""
+                        saved = true
+                        "Key saved encrypted on this phone."
+                    }
+                    else -> "Could not save the key."
+                }
+            }) { Text("Save key") }
+            OutlinedButton(onClick = {
+                ApiKeys.clear("gemini")
+                saved = false
+                message = "Key forgotten."
+            }) { Text("Forget") }
+            OutlinedButton(
+                onClick = {
+                    testing = true
+                    scope.launch {
+                        message = withContext(Dispatchers.IO) { Brain.probe("gemini") }
+                        testing = false
+                    }
+                },
+                enabled = !testing
+            ) { Text(if (testing) "Testing…" else "Test") }
+        }
+
+        SectionLabel("Gemini model chain")
+        OutlinedTextField(
+            value = models,
+            onValueChange = {
+                models = it
+                message = ""
+            },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 3,
+            label = { Text("One model id per line, tried in order") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        Button(onClick = {
+            val ids = models.split('\n', ',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+            AppSettings.update { it.copy(geminiModels = models) }
+            message = if (ids.isEmpty()) {
+                "Add at least one Gemini model id."
+            } else {
+                "Saved ${ids.size} Gemini models."
+            }
+        }) { Text("Save models") }
+        Text(
+            "Defaults: gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash. " +
+                "Keep billing disabled in Google AI Studio — that is what keeps this free.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (message.isNotBlank()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (message.contains("Connected") || message.contains("saved") ||
+                    message.contains("Saved")
+                ) MaterialTheme.colorScheme.secondary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (saved) {
+            Text(
+                "Free AI Studio quota is separate from OpenRouter's daily limit.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -507,35 +776,43 @@ private fun ProviderCard(
 }
 
 @Composable
-private fun AzureKeyRow() {
+private fun SarvamKeyRow() {
     var keyInput by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    SectionCard(title = "Azure speech key") {
+    SectionCard(title = "Sarvam API key") {
         OutlinedTextField(
             value = keyInput,
             onValueChange = { keyInput = it },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
-            label = { Text("Azure speech key") },
-            placeholder = { Text("From the Azure portal", style = MaterialTheme.typography.bodySmall) }
+            label = { Text("Sarvam subscription key") },
+            placeholder = { Text("From dashboard.sarvam.ai", style = MaterialTheme.typography.bodySmall) }
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 message = when {
                     keyInput.isBlank() -> "Paste the key first."
-                    ApiKeys.save("azure", keyInput) -> {
+                    ApiKeys.save("sarvam", keyInput) -> {
                         keyInput = ""
-                        "Saved. Add the region below."
+                        SarvamVoice.reset()
+                        "Saved encrypted on this phone."
                     }
                     else -> "Could not save the key."
                 }
             }) { Text("Save") }
             OutlinedButton(onClick = {
-                ApiKeys.clear("azure")
-                message = "Azure key forgotten."
+                ApiKeys.clear("sarvam")
+                SarvamVoice.reset()
+                message = "Sarvam key forgotten."
             }) { Text("Forget") }
         }
+        Text(
+            "Signup credit is one-time (₹100, never expires). July also falls back " +
+                "to the phone voice when credits, network or the daily limit run out.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         if (message.isNotBlank()) {
             Text(
                 message,
@@ -581,6 +858,16 @@ private fun testVoice(context: Context, lang: String) {
         context.startService(
             Intent(context, AssistantService::class.java)
                 .setAction(AssistantService.ACTION_TEST_VOICE)
+                .putExtra(AssistantService.EXTRA_VOICE_LANG, lang)
+        )
+    }
+}
+
+private fun testSarvam(context: Context, lang: String) {
+    runCatching {
+        context.startService(
+            Intent(context, AssistantService::class.java)
+                .setAction(AssistantService.ACTION_TEST_SARVAM)
                 .putExtra(AssistantService.EXTRA_VOICE_LANG, lang)
         )
     }

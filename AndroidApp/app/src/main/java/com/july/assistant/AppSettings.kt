@@ -34,16 +34,15 @@ data class Settings(
     // ---- brain ----
     /** "auto" or one of openrouter / gemini / groq / cerebras. */
     val brainProvider: String = "auto",
-    val openRouterModel: String = Brain.DEFAULT_OPENROUTER,
-    val geminiModel: String = Brain.DEFAULT_GEMINI,
+    val openRouterModels: String = Brain.DEFAULT_OPENROUTER_MODELS.joinToString("\n"),
+    val geminiModels: String = Brain.DEFAULT_GEMINI_MODELS.joinToString("\n"),
     val groqModel: String = Brain.DEFAULT_GROQ,
     val cerebrasModel: String = Brain.DEFAULT_CEREBRAS,
 
-    // ---- Azure neural voice (optional, free tier) ----
-    val azureTtsEnabled: Boolean = true,
-    val azureRegion: String = "",
-    val azureVoiceEnglish: String = "en-IN-NeerjaNeural",
-    val azureVoiceTamil: String = "ta-IN-PallaviNeural"
+    // ---- Sarvam neural voice (free signup credits, then phone TTS) ----
+    val sarvamTtsEnabled: Boolean = true,
+    val sarvamVoiceEnglish: String = "priya",
+    val sarvamVoiceTamil: String = "kavya"
 )
 
 object AppSettings {
@@ -79,19 +78,18 @@ object AppSettings {
             listenOnlyScreenOn = p.getBoolean("screen_on_only", false),
             onboarded = p.getBoolean("onboarded", false),
             brainProvider = p.getString("brain_provider", "auto") ?: "auto",
-            openRouterModel = p.getString("openrouter_model", Brain.DEFAULT_OPENROUTER)
-                ?: Brain.DEFAULT_OPENROUTER,
-            geminiModel = p.getString("gemini_model", Brain.DEFAULT_GEMINI)
-                ?: Brain.DEFAULT_GEMINI,
+            openRouterModels = p.getString("openrouter_models", null)
+                ?: p.getString("openrouter_model", "")?.takeIf { it.isNotBlank() }
+                ?: Brain.DEFAULT_OPENROUTER_MODELS.joinToString("\n"),
+            geminiModels = p.getString("gemini_models", null)
+                ?: p.getString("gemini_model", "")?.takeIf { it.isNotBlank() }
+                ?: Brain.DEFAULT_GEMINI_MODELS.joinToString("\n"),
             groqModel = p.getString("groq_model", Brain.DEFAULT_GROQ) ?: Brain.DEFAULT_GROQ,
             cerebrasModel = p.getString("cerebras_model", Brain.DEFAULT_CEREBRAS)
                 ?: Brain.DEFAULT_CEREBRAS,
-            azureTtsEnabled = p.getBoolean("azure_tts", true),
-            azureRegion = p.getString("azure_region", "") ?: "",
-            azureVoiceEnglish = p.getString("azure_voice_en", "en-IN-NeerjaNeural")
-                ?: "en-IN-NeerjaNeural",
-            azureVoiceTamil = p.getString("azure_voice_ta", "ta-IN-PallaviNeural")
-                ?: "ta-IN-PallaviNeural"
+            sarvamTtsEnabled = p.getBoolean("sarvam_tts", true),
+            sarvamVoiceEnglish = p.getString("sarvam_voice_en", "priya") ?: "priya",
+            sarvamVoiceTamil = p.getString("sarvam_voice_ta", "kavya") ?: "kavya"
         )
     }
 
@@ -114,14 +112,13 @@ object AppSettings {
             .putBoolean("screen_on_only", next.listenOnlyScreenOn)
             .putBoolean("onboarded", next.onboarded)
             .putString("brain_provider", next.brainProvider)
-            .putString("openrouter_model", next.openRouterModel)
-            .putString("gemini_model", next.geminiModel)
+            .putString("openrouter_models", next.openRouterModels)
+            .putString("gemini_models", next.geminiModels)
             .putString("groq_model", next.groqModel)
             .putString("cerebras_model", next.cerebrasModel)
-            .putBoolean("azure_tts", next.azureTtsEnabled)
-            .putString("azure_region", next.azureRegion)
-            .putString("azure_voice_en", next.azureVoiceEnglish)
-            .putString("azure_voice_ta", next.azureVoiceTamil)
+            .putBoolean("sarvam_tts", next.sarvamTtsEnabled)
+            .putString("sarvam_voice_en", next.sarvamVoiceEnglish)
+            .putString("sarvam_voice_ta", next.sarvamVoiceTamil)
             .apply()
         _state.value = next
     }

@@ -200,6 +200,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             val lang = intent.getStringExtra(EXTRA_VOICE_LANG) ?: "en"
             main.postDelayed({ cycleAndSpeakVoice(lang) }, 300)
         }
+        if (intent?.action == ACTION_TEST_SARVAM) {
+            val lang = intent.getStringExtra(EXTRA_VOICE_LANG) ?: "en"
+            val sample = if (lang == "ta") {
+                "வணக்கம் சார். நான் ஜூலை. இது என் குரல்."
+            } else {
+                "Very well, sir. This is the Sarvam voice."
+            }
+            main.postDelayed({ speak(sample, force = true) }, 300)
+        }
         return START_NOT_STICKY
     }
 
@@ -240,7 +249,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         formSession = null
         queuedSteps.clear()
         Brain.reset()
-        NeuralVoice.stop()
+        SarvamVoice.stop()
         confirmationJob?.cancel()
         awakeJob?.cancel()
         abandonAudioFocus()
@@ -432,6 +441,30 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun containsTamil(text: String): Boolean =
         text.any { it.code in 0x0B80..0x0BFF }
 
+    /**
+     * True when a spoken reply contains a saved personal value. Those replies are
+     * deliberately kept on the phone's TTS instead of being sent to Sarvam.
+     */
+    private fun mentionsSavedSecret(text: String): Boolean {
+        val lower = text.lowercase(Locale.US)
+        val digits = text.filter { it.isDigit() }
+        for (profile in Profiles.all()) {
+            for ((key, value) in profile.fields()) {
+                if (key.equals("name", ignoreCase = true)) continue
+                val clean = value.trim()
+                if (clean.length < 4) continue
+                if (lower.contains(clean.lowercase(Locale.US))) return true
+                if (key.contains("phone", ignoreCase = true) ||
+                    key.contains("mobile", ignoreCase = true)
+                ) {
+                    val wanted = clean.filter { it.isDigit() }
+                    if (wanted.length >= 4 && digits.contains(wanted)) return true
+                }
+            }
+        }
+        return false
+    }
+
     /** "Next voice" in the UI: saves the next installed voice and speaks a sample. */
     private fun cycleAndSpeakVoice(lang: String, attempt: Int = 0) {
         val tamil = lang == "ta"
@@ -534,7 +567,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return
         }
         AuditLog.add("july", text)
-        if (!ttsReady && !NeuralVoice.configured()) {
+        if (!ttsReady && !SarvamVoice.configured()) {
             then?.invoke()
             return
         }
@@ -551,13 +584,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         val spoken = if (settings.briefReplies) shorten(text) else text
 
-        // Prefer the natural Azure voice when the user configured it. On any
+        // Prefer the natural Sarvam voice when the user configured it. On any
         // failure the same sentence is spoken with the phone's own engine.
-        if (settings.azureTtsEnabled && NeuralVoice.configured()) {
+        // A reply that contains a saved phone/email/address stays local.
+        val canUseSarvam = settings.sarvamTtsEnabled && SarvamVoice.ready() &&
+            !mentionsSavedSecret(spoken)
+        if (canUseSarvam) {
             requestAudioFocus()
             isSpeaking = true
             onSpeechDone = then
-            val started = NeuralVoice.speak(
+            val started = SarvamVoice.speak(
                 this,
                 spoken,
                 tamil,
@@ -573,7 +609,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         speakLocally(spoken)
     }
 
-    /** The Android engine path, also used when Azure synthesis fails. */
+    /** The Android engine path, also used when Sarvam synthesis fails. */
     private fun speakLocally(spoken: String) {
         if (!ttsReady) {
             val cb = onSpeechDone
@@ -582,7 +618,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             cb?.invoke()
             return
         }
-        NeuralVoice.stop()
+        SarvamVoice.stop()
         isSpeaking = true
         tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "JulyTTS")
     }
@@ -2797,6 +2833,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_CONFIRM = "com.july.assistant.CONFIRM"
         const val ACTION_CANCEL = "com.july.assistant.CANCEL"
         const val ACTION_TEST_VOICE = "com.july.assistant.TEST_VOICE"
+        const val ACTION_TEST_SARVAM = "com.july.assistant.TEST_SARVAM"
         const val EXTRA_VOICE_LANG = "voice_lang"
 
         // Female-voice hints. Google sometimes appends "#female_1"; Samsung
