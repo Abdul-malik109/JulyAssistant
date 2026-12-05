@@ -10,6 +10,8 @@
     <!-- phone calls and contact lookup for the call_contact tool -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- optional ranking hint for contact resolution; denied is fully supported -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <!-- SMS tool: sending asks first; reading skips codes and bank alerts -->
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
@@ -19,6 +21,7 @@
         tools:ignore="QueryAllPackagesPermission" />
     <!-- only for the Groq intent brain; no other traffic leaves the phone -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- lets July hand alarms/timers to the system Clock app -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 

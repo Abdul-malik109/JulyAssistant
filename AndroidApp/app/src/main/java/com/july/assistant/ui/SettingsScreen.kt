@@ -39,7 +39,8 @@ import com.july.assistant.Brain
 import com.july.assistant.BrainState
 import com.july.assistant.BuildConfig
 import com.july.assistant.CrashLog
-import com.july.assistant.SarvamVoice
+import com.july.assistant.GroqStt
+import com.july.assistant.VoiceOutput
 import com.july.assistant.ProtectedApps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -96,12 +97,8 @@ fun SettingsScreen(
                 SectionLabel("Preferred provider")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ProviderChip("auto", "Auto", settings.brainProvider)
-                    ProviderChip("openrouter", "OpenRouter", settings.brainProvider)
-                    ProviderChip("gemini", "Gemini", settings.brainProvider)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ProviderChip("groq", "Groq", settings.brainProvider)
-                    ProviderChip("cerebras", "Cerebras", settings.brainProvider)
+                    ProviderChip("gemini", "Gemini", settings.brainProvider)
                 }
                 if (brainError.isNotBlank()) {
                     Text(
@@ -114,91 +111,46 @@ fun SettingsScreen(
         }
 
         item {
-            OpenRouterCard()
+            GroqCard()
         }
         item {
             GeminiCard()
-        }
-        item {
-            ProviderCard(
-                id = "groq",
-                title = "Groq",
-                model = settings.groqModel,
-                onModel = { value -> AppSettings.update { it.copy(groqModel = value) } }
-            )
-        }
-        item {
-            ProviderCard(
-                id = "cerebras",
-                title = "Cerebras",
-                model = settings.cerebrasModel,
-                onModel = { value -> AppSettings.update { it.copy(cerebrasModel = value) } }
-            )
         }
 
         // ---------------------------------------------------------------- voice
         item {
             SectionCard(
                 title = "Voice",
-                subtitle = "Natural female Indian English and Tamil from Sarvam. If the " +
-                    "credits run out, July switches to the phone's female voice automatically."
+                subtitle = "A natural female Indian English and Tamil voice, generated on the " +
+                    "phone. If the offline model is missing, July falls back to the best " +
+                    "female voice installed on the phone."
             ) {
                 SettingSwitch(
-                    title = "Natural female voice",
-                    subtitle = "Prefer the best female voice installed on the phone for the fallback.",
-                    checked = settings.naturalVoice,
-                    onChange = { on -> AppSettings.update { it.copy(naturalVoice = on) } }
-                )
-                SettingSwitch(
-                    title = "Sarvam neural voice",
-                    subtitle = "bulbul:v3. The signup credit is one-time, so the phone voice is the safety net.",
-                    checked = settings.sarvamTtsEnabled,
-                    onChange = { on -> AppSettings.update { it.copy(sarvamTtsEnabled = on) } }
-                )
-                SarvamKeyRow()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = settings.sarvamVoiceEnglish,
-                        onValueChange = { value ->
-                            AppSettings.update { it.copy(sarvamVoiceEnglish = value.trim()) }
-                        },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = { Text("English speaker") },
-                        placeholder = { Text("priya", style = MaterialTheme.typography.bodySmall) }
-                    )
-                    OutlinedTextField(
-                        value = settings.sarvamVoiceTamil,
-                        onValueChange = { value ->
-                            AppSettings.update { it.copy(sarvamVoiceTamil = value.trim()) }
-                        },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = { Text("Tamil speaker") },
-                        placeholder = { Text("kavya", style = MaterialTheme.typography.bodySmall) }
-                    )
-                }
-                Text(
-                    "Voices: ${SarvamVoice.englishVoice()} · ${SarvamVoice.tamilVoice()}. " +
-                        "Sarvam v3 names are lowercase and case-sensitive.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    title = "On-device neural voice",
+                    subtitle = "Sherpa-ONNX VITS, English (India) and Tamil. No network, no quota.",
+                    checked = settings.offlineVoice,
+                    onChange = { on -> AppSettings.update { it.copy(offlineVoice = on) } }
                 )
                 Text(
-                    SarvamVoice.status(),
+                    VoiceOutput.status(context),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (SarvamVoice.ready()) MaterialTheme.colorScheme.secondary
+                    color = if (VoiceOutput.engineAvailable())
+                        MaterialTheme.colorScheme.secondary
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { testSarvam(context, "en") }) { Text("Sarvam English") }
-                    OutlinedButton(onClick = { testSarvam(context, "ta") }) { Text("Sarvam Tamil") }
+                    OutlinedButton(onClick = { testLocalVoice(context, "en") }) {
+                        Text("Test English")
+                    }
+                    OutlinedButton(onClick = { testLocalVoice(context, "ta") }) {
+                        Text("Test Tamil")
+                    }
                 }
-                Text(
-                    "Replies that contain a saved phone number, email or address are always " +
-                        "spoken by the phone, so they are never sent to Sarvam.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                SettingSwitch(
+                    title = "Natural phone voice",
+                    subtitle = "Prefer the best female voice installed on the phone for the fallback.",
+                    checked = settings.naturalVoice,
+                    onChange = { on -> AppSettings.update { it.copy(naturalVoice = on) } }
                 )
                 SectionLabel("Phone fallback voice")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -211,6 +163,12 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Text(
+                    "To enable the offline voice, copy the Sherpa-ONNX AAR to app/libs and a " +
+                        "VITS model to files/tts_models/en_IN and ta_IN (model.onnx + tokens.txt).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -218,8 +176,21 @@ fun SettingsScreen(
         item {
             SectionCard(title = "Speech recognition") {
                 SettingSwitch(
+                    title = "Groq Whisper",
+                    subtitle = "whisper-large-v3-turbo: the best Indian-accent and Tanglish accuracy. " +
+                        "Uses the Groq key and works only online.",
+                    checked = settings.groqWhisperStt,
+                    onChange = { on -> AppSettings.update { it.copy(groqWhisperStt = on) } }
+                )
+                Text(
+                    GroqStt.status(context),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (GroqStt.ready(context)) MaterialTheme.colorScheme.secondary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SettingSwitch(
                     title = "Phone speech recognition",
-                    subtitle = "Better with Indian accents and Tamil. Falls back to July's offline model.",
+                    subtitle = "Fallback when Whisper is off or offline. Then July's bundled model.",
                     checked = settings.useSystemSpeech,
                     onChange = { on -> AppSettings.update { it.copy(useSystemSpeech = on) } }
                 )
@@ -372,9 +343,9 @@ fun SettingsScreen(
                 listOf(
                     "Command text → cloud provider only when the cloud brain is on.",
                     "Profile values → never sent to any model.",
-                    "Microphone audio → only the phone's speech recogniser.",
-                    "Voice output → the sentence being spoken, to Sarvam if enabled.",
-                    "Replies with saved phone/email/address → phone voice only."
+                    "Microphone audio → Groq Whisper when the key and network are available; otherwise the phone.",
+                    "Voice output → generated on the device; the phone voice is the local fallback.",
+                    "Replies with saved phone/email/address → never sent to a cloud voice."
                 ).forEach { line ->
                     Text("•  $line", style = MaterialTheme.typography.bodySmall)
                 }
@@ -439,22 +410,20 @@ private fun ProviderChip(id: String, label: String, selected: String) {
 }
 
 @Composable
-private fun OpenRouterCard() {
-    val spec = ApiKeys.spec("openrouter")
+private fun GroqCard() {
+    val spec = ApiKeys.spec("groq")
     val settings by AppSettings.state.collectAsState()
     var keyInput by remember { mutableStateOf("") }
-    var models by remember { mutableStateOf(settings.openRouterModels) }
+    var models by remember { mutableStateOf(settings.groqModels) }
     var message by remember { mutableStateOf("") }
-    var quota by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
-    var refreshing by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(ApiKeys.has("openrouter")) }
+    var saved by remember { mutableStateOf(ApiKeys.has("groq")) }
     val scope = rememberCoroutineScope()
 
     SectionCard(
-        title = "OpenRouter (recommended)",
-        subtitle = "One free key, then a chain of free models. Key status: " +
-            ApiKeys.source("openrouter")
+        title = "Groq (primary brain and Whisper)",
+        subtitle = "One free key powers both the brain and speech recognition. Key status: " +
+            ApiKeys.source("groq")
     ) {
         OutlinedTextField(
             value = keyInput,
@@ -462,16 +431,14 @@ private fun OpenRouterCard() {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
-            label = { Text(spec?.label ?: "OpenRouter API key") },
-            placeholder = {
-                Text(spec?.hint ?: "sk-or-v1-…", style = MaterialTheme.typography.bodySmall)
-            }
+            label = { Text(spec?.label ?: "Groq API key") },
+            placeholder = { Text(spec?.hint ?: "gsk_…", style = MaterialTheme.typography.bodySmall) }
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 message = when {
                     keyInput.isBlank() -> "Paste a key first."
-                    ApiKeys.save("openrouter", keyInput) -> {
+                    ApiKeys.save("groq", keyInput) -> {
                         keyInput = ""
                         saved = true
                         "Key saved encrypted on this phone."
@@ -480,17 +447,15 @@ private fun OpenRouterCard() {
                 }
             }) { Text("Save key") }
             OutlinedButton(onClick = {
-                ApiKeys.clear("openrouter")
+                ApiKeys.clear("groq")
                 saved = false
-                quota = ""
                 message = "Key forgotten."
             }) { Text("Forget") }
             OutlinedButton(
                 onClick = {
                     testing = true
                     scope.launch {
-                        val result = withContext(Dispatchers.IO) { Brain.probe("openrouter") }
-                        message = result
+                        message = withContext(Dispatchers.IO) { Brain.probe("groq") }
                         testing = false
                     }
                 },
@@ -498,7 +463,7 @@ private fun OpenRouterCard() {
             ) { Text(if (testing) "Testing…" else "Test") }
         }
 
-        SectionLabel("Free model chain")
+        SectionLabel("Model chain")
         OutlinedTextField(
             value = models,
             onValueChange = {
@@ -506,83 +471,38 @@ private fun OpenRouterCard() {
                 message = ""
             },
             modifier = Modifier.fillMaxWidth(),
-            minLines = 4,
+            minLines = 2,
             label = { Text("One model id per line, tried in order") },
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                val free = models.split('\n', ',', ';')
-                    .map { it.trim() }
-                    .filter { it.endsWith(":free") }
-                    .distinct()
-                AppSettings.update { it.copy(openRouterModels = models) }
-                models = models
-                message = if (free.isEmpty()) {
-                    "No :free model ids found. Add at least one."
-                } else {
-                    "Saved ${free.size} free models. Paid ids are ignored automatically."
-                }
-            }) { Text("Save models") }
-            OutlinedButton(
-                onClick = {
-                    refreshing = true
-                    scope.launch {
-                        val found = withContext(Dispatchers.IO) { Brain.fetchFreeModels() }
-                        if (found.isEmpty()) {
-                            message = "Could not load the free model list. Check the connection."
-                        } else {
-                            models = found.joinToString("\n")
-                            AppSettings.update { it.copy(openRouterModels = models) }
-                            message = "Loaded ${found.size} free, tool-capable models."
-                        }
-                        refreshing = false
-                    }
-                },
-                enabled = !refreshing
-            ) { Text(if (refreshing) "Refreshing…" else "Refresh free models") }
-        }
-        OutlinedButton(
-            onClick = {
-                scope.launch {
-                    val q = withContext(Dispatchers.IO) { Brain.freeQuota() }
-                    quota = if (q == null) {
-                        "Could not read the quota. Check the key and connection."
-                    } else {
-                        "Free requests today: ${q.remaining} left of ${q.limit} " +
-                            "(${q.used} used). Resets at 00:00 UTC."
-                    }
-                }
+        Button(onClick = {
+            val ids = models.split('\n', ',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+            AppSettings.update { it.copy(groqModels = models) }
+            message = if (ids.isEmpty()) {
+                "Add at least one Groq model id."
+            } else {
+                "Saved ${ids.size} Groq models."
             }
-        ) { Text("Check free quota") }
+        }) { Text("Save models") }
         Text(
-            "OpenRouter's free tier is about 50 requests a day for the whole account. " +
-                "Extra free models keep July working when one model is busy or retired; " +
-                "they do not raise the daily cap. Only ids ending in :free are ever sent, " +
-                "so July cannot spend money.",
+            "Defaults: qwen/qwen3.8-27b, then openai/gpt-oss-120b. Groq's free tier is separate " +
+                "from Gemini's, so July almost never runs out.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        if (quota.isNotBlank()) {
-            Text(
-                quota,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary
-            )
-        }
         if (message.isNotBlank()) {
             Text(
                 message,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (message.contains("Connected") || message.contains("saved") ||
-                    message.contains("Saved") || message.contains("Loaded")
+                    message.contains("Saved")
                 ) MaterialTheme.colorScheme.secondary
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (saved) {
             Text(
-                "Free requests are counted per day; July spends one only when you speak.",
+                "Groq is tried first; Gemini and then the on-device brain are the fallbacks.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -603,8 +523,8 @@ private fun GeminiCard() {
 
     SectionCard(
         title = "Google Gemini (fallback)",
-        subtitle = "A free Google AI Studio key. OpenRouter keys do not work here. " +
-            "July uses Gemini only after OpenRouter fails."
+        subtitle = "A free Google AI Studio key. Groq keys do not work here. " +
+            "July uses Gemini only after Groq fails."
     ) {
         OutlinedTextField(
             value = keyInput,
@@ -683,140 +603,8 @@ private fun GeminiCard() {
         }
         if (saved) {
             Text(
-                "Free AI Studio quota is separate from OpenRouter's daily limit.",
+                "Free AI Studio quota is separate from Groq's free tier.",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun ProviderCard(
-    id: String,
-    title: String,
-    model: String,
-    onModel: (String) -> Unit
-) {
-    val spec = ApiKeys.spec(id)
-    var keyInput by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("") }
-    var testing by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(ApiKeys.has(id) || ApiKeys.source(id) != "none") }
-    val scope = rememberCoroutineScope()
-    val preferred = AppSettings.state.collectAsState().value.brainProvider == id
-
-    SectionCard(
-        title = title + if (preferred) "  ·  preferred" else "",
-        subtitle = "Key status: ${ApiKeys.source(id)}"
-    ) {
-        OutlinedTextField(
-            value = keyInput,
-            onValueChange = { keyInput = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            label = { Text(spec?.label ?: "API key") },
-            placeholder = { Text(spec?.hint ?: "Paste the key", style = MaterialTheme.typography.bodySmall) }
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                message = when {
-                    keyInput.isBlank() -> "Paste a key first."
-                    ApiKeys.save(id, keyInput) -> {
-                        keyInput = ""
-                        saved = true
-                        "Key saved encrypted on this phone."
-                    }
-                    else -> "Could not save the key."
-                }
-            }) { Text("Save key") }
-            OutlinedButton(onClick = {
-                ApiKeys.clear(id)
-                saved = false
-                message = "Key forgotten."
-            }) { Text("Forget") }
-            OutlinedButton(
-                onClick = {
-                    testing = true
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) { Brain.probe(id) }
-                        message = result
-                        testing = false
-                    }
-                },
-                enabled = !testing
-            ) { Text(if (testing) "Testing…" else "Test") }
-        }
-        OutlinedTextField(
-            value = model,
-            onValueChange = onModel,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Model id") },
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-        )
-        if (message.isNotBlank()) {
-            Text(
-                message,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (message.contains("Connected") || message.contains("saved"))
-                    MaterialTheme.colorScheme.secondary
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (saved) {
-            Text(
-                "Free tier — July spends a request only when you speak.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun SarvamKeyRow() {
-    var keyInput by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("") }
-    SectionCard(title = "Sarvam API key") {
-        OutlinedTextField(
-            value = keyInput,
-            onValueChange = { keyInput = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            label = { Text("Sarvam subscription key") },
-            placeholder = { Text("From dashboard.sarvam.ai", style = MaterialTheme.typography.bodySmall) }
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                message = when {
-                    keyInput.isBlank() -> "Paste the key first."
-                    ApiKeys.save("sarvam", keyInput) -> {
-                        keyInput = ""
-                        SarvamVoice.reset()
-                        "Saved encrypted on this phone."
-                    }
-                    else -> "Could not save the key."
-                }
-            }) { Text("Save") }
-            OutlinedButton(onClick = {
-                ApiKeys.clear("sarvam")
-                SarvamVoice.reset()
-                message = "Sarvam key forgotten."
-            }) { Text("Forget") }
-        }
-        Text(
-            "Signup credit is one-time (₹100, never expires). July also falls back " +
-                "to the phone voice when credits, network or the daily limit run out.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (message.isNotBlank()) {
-            Text(
-                message,
-                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -863,11 +651,11 @@ private fun testVoice(context: Context, lang: String) {
     }
 }
 
-private fun testSarvam(context: Context, lang: String) {
+private fun testLocalVoice(context: Context, lang: String) {
     runCatching {
         context.startService(
             Intent(context, AssistantService::class.java)
-                .setAction(AssistantService.ACTION_TEST_SARVAM)
+                .setAction(AssistantService.ACTION_TEST_LOCAL_VOICE)
                 .putExtra(AssistantService.EXTRA_VOICE_LANG, lang)
         )
     }

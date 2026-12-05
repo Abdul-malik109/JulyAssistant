@@ -49,8 +49,8 @@ object Brain {
 
     private const val TAG = "JulyBrain"
 
-    /** Order used for "Auto". Each provider has its own separate free quota. */
-    private val DEFAULT_ORDER = listOf("openrouter", "gemini", "groq", "cerebras")
+    /** Order used for "Auto": Groq first, then Gemini, then the on-device model. */
+    private val DEFAULT_ORDER = listOf("groq", "gemini")
 
     private val providers: Map<String, Provider> = mapOf(
         "openrouter" to Provider(
@@ -100,6 +100,15 @@ object Brain {
         BrainState.lastFailure.value = ""
     }
 
+    /**
+     * Drops the rolling conversation memory after a completed task. Call this
+     * from the service once an action, answer or confirmation is finished; only
+     * an active ask_user clarification / "then" chain keeps context.
+     */
+    fun clearHistory() {
+        history.clear()
+    }
+
     fun rememberAssistant(text: String) {
         if (text.isBlank()) return
         history.addLast(BrainTurn("assistant", text.take(400)))
@@ -122,11 +131,27 @@ object Brain {
         return when (id) {
             "openrouter" -> openRouterModels().firstOrNull() ?: DEFAULT_OPENROUTER
             "gemini" -> geminiModels().firstOrNull() ?: DEFAULT_GEMINI
-            "groq" -> s.groqModel.ifBlank { DEFAULT_GROQ }
+            "groq" -> groqModels().firstOrNull() ?: DEFAULT_GROQ
             "cerebras" -> s.cerebrasModel.ifBlank { DEFAULT_CEREBRAS }
             else -> ""
         }
     }
+
+    /**
+     * Groq's fallback chain. The first model is the main brain; the second is
+     * used when the first is rate-limited or retired.
+     */
+    fun groqModels(): List<String> {
+        val parsed = parseGroqModels(AppSettings.state.value.groqModels)
+        return parsed.ifEmpty { DEFAULT_GROQ_MODELS }
+    }
+
+    fun parseGroqModels(raw: String): List<String> = raw
+        .split('\n', ',', ';')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(3)
 
     /**
      * The OpenRouter fallback chain: only `:free` variants are ever used, so a
@@ -268,11 +293,14 @@ object Brain {
             return null
         }
         val system = BrainPrompts.system(System.currentTimeMillis())
+        // Only the tools relevant to this command (plus ask_user) are sent. This
+        // keeps prompts small on a 4 GB phone and makes tool choice more reliable.
+        val tools = ToolRegistry.groqJsonFor(userText)
         val attempts = mutableListOf<String>()
         for (id in order) {
             attempts += labelFor(id)
             BrainState.lastChain.value = attempts.toList()
-            val result = runCatching { call(id, system, userText) }
+            val result = runCatching { call(id, system, userText, true, tools) }
                 .getOrElse { e ->
                     Log.w(TAG, "$id threw", e)
                     BrainResult.Fail(BrainFailure.NETWORK, e.message ?: "network error")
@@ -318,30 +346,38 @@ object Brain {
         id: String,
         system: String,
         userText: String,
-        includeHistory: Boolean = true
+        includeHistory: Boolean = true,
+        tools: JSONArray = ToolRegistry.groqJson()
     ): BrainResult {
         val provider = providers[id] ?: return BrainResult.Fail(BrainFailure.NO_KEY, "unknown")
         val key = keyFor(id)
         if (key.isEmpty()) return BrainResult.Fail(BrainFailure.NO_KEY, "missing key")
         val model = modelFor(id)
         return if (provider.gemini) {
-            geminiChain(provider, key, system, userText, includeHistory)
+            geminiChain(provider, key, system, userText, includeHistory, tools)
         } else {
-            openAiCompatible(provider, key, model, system, userText, includeHistory)
+            openAiChain(provider, key, model, system, userText, includeHistory, tools)
         }
     }
 
-    /** Tries each configured Gemini model before giving up on the provider. */
-    private fun geminiChain(
+    /** Tries each configured model before giving up on the provider. */
+    private fun openAiChain(
         provider: Provider,
         key: String,
+        model: String,
         system: String,
         userText: String,
-        includeHistory: Boolean
+        includeHistory: Boolean,
+        tools: JSONArray
     ): BrainResult {
-        var last: BrainResult = BrainResult.Fail(BrainFailure.BAD_RESPONSE, "no Gemini model")
-        for (model in geminiModels()) {
-            when (val result = geminiOnce(provider, key, model, system, userText, includeHistory)) {
+        val chain = when (provider.id) {
+            "groq" -> groqModels()
+            "openrouter" -> openRouterModels()
+            else -> listOf(model)
+        }
+        var last: BrainResult = BrainResult.Fail(BrainFailure.BAD_RESPONSE, "no model")
+        for (next in chain) {
+            when (val result = openAiOnce(provider, key, next, system, userText, includeHistory, tools)) {
                 is BrainResult.Ok -> return result
                 is BrainResult.Fail -> {
                     last = result
@@ -355,14 +391,40 @@ object Brain {
         return last
     }
 
-    /** OpenAI-style providers: OpenRouter, Groq and Cerebras share this path. */
-    private fun openAiCompatible(
+    /** Tries each configured Gemini model before giving up on the provider. */
+    private fun geminiChain(
+        provider: Provider,
+        key: String,
+        system: String,
+        userText: String,
+        includeHistory: Boolean,
+        tools: JSONArray
+    ): BrainResult {
+        var last: BrainResult = BrainResult.Fail(BrainFailure.BAD_RESPONSE, "no Gemini model")
+        for (model in geminiModels()) {
+            when (val result = geminiOnce(provider, key, model, system, userText, includeHistory, tools)) {
+                is BrainResult.Ok -> return result
+                is BrainResult.Fail -> {
+                    last = result
+                    if (result.kind == BrainFailure.AUTH ||
+                        result.kind == BrainFailure.NO_KEY ||
+                        result.kind == BrainFailure.NETWORK
+                    ) break
+                }
+            }
+        }
+        return last
+    }
+
+    /** OpenAI-style providers: Groq (and the disabled OpenRouter entry). */
+    private fun openAiOnce(
         provider: Provider,
         key: String,
         model: String,
         system: String,
         userText: String,
-        includeHistory: Boolean = true
+        includeHistory: Boolean = true,
+        tools: JSONArray = ToolRegistry.groqJson()
     ): BrainResult {
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
@@ -379,7 +441,7 @@ object Brain {
             .put("temperature", 0.2)
             .put("max_tokens", 400)
             .put("tool_choice", "auto")
-            .put("tools", ToolRegistry.groqJson())
+            .put("tools", tools)
 
         // OpenRouter can fail over between free models itself. Only `:free`
         // entries are sent, so a fallback never bills a paid model.
@@ -459,7 +521,8 @@ object Brain {
         model: String,
         system: String,
         userText: String,
-        includeHistory: Boolean = true
+        includeHistory: Boolean = true,
+        tools: JSONArray = ToolRegistry.groqJson()
     ): BrainResult {
         val contents = JSONArray()
         if (includeHistory) {
@@ -478,8 +541,8 @@ object Brain {
         )
 
         val declarations = JSONArray()
-        for (i in 0 until ToolRegistry.groqJson().length()) {
-            val fn = ToolRegistry.groqJson().getJSONObject(i).getJSONObject("function")
+        for (i in 0 until tools.length()) {
+            val fn = tools.getJSONObject(i).getJSONObject("function")
             declarations.put(
                 JSONObject()
                     .put("name", fn.getString("name"))
@@ -580,6 +643,12 @@ object Brain {
         "gemini-2.5-flash-lite",
         "gemini-2.0-flash"
     )
-    const val DEFAULT_GROQ = "openai/gpt-oss-120b"
+    const val DEFAULT_GROQ = "qwen/qwen3.8-27b"
+
+    /** Groq models tried in order: strong primary, then a proven fallback. */
+    val DEFAULT_GROQ_MODELS = listOf(
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b"
+    )
     const val DEFAULT_CEREBRAS = "llama-3.3-70b"
 }

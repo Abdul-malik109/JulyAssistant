@@ -111,6 +111,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var pendingFormField: FormField? = null
     private var pendingFormProfileAsk = false
 
+    /** True while an ask_user question is waiting for the user's next words. */
+    private var awaitingDetail = false
+
     private data class PendingAction(
         val calls: List<Pair<String, JSONObject>>,
         val description: String
@@ -147,6 +150,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         AssistantState.modelsReady.value = modelReady
         scope.launch(Dispatchers.IO) { loadModel() }
         scope.launch {
+            var seenStop = AssistantState.stopRequested.value
+            AssistantState.stopRequested.collect { value ->
+                if (value != seenStop) {
+                    seenStop = value
+                    if (running) stopSelf()
+                }
+            }
+        }
+        scope.launch {
             AppSettings.state.collect { settings ->
                 val previous = lastSettings
                 lastSettings = settings
@@ -158,6 +170,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 }
                 if (previous != null && isReady &&
                     (previous.useSystemSpeech != settings.useSystemSpeech ||
+                        previous.groqWhisperStt != settings.groqWhisperStt ||
                         previous.speechLanguage != settings.speechLanguage)
                 ) {
                     restartCapture()
@@ -200,14 +213,14 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             val lang = intent.getStringExtra(EXTRA_VOICE_LANG) ?: "en"
             main.postDelayed({ cycleAndSpeakVoice(lang) }, 300)
         }
-        if (intent?.action == ACTION_TEST_SARVAM) {
+        if (intent?.action == ACTION_TEST_LOCAL_VOICE) {
             val lang = intent.getStringExtra(EXTRA_VOICE_LANG) ?: "en"
             val sample = if (lang == "ta") {
                 "வணக்கம் சார். நான் ஜூலை. இது என் குரல்."
             } else {
-                "Very well, sir. This is the Sarvam voice."
+                "Very well, sir. This is the on-device voice."
             }
-            main.postDelayed({ speak(sample, force = true) }, 300)
+            main.postDelayed({ testLocalVoice(sample, lang == "ta") }, 300)
         }
         return START_NOT_STICKY
     }
@@ -249,7 +262,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         formSession = null
         queuedSteps.clear()
         Brain.reset()
-        SarvamVoice.stop()
+        VoiceOutput.stop()
         confirmationJob?.cancel()
         awakeJob?.cancel()
         abandonAudioFocus()
@@ -264,6 +277,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         JulyWidgetProvider.refresh(this)
         AssistantState.modelsReady.value = modelReady
         AssistantState.status.value = "Stopped"
+        AssistantState.activity.value = "idle"
         super.onDestroy()
     }
 
@@ -317,6 +331,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIF_ID, buildNotification(text))
         }
+    }
+
+    /** Publishes the pill state; the accessibility service renders it. */
+    private fun setActivity(value: String) {
+        AssistantState.activity.value = value
     }
 
     // ------------------------------------------------------------------ speech output
@@ -441,29 +460,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun containsTamil(text: String): Boolean =
         text.any { it.code in 0x0B80..0x0BFF }
 
-    /**
-     * True when a spoken reply contains a saved personal value. Those replies are
-     * deliberately kept on the phone's TTS instead of being sent to Sarvam.
-     */
-    private fun mentionsSavedSecret(text: String): Boolean {
-        val lower = text.lowercase(Locale.US)
-        val digits = text.filter { it.isDigit() }
-        for (profile in Profiles.all()) {
-            for ((key, value) in profile.fields()) {
-                if (key.equals("name", ignoreCase = true)) continue
-                val clean = value.trim()
-                if (clean.length < 4) continue
-                if (lower.contains(clean.lowercase(Locale.US))) return true
-                if (key.contains("phone", ignoreCase = true) ||
-                    key.contains("mobile", ignoreCase = true)
-                ) {
-                    val wanted = clean.filter { it.isDigit() }
-                    if (wanted.length >= 4 && digits.contains(wanted)) return true
-                }
-            }
-        }
-        return false
-    }
 
     /** "Next voice" in the UI: saves the next installed voice and speaks a sample. */
     private fun cycleAndSpeakVoice(lang: String, attempt: Int = 0) {
@@ -555,6 +551,13 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         ignoreUntil = SystemClock.elapsedRealtime() + 500
         isSpeaking = false
         abandonAudioFocus()
+        setActivity(
+            when {
+                pendingAction != null || pendingContact != null -> "confirm"
+                isReady && running -> "listening"
+                else -> "idle"
+            }
+        )
         val cb = onSpeechDone
         onSpeechDone = null
         cb?.invoke()
@@ -567,15 +570,18 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return
         }
         AuditLog.add("july", text)
-        if (!ttsReady && !SarvamVoice.configured()) {
-            then?.invoke()
-            return
-        }
         val settings = AppSettings.state.value
-        val natural = settings.naturalVoice
         val tamil = containsTamil(text)
         // Match the reply language: Tamil in, Tamil out; otherwise Indian English.
         val target = if (tamil) "ta" else "en"
+        // The offline VITS model is preferred; the phone's female voice is the
+        // safety net when the model, runtime or files are missing.
+        val canSpeakOffline = settings.offlineVoice && VoiceOutput.ready(this, tamil)
+        if (!ttsReady && !canSpeakOffline) {
+            then?.invoke()
+            return
+        }
+        val natural = settings.naturalVoice
         if (activeLocale?.language != target) {
             when (target) {
                 "ta" -> applyVoiceFor(Locale.forLanguageTag("ta-IN"), natural)
@@ -584,16 +590,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         val spoken = if (settings.briefReplies) shorten(text) else text
 
-        // Prefer the natural Sarvam voice when the user configured it. On any
-        // failure the same sentence is spoken with the phone's own engine.
-        // A reply that contains a saved phone/email/address stays local.
-        val canUseSarvam = settings.sarvamTtsEnabled && SarvamVoice.ready() &&
-            !mentionsSavedSecret(spoken)
-        if (canUseSarvam) {
+        if (canSpeakOffline) {
             requestAudioFocus()
             isSpeaking = true
+            setActivity("speaking")
             onSpeechDone = then
-            val started = SarvamVoice.speak(
+            val started = VoiceOutput.speak(
                 this,
                 spoken,
                 tamil,
@@ -609,18 +611,41 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         speakLocally(spoken)
     }
 
-    /** The Android engine path, also used when Sarvam synthesis fails. */
+    /** The Android engine path, also used when local synthesis fails. */
     private fun speakLocally(spoken: String) {
         if (!ttsReady) {
             val cb = onSpeechDone
             onSpeechDone = null
             isSpeaking = false
+            setActivity(if (isReady) "listening" else "idle")
             cb?.invoke()
             return
         }
-        SarvamVoice.stop()
+        VoiceOutput.stop()
         isSpeaking = true
+        setActivity("speaking")
         tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "JulyTTS")
+    }
+
+    /** Speaks a sample with only the offline VITS model, for the Settings test. */
+    private fun testLocalVoice(sample: String, tamil: Boolean) {
+        if (!VoiceOutput.ready(this, tamil)) {
+            AssistantState.ttsWarning.value = VoiceOutput.status(this)
+            speak(sample, force = true)
+            return
+        }
+        requestAudioFocus()
+        isSpeaking = true
+        setActivity("speaking")
+        onSpeechDone = { setActivity(if (isReady) "listening" else "idle") }
+        val started = VoiceOutput.speak(
+            this,
+            sample,
+            tamil,
+            onDone = { main.post { speechFinished() } },
+            onFailure = { main.post { speakLocally(sample) } }
+        )
+        if (!started) speakLocally(sample)
     }
 
     /** Keeps a long answer to the first sentence or two (Jarvis is brief). */
@@ -717,22 +742,37 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     // ------------------------------------------------------------------ microphone
 
-    /** Chooses Android's recogniser (better accents/Tamil) or bundled Whistle. */
+    /**
+     * Speech input priority: Groq Whisper (when a key exists and we are online),
+     * then the phone's recogniser, then the bundled Whistle model.
+     *
+     * Whisper uses the same 16 kHz PCM capture as Whistle, so both share the
+     * microphone path; only the transcription step differs.
+     */
     private fun startListeningSource() {
+        if (GroqStt.ready(this)) {
+            Log.d(TAG, "Speech input: Groq whisper-large-v3-turbo")
+            setActivity("listening")
+            startCapture()
+            return
+        }
         val useSystem = AppSettings.state.value.useSystemSpeech
         val available = SpeechRecognizer.isRecognitionAvailable(this)
         Log.d(
             TAG,
             "Speech input: system=$useSystem available=$available " +
-                "language=${AppSettings.state.value.speechLanguage}"
+                "language=${AppSettings.state.value.speechLanguage} " +
+                "groq=${GroqStt.status(this)}"
         )
         if (useSystem && available) {
+            setActivity("listening")
             startSystemListening()
         } else {
             if (useSystem) {
                 AssistantState.error.value =
                     "Phone speech service not found; using July's offline model."
             }
+            setActivity("listening")
             startCapture()
         }
     }
@@ -1107,24 +1147,38 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (!busy.compareAndSet(false, true)) return
         var total = 0
         for (f in frames) total += f.size
-        val pcm = FloatArray(total)
+        val pcm = ShortArray(total)
         var k = 0
-        for (f in frames) for (v in f) pcm[k++] = v / 32768f
+        for (f in frames) for (v in f) pcm[k++] = v
 
         audioExec.execute {
-            val json = NeedleBridge.nativeTranscribe(pcm, pcm.size, KEYWORDS)
-            if (json.startsWith("ERROR")) Log.e(TAG, json)
-            val text = runCatching { JSONObject(json).optString("text") }
-                .getOrDefault("").lowercase(Locale.US).trim()
+            // Groq first; on any failure the bundled Whistle model finishes the
+            // same utterance completely offline.
+            val groq = if (GroqStt.ready(this)) {
+                GroqStt.transcribe(this, pcm, SAMPLE_RATE)
+            } else {
+                null
+            }
+            val text = if (!groq.isNullOrBlank()) groq else transcribeOffline(pcm)
             main.post {
                 busy.set(false)
                 if (running && text.isNotEmpty()) {
                     handleVoiceInput(text)
                 } else if (running) {
                     updateStatus(defaultIdleStatus())
+                    setActivity(if (isReady) "listening" else "idle")
                 }
             }
         }
+    }
+
+    /** The bundled Whistle model, on floats normalised to [-1, 1]. */
+    private fun transcribeOffline(pcm: ShortArray): String {
+        val floats = FloatArray(pcm.size) { pcm[it] / 32768f }
+        val json = NeedleBridge.nativeTranscribe(floats, floats.size, KEYWORDS)
+        if (json.startsWith("ERROR")) Log.e(TAG, json)
+        return runCatching { JSONObject(json).optString("text") }
+            .getOrDefault("").lowercase(Locale.US).trim()
     }
 
     // ------------------------------------------------------------------ conversation
@@ -1240,6 +1294,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun processVoiceCommand(text: String) {
         updateStatus("Thinking…")
+        setActivity("thinking")
         // Alarms and timers have a fixed grammar; do the clock arithmetic here
         // instead of trusting a model with it.
         LocalCommands.parse(text)?.let { quick ->
@@ -1290,6 +1345,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 .ifBlank { "Could you tell me a little more, sir?" }
             AuditLog.add("answer", question)
             Brain.rememberAssistant(question)
+            awaitingDetail = true
+            setActivity("confirm")
             speak(question, force = true) { afterCommand() }
             return
         }
@@ -1389,6 +1446,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (needsConfirm) {
             pendingAction = PendingAction(calls, describe(calls))
             startConfirmationTimeout()
+            setActivity("confirm")
             speak("${describe(calls)}. Shall I proceed, sir?", force = true)
             return
         }
@@ -1526,6 +1584,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun runCalls(calls: List<Pair<String, JSONObject>>) {
         scope.launch {
             updateStatus("Working…")
+            setActivity("thinking")
             for ((i, call) in calls.withIndex()) {
                 val ok = executeAction(call.first, call.second)
                 if (!ok) {
@@ -1555,7 +1614,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         openedThisCommand = false
         lastOpenedPkg = null
         lastContactName = null
+        // Rolling memory only lives while a task is open. An ask_user question
+        // keeps it for exactly one more turn; everything else is dropped here.
+        if (awaitingDetail) {
+            awaitingDetail = false
+        } else {
+            Brain.clearHistory()
+            localHistory.clear()
+        }
         if (isReady) updateStatus(defaultIdleStatus())
+        setActivity(if (isReady) "listening" else "idle")
         scheduleSleep()
     }
 
@@ -1622,7 +1690,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                             pending.message,
                             chosen.name
                         )
-                    else -> performWhatsApp(chosen.name, pending.message, chosen.name)
+                    else -> performWhatsApp(chosen.name, pending.message, chosen.name, chosen.number)
                 }
                 afterCommand()
             }
@@ -1640,6 +1708,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val options = matches.take(MAX_CONTACT_CHOICES)
         pendingContact = PendingContact(options, message, channel)
         startContactChoiceTimeout()
+        setActivity("confirm")
         val names = options.joinToString(", ") { it.name }
         val prompt = when {
             message.isEmpty() -> "I found $names. Which one should I call?"
@@ -1808,56 +1877,71 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
 
         // Resolve through the people directory + fuzzy contact match so
-        // "sudharson" reaches the contact saved as "Sudhar-son".
+        // "sudharson" reaches the contact saved as "Sudhar-son". This happens
+        // before WhatsApp is opened, so no app ever shows the wrong chat.
+        val spokenDigits = ContactsHelper.normalizeNumber(contact)
+        val looksLikeNumber = contact.count { it.isDigit() } >= 6 &&
+            contact.none { it.isLetter() }
+        if (looksLikeNumber) {
+            if (spokenDigits.length < 7) {
+                speak("That number looks incomplete, sir.")
+                return false
+            }
+            return performWhatsApp(contact, message, contact, spokenDigits)
+        }
+
         val matches = resolveContacts(contact)
-        val distinctNumbers = matches.map { it.number }.distinct()
-        val distinctNames = matches.map { it.name.lowercase(Locale.US) }.distinct()
-        if (distinctNumbers.size > 1 && distinctNames.size > 1) {
+        if (matches.isEmpty()) {
+            speak("I couldn't find $contact in your contacts, sir. Tell me the number.")
+            return false
+        }
+        if (ContactsHelper.isAmbiguous(matches)) {
             return askContactChoice(matches, message)
         }
-        val target = matches.firstOrNull()?.name ?: contact
-        return performWhatsApp(target, message, contact)
+        val best = matches.first()
+        return performWhatsApp(best.name, message, contact, best.number)
     }
 
+    /**
+     * Opens the resolved chat with WhatsApp's phone-number deep link, then types
+     * and sends. It never searches or scrolls the chat list.
+     */
     private suspend fun performWhatsApp(
         contact: String,
         message: String,
-        originalName: String = contact
+        originalName: String = contact,
+        number: String = ""
     ): Boolean {
+        val digits = ContactsHelper.normalizeNumber(number)
+        if (digits.length < 7) {
+            speak("I don't have a usable number for $contact, sir.")
+            return false
+        }
         val svc = JulyAccessibilityService.instance
         if (svc == null) {
             speak("Please turn on the accessibility service first.")
             return false
         }
-        if (!launchPackage("com.whatsapp")) {
-            speak("I could not open WhatsApp.")
+        if (!Messaging.openWhatsAppChat(this, digits)) {
+            speak("I could not open WhatsApp, sir.")
             return false
         }
         svc.allowPackage("com.whatsapp")
 
         val ok = withContext(Dispatchers.IO) {
             if (!svc.waitForPackage("com.whatsapp", 10_000)) return@withContext false
-            svc.dismissWhatsAppDialogs()
-            var opened = svc.clickOnTextBlocking(contact, 5, allowRisky = true)
-            if (!opened && !originalName.equals(contact, ignoreCase = true)) {
-                // The chat may be saved under the spoken name, not the contact.
-                opened = svc.clickOnTextBlocking(originalName, 3, allowRisky = true)
-            }
-            if (!opened) {
-                // WhatsApp's home screen has no visible search box until Search is tapped.
-                svc.clickDescriptionBlocking("Search", 2)
-                opened = svc.searchAndClickBlocking(contact)
-            }
-            if (!opened) return@withContext false
-            if (!svc.waitForWhatsAppMessageBox(8_000)) return@withContext false
+            if (!svc.waitForWhatsAppMessageBox(10_000)) return@withContext false
             svc.dismissWhatsAppDialogs()
             // Safety: make sure we really are in the right chat before typing.
+            // The title is either the saved contact name or the phone number.
+            val tail = digits.takeLast(10)
             val candidates = listOf(contact, originalName)
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinctBy { it.lowercase(Locale.US) }
             val onTarget = svc.screenTexts(40).any { line ->
-                candidates.any { c -> line.contains(c, ignoreCase = true) }
+                line.contains(tail) ||
+                    candidates.any { c -> line.contains(c, ignoreCase = true) }
             }
             if (!onTarget) return@withContext false
             if (!svc.typeWhatsAppMessage(message).first) return@withContext false
@@ -1886,12 +1970,14 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return false
         }
         val matches = resolveContacts(contact)
-        val numbers = matches.map { it.number }.distinct()
-        val names = matches.map { it.name.lowercase(Locale.US) }.distinct()
-        if (numbers.size > 1 && names.size > 1) {
+        if (matches.isEmpty()) {
+            speak("I couldn't find $contact in your contacts, sir. Tell me the number.")
+            return false
+        }
+        if (ContactsHelper.isAmbiguous(matches)) {
             return askContactChoice(matches, message, channel = "app:$appName")
         }
-        val target = matches.firstOrNull()
+        val target = matches.first()
         return sendToChosen(appName, target, message, contact)
     }
 
@@ -1904,10 +1990,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     ): Boolean {
         val name = target?.name ?: spokenName
         val app = Messaging.resolve(this, appName)
-        // WhatsApp's wa.me link only pre-fills the text; it does not send. Drive
-        // the chat UI so the message is genuinely delivered.
+        // WhatsApp's phone link only opens the chat; it does not send. Drive the
+        // chat UI so the message is genuinely delivered.
         if (app?.kind == Messaging.Kind.WHATSAPP) {
-            val ok = performWhatsApp(target?.name ?: name, message, spokenName.ifBlank { name })
+            val ok = performWhatsApp(
+                target?.name ?: name,
+                message,
+                spokenName.ifBlank { name },
+                target?.number.orEmpty()
+            )
             if (ok) AuditLog.add("sent", "WhatsApp → ${target?.name ?: name}")
             return ok
         }
@@ -2427,15 +2518,14 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         val digits = contact.filter { it.isDigit() }
         if (digits.length >= 7 && contact.none { it.isLetter() }) {
-            return sendSmsTo(digits, message, digits)
+            return sendSmsTo(ContactsHelper.normalizeNumber(contact), message, digits)
         }
 
         val matches = resolveContacts(contact)
-        val numbers = matches.map { it.number }.distinct()
-        if (numbers.size > 1) {
+        if (ContactsHelper.isAmbiguous(matches)) {
             return askContactChoice(matches, message, channel = "sms")
         }
-        if (numbers.isEmpty()) {
+        if (matches.isEmpty()) {
             speak("I'm afraid I couldn't find $contact in your contacts, sir.")
             return false
         }
@@ -2449,6 +2539,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             speak("I need SMS permission to send that.", force = true)
             return false
         }
+        val normalized = ContactsHelper.normalizeNumber(number).ifBlank { number }
         val sms = if (Build.VERSION.SDK_INT >= 31) {
             getSystemService(SmsManager::class.java)
         } else {
@@ -2456,7 +2547,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         } ?: return false
         val ok = runCatching {
             val parts = sms.divideMessage(message)
-            sms.sendMultipartTextMessage(number, null, parts, null, null)
+            sms.sendMultipartTextMessage(normalized, null, parts, null, null)
             true
         }.onFailure { Log.e(TAG, "SMS failed", it) }.getOrDefault(false)
         if (ok) speak("Message sent to $label, sir.")
@@ -2833,7 +2924,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_CONFIRM = "com.july.assistant.CONFIRM"
         const val ACTION_CANCEL = "com.july.assistant.CANCEL"
         const val ACTION_TEST_VOICE = "com.july.assistant.TEST_VOICE"
-        const val ACTION_TEST_SARVAM = "com.july.assistant.TEST_SARVAM"
+        const val ACTION_TEST_LOCAL_VOICE = "com.july.assistant.TEST_LOCAL_VOICE"
         const val EXTRA_VOICE_LANG = "voice_lang"
 
         // Female-voice hints. Google sometimes appends "#female_1"; Samsung

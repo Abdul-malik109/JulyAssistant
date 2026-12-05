@@ -1,12 +1,26 @@
 package com.july.assistant
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Hands and eyes for July.
@@ -597,6 +611,87 @@ class JulyAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ------------------------------------------------------------------ status pill
+
+    private val pillScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var pillJob: Job? = null
+    private var pill: TextView? = null
+    private var pillParams: WindowManager.LayoutParams? = null
+
+    /**
+     * A small Aurora pill in the corner. It is an accessibility overlay, so it
+     * needs no draw-over-other-apps permission and disappears completely when
+     * July is idle. Tapping it asks the service to stop.
+     */
+    private fun updatePill(activity: String) {
+        if (activity == "idle" || activity.isBlank()) {
+            hidePill()
+            return
+        }
+        val label = when (activity) {
+            "listening" -> "Listening"
+            "thinking" -> "Thinking"
+            "speaking" -> "Speaking"
+            "confirm" -> "Awaiting confirmation"
+            else -> activity.replaceFirstChar { it.uppercase() }
+        }
+        val view = pill ?: showPill() ?: return
+        view.text = "●  $label"
+        view.contentDescription = "July is $label. Tap to stop."
+    }
+
+    private fun showPill(): TextView? {
+        val wm = getSystemService(WindowManager::class.java) ?: return null
+        val view = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            val padH = dp(18)
+            val padV = dp(9)
+            setPadding(padH, padV, padH, padV)
+            elevation = dp(8).toFloat()
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF10233F.toInt(), 0xFF2B6E8F.toInt(), 0xFF6C4AB6.toInt())
+            ).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), 0x66FFFFFF)
+            }
+            setOnClickListener {
+                AssistantState.stopRequested.value =
+                    AssistantState.stopRequested.value + 1
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(120)
+        }
+        return runCatching {
+            wm.addView(view, params)
+            pill = view
+            pillParams = params
+            view
+        }.onFailure { Log.w(TAG, "Cannot show status pill", it) }.getOrNull()
+    }
+
+    private fun hidePill() {
+        val view = pill ?: return
+        val wm = getSystemService(WindowManager::class.java)
+        runCatching { wm?.removeView(view) }
+        pill = null
+        pillParams = null
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
     // ------------------------------------------------------------------ lifecycle
 
     override fun onServiceConnected() {
@@ -604,6 +699,10 @@ class JulyAccessibilityService : AccessibilityService() {
         instance = this
         AssistantState.accessibilityConnected.value = true
         Log.d(TAG, "Accessibility service connected")
+        pillJob?.cancel()
+        pillJob = pillScope.launch {
+            AssistantState.activity.collect { updatePill(it) }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -612,6 +711,10 @@ class JulyAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         instance = null
         AssistantState.accessibilityConnected.value = false
+        pillJob?.cancel()
+        pillJob = null
+        pillScope.cancel()
+        hidePill()
         super.onDestroy()
     }
 

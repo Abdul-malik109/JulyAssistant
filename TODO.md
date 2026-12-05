@@ -10,14 +10,18 @@ have · **P3** later.
 
 ## Current state (verified in this workspace)
 
-- `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~63 MB).
-- `:app:assembleRelease` passes → `app-release-unsigned.apk` (~53 MB) with R8
-  shrinking on. It is unsigned unless `AndroidApp/keystore.properties` exists.
-- `:app:testDebugUnitTest` passes → **89 tests**, 0 failures.
+- `:app:assembleDebug` passes → `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~64 MB), version 1.3 (code 4).
+- `:app:assembleRelease` passes → `app-release-unsigned.apk` with R8 shrinking
+  on. It is unsigned unless `AndroidApp/keystore.properties` exists.
+- `:app:testDebugUnitTest` passes → **106 tests**, 0 failures.
   - `ActionPolicyTest` (17): package blocks, password/OTP/PIN pads, click/type risk.
   - `ToolRegistryTest` (9): unique names, required fields exist, schemas valid, risk tiers.
+  - `ToolRegistrySubsetTest` (5): keyword tool filtering always keeps `ask_user`
+    and drops unrelated tools.
   - `NotificationPolicyTest` (9): OTP/password/bank redaction, false-positive guards.
   - `ContactsHelperTest` (5): ambiguous contact picking.
+  - `ContactsRankingTest` (9): E.164 normalisation and ambiguity rules.
+  - `GroqSttTest` (3): in-memory WAV header, little-endian samples, empty audio.
   - `NamesTest` (8): hyphen/case/initial normalisation and fuzzy scoring.
   - `LocalCommandsTest` (6): alarm/timer grammar without the model.
   - `CommandSplitterTest` (4): "then" chains keep message bodies intact.
@@ -28,43 +32,63 @@ have · **P3** later.
     refusal, missing-field queue.
   - `AgentToolsTest` (4): agent tools exist, sending and submitting require
     confirmation, `send_message` requires app+contact+message.
-  - `BrainModelsTest` (4): paid OpenRouter ids are dropped, chains keep order,
-    deduplicate and cap at 8 / 6, and the shipped defaults are free.
+  - `BrainModelsTest` (4): chain order, deduplication, caps and shipped defaults.
   - `ExampleUnitTest` (1).
 - `:app:lintDebug` passes → **0 errors** (warnings are version-suggestion and
   deprecated status-bar colour noise).
-- The multi-provider brain was previously verified live on Groq; the new
-  OpenRouter/Gemini/Cerebras paths compile but still need a live test with the
+- The Groq brain was previously verified live; the new Groq/Gemini chain and
+  Whisper path compile and are unit-tested but still need a live test with the
   user's own free keys on the phone.
 - **No runtime test on a physical phone yet.** The only emulator here is x86_64
   and the native models are arm64-only.
-- The latest committed batches are `ef96077` (multi-provider brain, Azure voice,
-  messaging, profiles, forms, new UI), `1fd1569` (real send paths and the
-  compiled Groq dev key), `409ea22` (handoff notes) and `329266c` (OpenRouter
-  free chain, Gemini model chain, Sarvam voice, Azure removal).
+- The latest committed batches are `329266c` and `83fcaee`. The current
+  uncommitted batch is described below.
 
-### OpenRouter chain + Sarvam voice (committed `329266c`)
+### Step-by-step agent batch (this batch, uncommitted)
 
-- **OpenRouter free chain (`Brain.kt` + `AppSettings.kt`)**: an editable list of
-  free, tool-capable model ids (one per line). Only ids ending in `:free` are
-  ever sent; the first is the primary and the rest become OpenRouter's `models`
-  fallback array. Settings can refresh the live free list and read the account's
-  daily free-request counter. Default primary is
-  `nvidia/nemotron-3-ultra-550b-a55b:free`.
-- **Gemini model chain**: editable list, default `gemini-2.5-flash`,
-  `gemini-2.5-flash-lite`, `gemini-2.0-flash`; tried in order after OpenRouter.
-  Needs a Google AI Studio key — an OpenRouter key does not authenticate here.
-- **Sarvam voice (`SarvamVoice.kt`)**: `bulbul:v3`, `priya` (English) / `kavya`
-  (Tamil), base64 MP3 playback through MediaPlayer, 2,400-character cap,
-  generation-based cancellation. On 402/429/403/network failure it pauses and
-  the same sentence is spoken by the phone. Replies containing a saved phone,
-  email or address always use the phone voice. Azure was removed.
+- **Brain chain (`Brain.kt`)**: Groq `qwen/qwen3.8-27b` → Groq
+  `openai/gpt-oss-120b` → Gemini `gemini-2.5-flash` → `gemini-2.5-flash-lite` →
+  on-device `needle3.cact`. OpenRouter and Cerebras are disabled and no longer
+  offered in the UI. A provider's model chain is tried before moving on.
+- **Tool filtering (`ToolRegistry.kt`)**: every command sends only the tools
+  whose keywords it matches, plus `ask_user`. Much smaller prompts and better
+  tool choice on a 4 GB phone.
+- **Rolling history**: `Brain.clearHistory()` runs after every completed task.
+  History survives only while an `ask_user` question, a contact choice or a
+  `"then"` chain is still open.
+- **Device context (`DeviceContext.kt`)**: adds local time, day, battery %,
+  charging state and headphone connection to the prompt. No network.
+- **Groq Whisper STT (`GroqStt.kt`)**: primary recogniser when a Groq key exists
+  and the phone is online. Captured 16 kHz mono PCM is wrapped in an in-memory
+  WAV and posted to `whisper-large-v3-turbo`; failure falls back to the phone's
+  recogniser, then bundled `whistle.cact`. Settings toggle + status line.
+- **Offline VITS voice (`VoiceOutput.kt`)**: Sherpa-ONNX VITS for `en_IN` and
+  `ta_IN` loaded by reflection from `filesDir/tts_models/`; Tamil chosen when the
+  reply contains Tamil script; rate 0.88; generation-counter cancellation. When
+  the optional AAR/models are absent, July uses the phone's female `en-IN` /
+  `ta-IN` voice. Sarvam was removed.
+- **Floating status pill (`JulyAccessibilityService.kt`)**: Aurora
+  `TYPE_ACCESSIBILITY_OVERLAY` pill showing Listening / Thinking / Speaking /
+  Awaiting confirmation; hides fully when idle; tapping it stops July.
+- **WhatsApp contact resolution (`ContactsHelper.kt` + `Messaging.kt`)**: contacts
+  are ranked locally by `ContactsContract`, aliases, `Names.kt` fuzzy scoring and
+  (when granted) `CallLog.Calls` frequency/recency. Numbers are normalised to
+  E.164 digits (`91` default for 10-digit Indian numbers). July asks before
+  opening when two different people match, then opens the exact chat via
+  `https://api.whatsapp.com/send?phone=<digits>`; it never scrolls the chat list
+  and verifies the title before typing/sending.
+- **Safety unchanged**: every `ActionPolicy` check and the Android Keystore
+  encryption remain in place. `READ_CALL_LOG` is optional and used only for
+  ranking.
+- **Tests**: `ContactsRankingTest`, `GroqSttTest`, `ToolRegistrySubsetTest` added.
+- **README** updated for the new architecture and privacy model.
 
 
 ### Multi-provider brain, Azure voice, forms and new UI (committed `ef96077`)
 
-> Historical note: Azure was removed in the current batch and replaced by Sarvam
-> voice. The rest of this section still describes the shipped architecture.
+> Historical note: Azure was removed and later Sarvam too. Speech is now
+> on-device Sherpa-ONNX VITS with the phone voice as fallback. The rest of this
+> section still describes the shipped architecture.
 
 - **Free multi-provider brain (`Brain.kt` + `BrainPrompts.kt`)**: OpenRouter →
   Gemini → Groq → Cerebras, automatic fallback on 402/429, auth or network
@@ -227,7 +251,7 @@ have · **P3** later.
   waits and benign-dialog dismissal.
 - **Widget (`JulyWidgetProvider`)**: home-screen Listen/Stop with live status.
 - **Audit retention/export**: 200 entries / 7 days, `exportText()`, Share buttons.
-- **Release config**: version 1.1 (code 2), optional `keystore.properties`
+- **Release config**: version 1.3 (code 4), optional `keystore.properties`
   signing, R8 keep rules verified with `assembleRelease`.
 - **Tests**: `HardeningTest` (12 new tests).
 
@@ -258,20 +282,23 @@ Then check, in order:
    - "open WhatsApp", "open Chrome", "go home", "scroll down", "go back".
    - Read the audit log on screen to confirm what was heard.
 3. **Cloud brain and fallback**
-   - Add each free key in **Settings → Cloud brain** and tap **Test** on each card
-     → "Connected · <model>".
-   - Set a preferred provider, speak one command, and confirm the Home **Brain**
-     card marks it "used last".
-   - Temporarily replace one key with a wrong value → July must name that
-     provider's failure and continue with the next one, then the on-device model.
+   - Add the Groq key and a Google AI Studio key in **Settings → Cloud brain**
+     and tap **Test** on each card → "Connected · <model>".
+   - Speak one command and confirm the Home **Brain** card shows Groq used first,
+     then its second model, then Gemini, then the on-device model.
+   - Temporarily replace the Groq key with a wrong value → July must name the
+     Groq failure and continue with Gemini, then the on-device model.
    - Enable airplane mode → the command still works via the on-device brain.
    - Ask a general question with the cloud on (e.g. "what is the capital of
      France") and confirm the spoken answer.
 4. **WhatsApp**
-   - Existing chat on the home list.
-   - Contact only reachable through Search.
-   - Emoji/oddly-spelled contact name.
-   - Confirm the chat title check does not send to the wrong person.
+   - "send a WhatsApp to Amma saying I am late" → July resolves the contact,
+     asks to confirm, then opens the exact chat without scrolling the list.
+   - A contact only reachable through Search (not in the recent list) still opens
+     directly via the number deep link.
+   - Two contacts with similar names (e.g. Sai SRM / Sai MGCV) → July asks which
+     one before opening WhatsApp.
+   - Confirm the chat title check prevents sending to the wrong person.
 5. **Calls**
    - "call Amma" → yes/no → dials.
    - Two contacts with the same first name → July asks which one.
@@ -308,7 +335,10 @@ Then check, in order:
    - Switch Speech language → Tamil, say a simple Tamil command with the cloud
      on; July must **speak** the Tamil reply in Tamil.
    - Switch to Both and mix Tamil + English in one sentence.
-   - Turn Phone speech recognition off → Whistle drives the mic again.
+   - Turn **Groq Whisper** off → the phone's recogniser drives the mic; turn
+     **Phone speech recognition** off too → Whistle drives it.
+   - Enable Whisper with the key and mobile data, speak a Tanglish sentence →
+     the audit log must show the accurate Whisper transcript.
    - The **Chats** tab shows the last exchanges as bubbles without anything
      being typed.
 10. **Long commands**
@@ -346,18 +376,19 @@ Then check, in order:
     - Turn the cloud brain off and say a Tamil command → July must explain that
       Tamil needs a cloud key (not fail silently).
     - Also confirm the English voice is female via **Next English voice**.
-15. **Sarvam neural voice**
-    - Add the Sarvam subscription key in **Settings → Voice**; the status becomes
-      "Ready · bulbul:v3 · priya / kavya".
-    - Tap **Sarvam English** and **Sarvam Tamil**; both must sound natural and
-      female. If Tamil is too fast, try another v3 speaker such as `neha`,
-      `ishita` or `suhani` in the speaker field.
-    - Turn mobile data off mid-reply → the same sentence must fall back to the
-      phone voice instead of going silent, and the app must not crash.
-    - Spend the last credit (or temporarily use a wrong key) → the app should
-      say it is using the phone voice, then keep working.
-    - Reply with a saved phone/email/address → confirm the phone voice speaks it
-      (the sentence is not sent to Sarvam).
+15. **On-device neural voice**
+    - With the Sherpa-ONNX AAR and VITS models added, **Settings → Voice** shows
+      "Ready · English India and Tamil".
+    - Tap **Test English** and **Test Tamil**; both must sound natural and
+      female, and play without a network.
+    - Ask a question that returns Tamil script → the Tamil model speaks it.
+    - Remove or rename a model folder → July must fall back to the phone voice
+      and say so in the status line, never go silent or crash.
+    - Start a long reply, then speak again while it is playing → the old audio
+      stops immediately (generation counter).
+    - Tap the floating pill while July is speaking → speech stops at once.
+    - With no AAR/models at all, the phone's female `en-IN` / `ta-IN` voice is
+      used and **Test English** / **Test Tamil** still play.
 16. **Messaging across apps**
     - "message Krishna on WhatsApp saying …" → confirm → correct chat.
     - "send an SMS to Krishna saying …" → confirm → Messages.
@@ -474,7 +505,7 @@ accessibility timing.
 
 28. Instrumented tests on the real device (Compose UI + accessibility helpers).
 29. ~~Release build~~ — done: `assembleRelease` succeeds with R8 and keep rules;
-    version 1.1 / code 2. Signing is optional via `keystore.properties`; without
+    version 1.3 / code 4. Signing is optional via `keystore.properties`; without
     it the release APK is unsigned. Verify the models still load after shrinking
     on the phone.
 30. ~~Local crash log file~~ — done: `CrashLog` + UI card with Share/Clear.
@@ -544,7 +575,8 @@ accessibility timing.
   only a legacy facade.
 - **Brain:** `Brain.complete()` returns a `BrainReply` or null; add a provider in
   the `providers` map and its model setting in `AppSettings`. Prompts live in
-  `BrainPrompts.kt`.
+  `BrainPrompts.kt`. `ToolRegistry.subsetFor` decides which tools each command
+  sees; `Brain.clearHistory()` is called from `afterCommand`.
 - **Profiles/forms:** `Profiles` (encrypted store) → `FormSession.plan` →
   `JulyAccessibilityService.formFields/fillFormField/clickSubmitForm`. Keep
   secret-field blocking in `FormMatching`.
@@ -568,10 +600,12 @@ accessibility timing.
   `ContactsHelper.findAll` (fuzzy scan), `resolveContacts` in the service.
 - **Clock commands:** `LocalCommands.kt` runs before the model; edit the regex
   there, not the prompt.
-- **Speech input:** `startListeningSource` picks Android `SpeechRecognizer`
-  (`buildRecognizerIntent`) or the bundled Whistle loop (`runCaptureSession`).
-- **Voice:** `AssistantService.applyVoice` scores `tts.voices`; tweak
-  `voiceScore` for other OEMs/engines.
+- **Speech input:** `startListeningSource` prefers Groq Whisper (`GroqStt`), then
+  Android `SpeechRecognizer` (`buildRecognizerIntent`), then the bundled Whistle
+  loop (`runCaptureSession`).
+- **Voice output:** `VoiceOutput.kt` is the reflection bridge to Sherpa-ONNX VITS
+  (`filesDir/tts_models/en_IN`, `ta_IN`); `AssistantService.speak` falls back to
+  the phone voice. Tweak `AssistantService.voiceScore` for OEM voice choices.
 - **UI state:** `AssistantState` flows; the service updates them.
 - **Build:** set `JAVA_HOME` to `E:\Android\Android Studio\jbr` and keep
   `AndroidApp/gradle/gradle-daemon-jvm.properties` deleted (gitignored).
@@ -598,6 +632,10 @@ accessibility timing.
 - Android's speech service may need data or a downloaded offline pack, and some
   OEMs do not offer Tamil. The app falls back to English-only Whistle after
   repeated failures (and flips the setting off).
+- Groq Whisper needs a key and network; offline it falls back automatically. The
+  offline VITS voice stays silent until the optional Sherpa-ONNX AAR is in
+  `app/libs/` and the `en_IN` / `ta_IN` model folders exist under
+  `filesDir/tts_models/`; until then the phone's female voice is used.
 - The bundled speech model is English-only; Tamil correctness depends on the
   phone recogniser plus a cloud provider.
 - Fuzzy contact matching is deliberately generous; if a wrong person appears,

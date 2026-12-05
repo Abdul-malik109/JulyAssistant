@@ -185,7 +185,7 @@ fun HomeScreen(
                             when {
                                 settings.brainProvider == id -> "preferred"
                                 brainProvider == Brain.labelFor(id) -> "used last"
-                                id == "openrouter" -> "${Brain.openRouterModels().size} free models"
+                                id == "groq" -> "${Brain.groqModels().size} models"
                                 id == "gemini" -> "${Brain.geminiModels().size} models"
                                 else -> Brain.modelFor(id)
                             },
@@ -193,6 +193,21 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${providers.size + 1}. On-device model",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "offline fallback",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 if (brainError.isNotBlank()) {
                     Text(

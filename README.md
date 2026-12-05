@@ -1,23 +1,24 @@
 # July Assistant
 
-July is a personal Android voice assistant that runs on one phone. You speak, July
-transcribes on-device, decides which action to take with a free cloud brain
-(OpenRouter with a free-model chain → Gemini with its own model chain → Groq →
-Cerebras, automatic fallback), and then uses Android's Accessibility Service to
-tap, type, open apps, send messages on WhatsApp/SMS/Instagram/Telegram, fill
-forms, search, and place calls. It speaks with a natural female Indian
-English/Tamil voice (Sarvam `bulbul:v3`, or the phone's own engine). It is built
-to be useful while refusing the things that must never be automated: passwords,
-PINs, OTPs, banking apps and payment buttons.
+July is a personal Android voice assistant that runs on one phone. You speak, Groq
+Whisper (or the phone's recogniser, or the bundled offline model) transcribes,
+and a free cloud brain (Groq `qwen3.8-27b` → Groq `gpt-oss-120b` → Gemini
+`2.5-flash` → Gemini `2.5-flash-lite` → on-device `needle3.cact`) decides what to
+do. July then uses Android's Accessibility Service to tap, type, open apps, send
+messages on WhatsApp/SMS/Instagram/Telegram, fill forms, search, and place
+calls. It speaks with a natural female Indian English/Tamil voice generated on
+the phone (Sherpa-ONNX VITS, with the phone's own female voice as a fallback). It
+is built to be useful while refusing the things that must never be automated:
+passwords, PINs, OTPs, banking apps and payment buttons.
 
-> **Status:** the code compiles, **89 unit tests pass**, Android lint passes with
+> **Status:** the code compiles, **106 unit tests pass**, Android lint passes with
 > no errors, and the debug APK builds at
-> `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~63 MB). Everything is
-> designed around **free tiers only** — no paid plan, no card, no overage. It has
-> not yet been runtime-tested on a physical phone in this workspace (no device
-> was attached, and the only emulator is x86_64 while the native model is
-> arm64-only). See `TODO.md` for the exact verification checklist and section 6
-> for wireless install steps.
+> `AndroidApp/app/build/outputs/apk/debug/app-debug.apk` (~64 MB), version 1.3 (4).
+> Everything is designed around **free tiers only** — no paid plan, no card, no
+> overage. It has not yet been runtime-tested on a physical phone in this
+> workspace (no device was attached, and the only emulator is x86_64 while the
+> native model is arm64-only). See `TODO.md` for the exact verification checklist
+> and section 6 for wireless install steps.
 
 ---
 
@@ -25,12 +26,12 @@ PINs, OTPs, banking apps and payment buttons.
 
 | Area | Implemented |
 |---|---|
-| Speech input | Two engines: Android's speech recogniser (better Indian accents, English/Tamil, longer sentences) and the bundled offline `whistle.cact` model. Falls back automatically if the phone's service is missing |
+| Speech input | Three engines: Groq `whisper-large-v3-turbo` when a key exists and the phone is online, then Android's speech recogniser (Indian accents, English/Tamil), then the bundled offline `whistle.cact` model. Falls back automatically at every step |
 | Wake word | Optional `"Hey July"` gate (regex variants) plus command-verb wake (`open`, `click`, `send`, `call`, `search`, …); can be turned off for always-listening |
-| Intent brain | Free multi-provider brain (`Brain.kt`): OpenRouter (a chain of free, tool-capable models), Google Gemini (its own model chain), Groq and Cerebras, tried in order with automatic fallback on rate limits, auth errors or network failure; falls back to the on-device `needle3.cact` model. Understands English, Tamil and Tanglish |
-| Speech output | Natural female Indian English and Tamil from Sarvam (`bulbul:v3`, `priya` / `kavya`) when a key is configured, with the phone's own female voice as an automatic fallback when credits, network or quota run out; Jarvis pace and a calm "sir" manner; can be muted |
+| Intent brain | Free multi-provider brain (`Brain.kt`): Groq (`qwen/qwen3.8-27b`, then `openai/gpt-oss-120b`), Google Gemini (`gemini-2.5-flash`, then `gemini-2.5-flash-lite`), tried in order with automatic fallback; then the on-device `needle3.cact` model. Understands English, Tamil and Tanglish. Each turn sends only the tools relevant to that command |
+| Speech output | On-device female Indian English and Tamil from Sherpa-ONNX VITS (`filesDir/tts_models/en_IN` and `ta_IN`), with the phone's own female `en-IN`/`ta-IN` voice as an automatic fallback. Jarvis pace, calm "sir" manner, muteable, stale audio cancelled by a generation counter |
 | Phone control | Open any installed app, tap text, type text, back, home, scroll, read screen; asks when two installed apps score almost the same |
-| Messaging | One `send_message` tool for WhatsApp, SMS, Instagram, Telegram, Signal, Messenger and other installed apps. Deep links first, then an accessibility fallback that searches the contact and presses Send; always confirmed |
+| Messaging | One `send_message` tool for WhatsApp, SMS, Instagram, Telegram, Signal, Messenger and other installed apps. Contacts are resolved locally and ranked with the user's aliases, fuzzy names and recent call frequency before any app opens; WhatsApp then uses a direct `send?phone=` link and verifies the chat before typing. Always confirmed |
 | Forms | `open_url` opens a shared link, `read_form` lists visible fields, `fill_form` fills from an encrypted local profile, `submit_form` clicks Submit after confirmation. Secret-looking fields are never filled or asked for |
 | Profiles | Encrypted multi-profile store (label, name, phone, email, address, unlimited custom `key=value` fields). Only profile *labels* ever reach a model; values stay on the phone |
 | Contacts | Your own "My people" alias list (`Sudhar-son \| sudharson, sudhar son`), fuzzy matching that ignores hyphens/case/accents, and a spoken "which one?" list when several contacts share a name (Sai SRM / Sai MGCV / Sai CARE). One- and two-letter saved names never match unrelated long words |
@@ -44,9 +45,10 @@ PINs, OTPs, banking apps and payment buttons.
 | Search | Google search and YouTube search, plus opening an nth result (result-row heuristic skips toolbars) |
 | Safety | Central `ActionPolicy`, sensitive-package blocking (built-in + asset list), password-field refusal, PIN-pad/OTP screen detection, payment-screen detection, destructive-action confirmation, locked-device blocking, notification Yes/No buttons, audit log, chat-app allowlist that still keeps banks and secret screens blocked |
 | Privacy tooling | Every provider key typed in the UI and encrypted with a per-provider Android Keystore AES-GCM alias; profiles and the alias list encrypted the same way; local crash log; finance-app drift scan. Only the recognised command text is ever sent to a model |
-| UI | "Aurora" theme and bottom-navigation app shell: **Home** (live status, hero, brain order, try-saying chips, capabilities, recent conversation), **Chats** (bubbles + activity timeline, share/clear), **People** (profiles editor + name aliases), **Settings** (provider keys/models/tests, Sarvam voice, speech, behaviour, permissions, privacy, about). Plus a Quick Settings tile and widget |
+| UI | "Aurora" theme and bottom-navigation app shell: **Home** (live status, hero, brain order, try-saying chips, capabilities, recent conversation), **Chats** (bubbles + activity timeline, share/clear), **People** (profiles editor + name aliases), **Settings** (Groq/Gemini keys and model chains, on-device voice, Whisper, speech, behaviour, permissions, privacy, about). Plus a Quick Settings tile and widget |
 | Widget | Home-screen widget with **Listen** / **Stop** and a live status line |
-| Settings | Cloud brain on/off and preferred provider, OpenRouter free-model chain with quota check, Gemini model chain, per-provider API key + connection test, Sarvam key/speakers, natural female voice, phone speech recognition, speech language (English / Tamil / English + Tamil), wake phrase (custom), calls, speak replies, brief answers, dry run, listen-only-screen-on, permissions, SMS tools, privacy controls |
+| Floating pill | An Aurora accessibility overlay shows Listening / Thinking / Speaking / Awaiting confirmation in the corner, hides completely when idle, and stops July when tapped |
+| Settings | Cloud brain on/off and preferred provider, Groq model chain, Gemini model chain, per-provider API key + connection test, on-device voice toggle/tests, Groq Whisper toggle, phone speech recognition, speech language (English / Tamil / English + Tamil), wake phrase (custom), calls, speak replies, brief answers, dry run, listen-only-screen-on, permissions, SMS tools, privacy controls |
 | Logging | Local-only rolling audit log (200 entries, 7-day retention) that automatically records every recognised phrase and every spoken reply, with manual Share export; no uploads |
 
 ---
@@ -67,9 +69,9 @@ PINs, OTPs, banking apps and payment buttons.
                           └───────┬───────────────────────┬───────────┘
                                   │                       │
                     ┌─────────────▼──────────┐   ┌────────▼─────────────┐
-                    │   Needle (on-device)   │   │  Cloud brain (4)     │
-                    │ needle3.cact (tools)   │   │ OpenRouter · Gemini  │
-                    │ whistle.cact (speech)  │   │ Groq · Cerebras      │
+                    │   Needle (on-device)   │   │  Cloud brain (2)     │
+                    │ needle3.cact (tools)   │   │ Groq · Gemini        │
+                    │ whistle.cact (speech)  │   │ automatic fallback   │
                     └─────────────┬──────────┘   └────────┬─────────────┘
                                   │ JSON tool calls       │
                                   └───────────┬───────────┘
@@ -95,52 +97,57 @@ PINs, OTPs, banking apps and payment buttons.
 1. `AudioRecord` with `VOICE_RECOGNITION` source, 16 kHz, mono, 20 ms frames.
 2. Adaptive noise floor; a segment starts after two loud frames and ends after
    600 ms of quiet (or a hard cap).
-3. The PCM segment is sent to `NeedleBridge.nativeTranscribe(...)` with keyword
-   biasing (`Hey July`, app names, `Call`, `Message`, `Search`, `Play`, `Open`).
+3. The segment is wrapped in an in-memory WAV and sent to Groq
+   `whisper-large-v3-turbo` when a key exists and the phone is online. On any
+   failure (no key, offline, 429, server error) the same PCM goes to
+   `NeedleBridge.nativeTranscribe(...)` with keyword biasing (`Hey July`, app
+   names, `Call`, `Message`, `Search`, `Play`, `Open`).
 4. Transcription text is lowercased and passed to `handleVoiceInput`.
 5. While TTS is speaking, capture frames are discarded so July does not hear
    itself.
 
 ### The brains
 
-- **Cloud brain (`Brain.kt`)** — one interface over four free providers. July
-  tries the user's preferred provider first (or OpenRouter → Gemini → Groq →
-  Cerebras in Auto), and on a 402/429, auth failure or network error silently
-  moves to the next one. Only the recognised command text plus a short rolling
-  history are sent; profile values, contacts, screen text and audio never are.
-  - OpenRouter accepts a **chain of free models** (one per line). The first is
-    the main model; the others are sent as OpenRouter's own `models` fallback
-    array. Only ids ending in `:free` are ever sent, so a paid id cannot spend
-    money. Default: `nvidia/nemotron-3-ultra-550b-a55b:free`, then Gemma and
-    other free, tool-capable models. The Settings card can refresh the live free
-    list and read the account's daily quota (about 50 requests/day for accounts
-    that have never purchased credit; extra models do **not** raise that cap).
+- **Cloud brain (`Brain.kt`)** — one interface over two free providers. July
+  tries the user's preferred provider first (or Groq → Gemini in Auto), and on a
+  429, auth failure or network error silently moves to the next `BrainResult`.
+  Only the recognised command text, a short rolling history and a tiny local
+  device line (time, battery, charging, headphones) are sent; profile values,
+  contacts, screen text and audio never are.
+  - Groq accepts a **chain of model ids** (one per line): `qwen/qwen3.8-27b`
+    first, then `openai/gpt-oss-120b`. The same free Groq key also powers
+    Whisper speech recognition.
   - Gemini uses a **chain of model ids** too, tried in order
-    (`gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash` by
-    default). It needs a Google AI Studio key; an OpenRouter key will not work
-    on this endpoint. The free AI Studio quota is separate from OpenRouter's.
-  - OpenRouter and Groq / Cerebras use the OpenAI chat-completions shape; Gemini
-    uses `systemInstruction` + `functionDeclarations`. All four receive the same
-    `ToolRegistry` schema.
+    (`gemini-2.5-flash`, `gemini-2.5-flash-lite` by default). It needs a Google
+    AI Studio key; a Groq key will not work on this endpoint.
+  - Both use the OpenAI chat-completions shape for Groq and
+    `systemInstruction` + `functionDeclarations` for Gemini. Each turn receives
+    only the tools relevant to that command (plus `ask_user`), which keeps the
+    prompt small on a 4 GB phone and makes small models choose better.
   - `BrainState` exposes the last provider, the attempt chain and the failure
     kind for the UI; `Brain.probe()` powers the per-provider **Test** button.
+  - The rolling history is cleared after every completed task. It survives only
+    while an `ask_user` clarification, a contact choice or a `"then"` chain is
+    still open.
   - The prompt (`BrainPrompts.kt`) makes July Jarvis-like, bilingual
     English/Tamil/Tanglish, and instructs it to ask one short question when a
     detail is missing rather than guess. It sees profile *labels* only.
 - **Needle 3 (on-device):** `needle3.cact` handles text/tool calls and
   `whistle.cact` handles speech. Static tools are declared at init. If the full
-  tool set does not fit the context, July retries with the four core tools.
+  tool set does not fit the context, July retries with the core tools.
   Used when no key is saved, the cloud brain is off, or every provider failed.
 
 ### Voice output
 
-`SarvamVoice.kt` synthesises with Sarvam's `bulbul:v3` model when a key is saved,
-using `kavya` for Tamil and `priya` for English (both editable in Settings).
-Pace is slightly slowed for a calm assistant. If Sarvam is not configured,
-out of credits, rate-limited or offline, `speak()` falls back to the phone's TTS
-with the best installed female Indian voice. Replies that contain a saved phone
-number, email or address are always spoken locally and never sent to Sarvam.
-Generation counters cancel stale audio when a new reply starts.
+`VoiceOutput.kt` loads Sherpa-ONNX VITS models from
+`filesDir/tts_models/en_IN/` and `ta_IN/` (`model.onnx` + `tokens.txt`, optional
+`lexicon.txt` and `espeak-ng-data/`) and generates speech entirely on the phone.
+Tamil is chosen when the reply contains Tamil script; the pace is set to `0.88`
+for a calm assistant. The Sherpa runtime is optional and loaded by reflection,
+so the app still builds and runs when the AAR or models are absent. In that case
+`speak()` falls back to the phone's TTS with the best installed female Indian
+voice. Generation counters cancel stale audio when a new reply starts, and
+tapping the floating pill stops speech immediately.
 
 ---
 
@@ -279,11 +286,13 @@ JulyAssistant/
 │       ├── java/com/july/assistant/
 │       │   ├── MainActivity.kt           bottom-nav app shell
 │       │   ├── AssistantService.kt       mic, brain loop, tools, forms, TTS
-│       │   ├── Brain.kt                  multi-provider cloud brain + fallback
-│       │   ├── BrainPrompts.kt           the single system prompt
+│       │   ├── Brain.kt                  Groq/Gemini chain + fallback
+│       │   ├── BrainPrompts.kt           the single system prompt + device line
 │       │   ├── ApiKeys.kt                encrypted keys for every provider
 │       │   ├── SecretBox.kt              AES-GCM Keystore helper
-│       │   ├── SarvamVoice.kt            Sarvam TTS + phone-voice fallback
+│       │   ├── GroqStt.kt                Whisper STT (in-memory WAV + multipart)
+│       │   ├── VoiceOutput.kt            Sherpa-ONNX VITS + reflection + fallback
+│       │   ├── DeviceContext.kt          local time/battery/headphone prompt line
 │       │   ├── Profiles.kt               encrypted multi-profile store
 │       │   ├── FormSession.kt            local form matching / missing-field queue
 │       │   ├── Messaging.kt              app resolution + deep links
@@ -350,36 +359,36 @@ Output:
 AndroidApp/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The APK is ~63 MB because it contains two uncompressed `.cact` models.
+The APK is ~64 MB because it contains two uncompressed `.cact` models.
 
 ### API keys (free tiers)
 
 All keys are optional; add as many as you like and July will use the next one
-when a provider is rate-limited. Each is typed into **Settings → Cloud brain**
-(and the Sarvam key under **Voice**), encrypted with its own AES-GCM key in the
-Android Keystore, and stored in `july_secrets`. **Forget** deletes both the
-ciphertext and the Keystore entry.
+when a provider is rate-limited. Each is typed into **Settings → Cloud brain**,
+encrypted with its own AES-GCM key in the Android Keystore, and stored in
+`july_secrets`. **Forget** deletes both the ciphertext and the Keystore entry.
 
 | Provider | Where to get a free key | Default model |
 |---|---|---|
-| OpenRouter | openrouter.ai → Keys (free models end in `:free`) | `nvidia/nemotron-3-ultra-550b-a55b:free` + free chain |
-| Google Gemini | aistudio.google.com/apikey (no card) | `gemini-2.5-flash` + chain |
-| Groq | console.groq.com/keys | `openai/gpt-oss-120b` |
-| Cerebras | cloud.cerebras.ai | `llama-3.3-70b` |
-| Sarvam AI | dashboard.sarvam.ai (₹100 one-time signup credit) | `bulbul:v3` · `priya` / `kavya` |
+| Groq | console.groq.com/keys | `qwen/qwen3.8-27b`, then `openai/gpt-oss-120b`; also powers Whisper STT |
+| Google Gemini | aistudio.google.com/apikey (no card) | `gemini-2.5-flash`, then `gemini-2.5-flash-lite` |
 
-**OpenRouter free tier:** about 50 requests/day for the whole account when less
-than $10 has ever been purchased. Extra free models help with a busy or retired
-model, but they do not raise the daily cap. OpenRouter's response is also the
-place to press **Check free quota** in Settings. When the cap is hit, July moves
-to Gemini (if a Google AI Studio key was added), then Groq / Cerebras, and
-finally the on-device model.
+**Groq free tier:** the primary brain and the Whisper recogniser share one key.
+The model chain means a retired or busy model moves to the next one without a
+settings change. When Groq's limit is reached, July moves to Gemini, then the
+on-device model.
 
-**Sarvam credit:** ₹100 on signup, one-time and non-expiring — not a recurring
-free tier. At ₹3 per 1,000 characters that is roughly 33,000 characters. When it
-runs out, or Sarvam is rate-limited/offline, July falls back to the phone voice
-automatically. Install **Speech Services by Google**, then download English
-(India) and Tamil voice data and pick a female voice in **Settings → Voice**.
+**Gemini free tier:** a separate free AI Studio quota. Keep billing disabled in
+Google AI Studio — that is what keeps it free.
+
+**Offline voice:** July generates English (India) and Tamil speech on the phone
+with Sherpa-ONNX VITS. The runtime AAR is optional; copy it to
+`AndroidApp/app/libs/` and place the models under
+`filesDir/tts_models/en_IN/` and `ta_IN/` (`model.onnx`, `tokens.txt`, optional
+`lexicon.txt` / `espeak-ng-data/`). With no model present, July uses the best
+female `en-IN` / `ta-IN` voice installed on the phone. Install **Speech Services
+by Google**, then download English (India) and Tamil voice data and pick a
+female voice in **Settings → Voice**.
 
 **Build-time fallback:** `AndroidApp/local.properties` may hold
 `groqApiKey=gsk_...`; it becomes `BuildConfig.GROQ_API_KEY`. This is a
@@ -548,24 +557,26 @@ WhatsApp sending always asks first:
 
 > "Send 'I will be late' to Krishna on WhatsApp. Say yes or no."
 
-Only then does July open WhatsApp, find the chat, verify the title, type the
-message and press Send.
+Only then does July resolve the contact to a number on the phone (using your
+aliases, fuzzy names and recent call frequency), open that exact chat with a
+direct `send?phone=` link — it never searches or scrolls the chat list — verify
+the title, type the message and press Send. If two different people match
+closely, July asks "which one?" before opening WhatsApp.
 
 ### How July speaks
 
 July answers the way Jarvis would — calm, brief and addressed to "sir"
 ("Very well, sir.", "Connecting you to Krishna, sir.", "Shall I proceed, sir?").
-Speech rate is 0.88, slower than a normal assistant. July prefers the installed
-**female** Indian English voice, and switches to a female Tamil voice when the
-reply is in Tamil. Tamil reply text is written in Tamil script. If the engine has
-no clearly female Tamil voice, July lifts the pitch slightly; use **Next English
+Speech is generated on the phone by Sherpa-ONNX VITS at rate 0.88 when the
+optional runtime and models are present, and switches to a Tamil model when the
+reply is in Tamil script. With no offline model, July prefers the installed
+**female** Indian English voice and a female Tamil voice. If the engine has no
+clearly female Tamil voice, July lifts the pitch slightly; use **Next English
 voice** / **Next Tamil voice** in **Settings → Voice** to cycle through installed
-phone voices and stop on a female one (it is saved). When a Sarvam key is set,
-July uses the natural `priya` (English) / `kavya` (Tamil) voices instead; use
-**Sarvam English** / **Sarvam Tamil** to hear them. **Brief answers** trims long
-replies to the first sentence or two. If the Sarvam credit runs out, July says so
-once and switches to the phone voice; replies containing saved personal values
-always use the phone voice.
+phone voices and stop on a female one (it is saved). Use **Test English** /
+**Test Tamil** to hear the on-device voice. **Brief answers** trims long replies
+to the first sentence or two. The Aurora pill in the corner shows Listening,
+Thinking, Speaking or Awaiting confirmation, and tapping it stops July.
 
 Every recognised phrase and every spoken reply is saved automatically on the
 phone. The **Chats** tab shows them as bubbles, with a separate activity
@@ -575,20 +586,20 @@ timeline for tool calls, confirmations and failures.
 
 ## 8. Privacy
 
-- **Speech input:** with "Phone speech recognition" ON (the default), audio is
-  handled by Android's speech service — usually Google, which may send audio to
-  its servers unless you have downloaded the offline language pack. Turn the
-  switch OFF to keep everything on the phone with the bundled `whistle.cact`
-  model. The app falls back to Whistle automatically if the phone service is
-  unavailable.
+- **Speech input:** with **Groq Whisper** ON and a key saved, the captured
+  utterance is posted over HTTPS to Groq's transcription endpoint for the best
+  Indian-accent/Tanglish accuracy. Turn it OFF (or go offline) to use Android's
+  speech service; turn **Phone speech recognition** OFF to stay fully on the
+  phone with the bundled `whistle.cact` model. The app falls back automatically
+  at every step.
 - Tool selection is on-device (Needle 3) unless a cloud provider is configured.
-- With the cloud brain on, only the recognised **text** of the command (and up
-  to eight previous text exchanges) is sent over HTTPS to one provider at a
+- With the cloud brain on, only the recognised **text** of the command, a short
+  rolling history (cleared after each completed task) and a local device line
+  (time, battery, charging, headphones) are sent over HTTPS to one provider at a
   time. If it is rate-limited, the same text is tried with the next provider.
   No audio, screen text, notifications, contacts or profile values are sent.
-- With Sarvam voice on, only the reply sentence being spoken is sent to Sarvam.
-  If that sentence contains a saved phone number, email or address, July uses
-  the phone's TTS instead, so the value stays on the device.
+- Voice output is generated on the device. The phone's TTS is the only fallback;
+  no sentence is sent to a voice vendor.
 - The **People** alias list, profiles and the contacts database never leave the
   phone. Only the contact name you actually spoke may appear in text sent to a
   provider. Profiles contribute only their labels to the system prompt.
@@ -612,15 +623,12 @@ timeline for tool calls, confirmations and failures.
 - Phone speech recognition depends on the phone's speech service. Without an
   offline language pack it needs data, and some OEMs do not support Tamil.
   July falls back to the bundled English-only model in that case.
-- Tamil commands/replies need a cloud provider that understands Tamil; the
-  on-device Needle model is English-only. Tamil TTS needs Tamil voice data
-  installed or a Sarvam key. The app prefers Google's speech service, but if it
-  is missing the OEM service may not support `ta-IN`.
-- OpenRouter's free daily cap (about 50 requests) is shared by the whole
-  account and can be reached quickly with multi-turn tool calls. Add a free
+- The offline VITS voice is silent until the optional Sherpa-ONNX AAR and the
+  `en_IN` / `ta_IN` model folders are added; until then July uses the phone's
+  female voice. Tamil commands/replies still need a cloud provider that
+  understands Tamil; the on-device Needle model is English-only.
+- Groq's free tier can be reached quickly with multi-turn tool calls. Add a free
   Google AI Studio key as the second provider for a separate quota.
-- Sarvam's ₹100 signup credit is one-time. There is no recurring free TTS tier,
-  so a long conversation eventually returns to the phone voice.
 - "Send him …" only works inside one chain after July clicked that chat, or
   after a contact was chosen; a fresh command needs the name again.
 - Two people with the same name are listed only when their saved names differ

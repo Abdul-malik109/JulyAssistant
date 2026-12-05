@@ -23,11 +23,8 @@ object ApiKeys {
     )
 
     val ALL: List<Spec> = listOf(
-        Spec("openrouter", "OpenRouter", "openrouter_api_key", "july_openrouter_key", "sk-or-v1-…"),
         Spec("gemini", "Google Gemini", "gemini_api_key", "july_gemini_key", "AIza…"),
-        Spec("groq", "Groq", "groq_api_key", "july_groq_key", "gsk_…"),
-        Spec("cerebras", "Cerebras", "cerebras_api_key", "july_cerebras_key", "csk-…"),
-        Spec("sarvam", "Sarvam AI", "sarvam_api_key", "july_sarvam_key", "Sarvam subscription key")
+        Spec("groq", "Groq", "groq_api_key", "july_groq_key", "gsk_…")
     )
 
     private const val FILE = "july_secrets"

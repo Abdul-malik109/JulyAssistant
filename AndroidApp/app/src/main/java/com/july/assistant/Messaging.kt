@@ -69,6 +69,28 @@ object Messaging {
     }
 
     /**
+     * Opens a WhatsApp chat directly from a normalised phone number.
+     *
+     * This is deliberately a phone-number deep link rather than a name search:
+     * the contact is resolved locally first, so July never scrolls or searches
+     * WhatsApp's chat list and can never tap the wrong person.
+     */
+    fun openWhatsAppChat(
+        context: Context,
+        number: String,
+        message: String = ""
+    ): Boolean {
+        val digits = ContactsHelper.normalizeNumber(number)
+        if (digits.length < 7) return false
+        val base = "https://api.whatsapp.com/send?phone=$digits"
+        val url = if (message.isBlank()) base else base + "&text=" + Uri.encode(message)
+        return launch(
+            context,
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.whatsapp")
+        )
+    }
+
+    /**
      * Tries a direct deep link. Returns true when the app accepted it, so the
      * caller does not need to drive the UI.
      */
@@ -79,16 +101,10 @@ object Messaging {
         message: String
     ): Boolean {
         if (number.isBlank()) return false
-        val digits = number.replace(Regex("[^0-9]"), "")
+        val digits = ContactsHelper.normalizeNumber(number)
         if (digits.length < 6) return false
         return when (app.kind) {
-            Kind.WHATSAPP -> launch(
-                context,
-                Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("https://wa.me/$digits?text=" + Uri.encode(message))
-                ).setPackage("com.whatsapp")
-            )
+            Kind.WHATSAPP -> openWhatsAppChat(context, digits, message)
             Kind.SMS -> sendSms(context, digits, message)
             Kind.TELEGRAM -> launch(
                 context,

@@ -266,10 +266,95 @@ object ToolRegistry {
 
     fun exists(name: String): Boolean = byName.containsKey(name)
 
+    /**
+     * Tools that are useful for almost any command, so a filtered prompt still
+     * has a safe general-purpose fallback. `ask_user` is always present.
+     */
+    private val BASE = listOf(
+        "ask_user", "open_app", "click_text", "type_text",
+        "press_back", "go_home", "scroll_down", "read_screen"
+    )
+
+    /**
+     * Keyword groups used to shrink the tool schema to what a command can
+     * plausibly need. Sending 25 tools on every turn wastes context and makes
+     * small models pick the wrong one; this keeps the subset around 10–14.
+     */
+    private val GROUPS: List<Pair<Regex, List<String>>> = listOf(
+        Regex(
+            "\\b(message|whatsapp|text|sms|send|tell|telegram|instagram|insta|" +
+                "signal|messenger|chat|reply|forward|anuppu|அனுப்பு)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("send_message", "send_whatsapp_message", "send_sms"),
+        Regex(
+            "\\b(call|dial|phone|ring|answer|decline|hang up|கால்)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("call_contact", "answer_call", "decline_call"),
+        Regex(
+            "\\b(play|pause|resume|next|previous|song|music|spotify|volume|mute)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("media_control", "set_volume", "youtube_search"),
+        Regex(
+            "\\b(alarm|timer|remind|wake|snooze|minutes?|seconds?|மணி)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("set_alarm", "set_timer"),
+        Regex(
+            "\\b(calendar|event|meeting|appointment|schedule|reminder)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("create_calendar_event"),
+        Regex(
+            "\\b(navigate|navigation|direction|directions|map|maps|route|" +
+                "take me|petrol|fuel|atm)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("navigate_to"),
+        Regex(
+            "\\b(search|google|look up|lookup|find|youtube|result)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("web_search", "youtube_search", "open_search_result"),
+        Regex(
+            "\\b(form|fill|apply|application|submit|register|admission|" +
+                "details|profile)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf(
+            "open_url", "read_form", "fill_form", "submit_form"
+        ),
+        Regex(
+            "\\b(notification|notifications|unread|notify)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("read_notifications"),
+        Regex(
+            "\\b(read|inbox|messages?)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("read_sms"),
+        Regex(
+            "\\b(torch|flashlight|wifi|wi-fi|bluetooth|dnd|do not disturb|" +
+                "airplane|brightness|turn on|turn off|switch)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("system_control"),
+        Regex(
+            "\\b(open|launch|start|app)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("open_app")
+    )
+
+    /** The relevant tools for [command], always including `ask_user`. */
+    fun subsetFor(command: String): List<ToolSpec> {
+        val names = LinkedHashSet<String>(BASE)
+        for ((pattern, group) in GROUPS) {
+            if (pattern.containsMatchIn(command)) names.addAll(group)
+        }
+        return names.mapNotNull { byName[it] }
+    }
+
     /** OpenAI/Groq style tool schema. */
-    fun groqJson(): JSONArray {
+    fun groqJson(): JSONArray = groqJsonFrom(ALL)
+
+    /** Tool schema limited to what [command] needs. */
+    fun groqJsonFor(command: String): JSONArray = groqJsonFrom(subsetFor(command))
+
+    private fun groqJsonFrom(specs: List<ToolSpec>): JSONArray {
         val arr = JSONArray()
-        ALL.forEach { spec ->
+        specs.forEach { spec ->
             arr.put(
                 JSONObject()
                     .put("type", "function")
@@ -298,6 +383,20 @@ object ToolRegistry {
                         .put("parameters", spec.parameters)
                 )
             }
+        return arr.toString()
+    }
+
+    /** Needle schema for one command, so small prompts stay fast. */
+    fun needleJsonFor(command: String): String {
+        val arr = JSONArray()
+        subsetFor(command).filter { it.local }.forEach { spec ->
+            arr.put(
+                JSONObject()
+                    .put("name", spec.name)
+                    .put("description", spec.description)
+                    .put("parameters", spec.parameters)
+            )
+        }
         return arr.toString()
     }
 

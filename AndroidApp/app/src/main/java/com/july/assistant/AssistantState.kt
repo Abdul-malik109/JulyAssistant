@@ -19,6 +19,15 @@ object AssistantState {
     /** True only between "speech started" and "result/error" from the mic. */
     val hearing = MutableStateFlow(false)
 
+    /**
+     * What July is doing right now, for the floating status pill:
+     * "idle", "listening", "thinking", "speaking" or "confirm".
+     */
+    val activity = MutableStateFlow("idle")
+
+    /** Incremented when the pill is tapped; the service stops itself. */
+    val stopRequested = MutableStateFlow(0L)
+
     /** Human-readable note when the requested TTS language/voice is missing. */
     val ttsWarning = MutableStateFlow<String?>(null)
 
