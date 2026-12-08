@@ -261,4 +261,16 @@ object ActionPolicy {
         }
         return Decision(Risk.AUTO, "")
     }
+
+    /**
+     * Read-only tools must never be delayed by the low-confidence confirmation
+     * downgrade. They either answer or fail; they cannot change the phone.
+     */
+    private val READ_ONLY_TOOLS = setOf(
+        "get_device_status", "read_notifications", "read_screen",
+        "look_at_screen_or_camera",
+        "go_home", "press_back", "scroll_down"
+    )
+
+    fun isReadOnlyTool(name: String): Boolean = name in READ_ONLY_TOOLS
 }

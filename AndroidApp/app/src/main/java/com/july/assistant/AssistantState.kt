@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
  */
 object AssistantState {
     val serviceRunning = MutableStateFlow(false)
+    /** True while July may listen or act; false once shutdown begins. */
+    val running = MutableStateFlow(false)
     val modelsReady = MutableStateFlow(false)
     val accessibilityConnected = MutableStateFlow(false)
 
@@ -18,6 +20,9 @@ object AssistantState {
 
     /** True only between "speech started" and "result/error" from the mic. */
     val hearing = MutableStateFlow(false)
+
+    /** Normalised microphone loudness 0..1 for the Aurora visualizer. */
+    val audioLevel = MutableStateFlow(0f)
 
     /**
      * What July is doing right now, for the floating status pill:

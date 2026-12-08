@@ -5,7 +5,10 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
@@ -34,8 +37,8 @@ object VoiceOutput {
 
     private const val TAG = "JulyVoiceOutput"
 
-    /** Slightly slower than the model default sounds calmer and clearer. */
-    private const val RATE = 0.88f
+    /** Slightly brisker than the model default: smooth butler cadence, not rushed. */
+    private const val RATE = 0.94f
 
     private val generation = AtomicInteger(0)
     private val main = Handler(Looper.getMainLooper())
@@ -72,17 +75,77 @@ object VoiceOutput {
     fun ready(context: Context, tamil: Boolean): Boolean =
         engineAvailable() && resolve(context, tamil) != null
 
-    fun status(context: Context): String = when {
-        !engineAvailable() ->
-            "Sherpa runtime not bundled — using the phone's female voice."
-        resolve(context, false) == null && resolve(context, true) == null ->
-            "No VITS models found in tts_models/en_IN or ta_IN — using the phone voice."
-        resolve(context, false) != null && resolve(context, true) != null ->
-            "Ready · English India and Tamil, on the device."
-        resolve(context, false) != null ->
-            "Ready · English India. Tamil uses the phone voice."
-        else ->
-            "Ready · Tamil. English uses the phone voice."
+    private fun remoteEnabled(): Boolean =
+        AppSettings.state.value.ttsProvider == "openai" &&
+            Brain.ttsKey().isNotEmpty()
+
+    /** Which engines can actually speak right now, for the service and UI. */
+    fun canSpeak(context: Context, tamil: Boolean): Boolean = when (
+        AppSettings.state.value.ttsProvider
+    ) {
+        "openai" -> remoteEnabled()
+        "system" -> false
+        else -> ready(context, tamil)
+    }
+
+    fun status(context: Context): String = when (AppSettings.state.value.ttsProvider) {
+        "openai" -> if (remoteEnabled()) {
+            "Ready · ${AppSettings.state.value.ttsModel.ifBlank { "tts-1" }} · " +
+                AppSettings.state.value.ttsVoice.ifBlank { "nova" } + " (hosted)"
+        } else {
+            "Add a key for hosted TTS — using the phone voice."
+        }
+        "system" -> "Android built-in female voice."
+        else -> when {
+            !engineAvailable() ->
+                "Sherpa runtime not bundled — using the phone's female voice."
+            resolve(context, false) == null && resolve(context, true) == null ->
+                "No VITS models found in tts_models/en_IN or ta_IN — using the phone voice."
+            resolve(context, false) != null && resolve(context, true) != null ->
+                "Ready · English India and Tamil, on the device."
+            resolve(context, false) != null ->
+                "Ready · English India. Tamil uses the phone voice."
+            else ->
+                "Ready · Tamil. English uses the phone voice."
+        }
+    }
+
+    /** Tiny hosted-TTS probe for Settings; returns status and latency. */
+    fun probe(): String {
+        if (!remoteEnabled()) return "No key saved"
+        val started = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        return try {
+            val s = AppSettings.state.value
+            val url = Byok.join(Brain.ttsBaseUrl(), "audio/speech")
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 25_000
+            conn.setRequestProperty("Authorization", "Bearer ${Brain.ttsKey()}")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.doOutput = true
+            val body = JSONObject()
+                .put("model", s.ttsModel.ifBlank { "tts-1" })
+                .put("voice", s.ttsVoice.ifBlank { "nova" })
+                .put("input", "Test.")
+                .put("response_format", "mp3")
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = conn.responseCode
+            val ms = System.currentTimeMillis() - started
+            when (code) {
+                200 -> "Connected · ${s.ttsModel.ifBlank { "tts-1" }} · " +
+                    "${s.ttsVoice.ifBlank { "nova" }} · ${ms}ms"
+                401, 403 -> "HTTP $code · Invalid Key"
+                404 -> "HTTP 404 · Endpoint/model not found"
+                429 -> "HTTP 429 · Quota Exceeded"
+                else -> "HTTP $code"
+            }
+        } catch (e: Exception) {
+            "No connection · ${e.message ?: "network error"}"
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
     }
 
     /** Stops playback and invalidates any synthesis still in flight. */
@@ -109,8 +172,12 @@ object VoiceOutput {
         onDone: () -> Unit,
         onFailure: () -> Unit
     ): Boolean {
-        val files = resolve(context, tamil) ?: return false
         if (text.isBlank()) return false
+        if (remoteEnabled()) {
+            speakRemote(context, text, onDone, onFailure)
+            return true
+        }
+        val files = resolve(context, tamil) ?: return false
         val gen = generation.incrementAndGet()
         exec.execute {
             val wav = runCatching { synthesize(context, files, text) }
@@ -129,6 +196,68 @@ object VoiceOutput {
             }
         }
         return true
+    }
+
+    /** OpenAI-compatible `/audio/speech`; MP3 is played by MediaPlayer. */
+    private fun speakRemote(
+        context: Context,
+        text: String,
+        onDone: () -> Unit,
+        onFailure: () -> Unit
+    ) {
+        val gen = generation.incrementAndGet()
+        exec.execute {
+            val file = runCatching { fetchRemoteSpeech(context, text) }
+                .onFailure { Log.w(TAG, "Hosted TTS failed", it) }
+                .getOrNull()
+            if (file == null) {
+                main.post { if (gen == generation.get()) onFailure() }
+                return@execute
+            }
+            main.post {
+                if (gen != generation.get()) {
+                    file.delete()
+                    return@post
+                }
+                play(file, gen, onDone, onFailure)
+            }
+        }
+    }
+
+    private fun fetchRemoteSpeech(context: Context, text: String): File? {
+        val s = AppSettings.state.value
+        val url = Byok.join(Brain.ttsBaseUrl(), "audio/speech")
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("Authorization", "Bearer ${Brain.ttsKey()}")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.doOutput = true
+            val body = JSONObject()
+                .put("model", s.ttsModel.ifBlank { "tts-1" })
+                .put("voice", s.ttsVoice.ifBlank { "nova" })
+                .put("input", text.take(2_000))
+                .put("response_format", "mp3")
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (conn.responseCode != 200) {
+                Log.w(TAG, "Hosted TTS HTTP ${conn.responseCode}")
+                return null
+            }
+            val dir = File(context.cacheDir, "tts").apply { mkdirs() }
+            val file = File(dir, "july-${System.nanoTime()}.mp3")
+            conn.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
+            if (file.length() <= 0L) {
+                file.delete()
+                null
+            } else {
+                file
+            }
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
     }
 
     // ------------------------------------------------------------------ playback

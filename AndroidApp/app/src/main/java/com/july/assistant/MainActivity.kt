@@ -80,6 +80,12 @@ class MainActivity : ComponentActivity() {
                     notificationAccess = notificationAccess.collectAsState().value,
                     onStart = { ensurePermissionsAndStart() },
                     onStop = { stopService(Intent(this, AssistantService::class.java)) },
+                    onInterrupt = {
+                        startService(
+                            Intent(this, AssistantService::class.java)
+                                .setAction(AssistantService.ACTION_INTERRUPT)
+                        )
+                    },
                     onOpenAccessibility = {
                         startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
@@ -122,7 +128,11 @@ class MainActivity : ComponentActivity() {
             !granted(Manifest.permission.POST_NOTIFICATIONS)
         ) needed += Manifest.permission.POST_NOTIFICATIONS
         if (!granted(Manifest.permission.READ_CONTACTS)) needed += Manifest.permission.READ_CONTACTS
+        if (!granted(Manifest.permission.CAMERA)) needed += Manifest.permission.CAMERA
         if (!granted(Manifest.permission.CALL_PHONE)) needed += Manifest.permission.CALL_PHONE
+        if (Build.VERSION.SDK_INT >= 26 &&
+            !granted(Manifest.permission.ANSWER_PHONE_CALLS)
+        ) needed += Manifest.permission.ANSWER_PHONE_CALLS
 
         if (needed.isEmpty()) startAssistant() else permissionLauncher.launch(needed.toTypedArray())
     }
@@ -154,6 +164,7 @@ private fun JulyRoot(
     notificationAccess: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onInterrupt: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onAllowSms: () -> Unit,
@@ -231,6 +242,7 @@ private fun JulyRoot(
                 notificationAccess = notificationAccess,
                 onStart = onStart,
                 onStop = onStop,
+                onInterrupt = onInterrupt,
                 onOpenChats = { tabIndex = Tab.CHATS.ordinal },
                 onOpenSettings = { tabIndex = Tab.SETTINGS.ordinal }
             )

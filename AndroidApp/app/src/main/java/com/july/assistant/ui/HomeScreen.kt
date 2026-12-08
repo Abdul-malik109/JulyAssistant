@@ -38,6 +38,7 @@ import com.july.assistant.AssistantState
 import com.july.assistant.AuditLog
 import com.july.assistant.Brain
 import com.july.assistant.BrainState
+import com.july.assistant.ui.components.JarvisVisualizer
 
 @Composable
 fun HomeScreen(
@@ -48,12 +49,15 @@ fun HomeScreen(
     notificationAccess: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onInterrupt: () -> Unit,
     onOpenChats: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val status by AssistantState.status.collectAsState()
     val heard by AssistantState.lastHeard.collectAsState()
     val hearing by AssistantState.hearing.collectAsState()
+    val activity by AssistantState.activity.collectAsState()
+    val audioLevel by AssistantState.audioLevel.collectAsState()
     val error by AssistantState.error.collectAsState()
     val ttsWarning by AssistantState.ttsWarning.collectAsState()
     val settings by AppSettings.state.collectAsState()
@@ -113,8 +117,11 @@ fun HomeScreen(
                 hearing = hearing,
                 status = status,
                 heard = heard,
+                activity = activity,
+                audioLevel = audioLevel,
                 onStart = onStart,
-                onStop = onStop
+                onStop = onStop,
+                onInterrupt = onInterrupt
             )
         }
 
@@ -164,47 +171,61 @@ fun HomeScreen(
 
         item {
             SectionCard(
-                title = "Brain",
+                title = "Universal brain",
                 subtitle = if (providers.isEmpty()) {
-                    "Add a free API key in Settings to understand natural speech and Tamil."
+                    "Add any API key in Settings — OpenAI, Anthropic, Gemini or any compatible host."
                 } else {
-                    "Free providers, tried in order. When one hits its limit, July moves to the next."
+                    "One BYOK slot, three wire formats. Any model you type, with automatic fallback."
                 }
             ) {
-                providers.forEachIndexed { index, id ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "${index + 1}. ${Brain.labelFor(id)}",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            when {
-                                settings.brainProvider == id -> "preferred"
-                                brainProvider == Brain.labelFor(id) -> "used last"
-                                id == "groq" -> "${Brain.groqModels().size} models"
-                                id == "gemini" -> "${Brain.geminiModels().size} models"
-                                else -> Brain.modelFor(id)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("1. " + Brain.labelFor("brain"), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (providers.isEmpty()) "no key" else Brain.modelFor("brain"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text("2. Speech-to-text", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "${providers.size + 1}. On-device model",
-                        style = MaterialTheme.typography.bodyMedium
+                        if (settings.sttProvider == "whisper") settings.sttModel else "Android speech",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("3. Voice output", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "offline fallback",
+                        when (settings.ttsProvider) {
+                            "openai" -> settings.ttsModel + " · " + settings.ttsVoice
+                            "system" -> "Android voice"
+                            else -> "Sherpa-ONNX"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Offline fallback", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "needle3.cact",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -216,8 +237,13 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+                Text(
+                    "Active now: " + Brain.activeLine(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onOpenSettings) { Text("Manage keys") }
+                    OutlinedButton(onClick = onOpenSettings) { Text("Manage slots") }
                     OutlinedButton(onClick = onOpenChats) { Text("History") }
                 }
             }
@@ -331,8 +357,11 @@ private fun HeroCard(
     hearing: Boolean,
     status: String,
     heard: String,
+    activity: String,
+    audioLevel: Float,
     onStart: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onInterrupt: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
@@ -360,6 +389,13 @@ private fun HeroCard(
                     fontWeight = FontWeight.Bold,
                     color = Color.White.copy(alpha = 0.85f)
                 )
+                JarvisVisualizer(
+                    activity = activity,
+                    audioLevel = audioLevel,
+                    modifier = Modifier
+                        .size(132.dp)
+                        .align(Alignment.CenterHorizontally)
+                )
                 Text(
                     when {
                         hearing -> "I'm listening, sir."
@@ -377,13 +413,36 @@ private fun HeroCard(
                     maxLines = 2
                 )
                 Spacer(Modifier.height(2.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onStart,
-                        enabled = !running,
-                        shape = RoundedCornerShape(16.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        onClick = if (running) onInterrupt else onStart,
+                        shape = CircleShape,
+                        color = Color.White,
+                        modifier = Modifier.size(62.dp)
                     ) {
-                        Text(if (running) "Listening" else "Start listening")
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                if (running) "■" else "●",
+                                fontSize = 24.sp,
+                                color = scheme.primary
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (running) "Tap to interrupt" else "Tap to talk",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            if (running) "Cut July off mid-sentence, sir."
+                            else "Start a conversation, sir.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.82f)
+                        )
                     }
                     OutlinedButton(
                         onClick = onStop,

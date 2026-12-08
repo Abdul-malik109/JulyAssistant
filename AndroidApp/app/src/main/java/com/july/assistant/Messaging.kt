@@ -84,11 +84,15 @@ object Messaging {
         if (digits.length < 7) return false
         val base = "https://api.whatsapp.com/send?phone=$digits"
         val url = if (message.isBlank()) base else base + "&text=" + Uri.encode(message)
-        return launch(
-            context,
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.whatsapp")
-        )
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        for (pkg in WHATSAPP_PACKAGES) {
+            if (!installed(context, pkg)) continue
+            if (launch(context, Intent(intent).setPackage(pkg))) return true
+        }
+        return false
     }
+
+    private val WHATSAPP_PACKAGES = listOf("com.whatsapp", "com.whatsapp.w4b")
 
     /**
      * Tries a direct deep link. Returns true when the app accepted it, so the

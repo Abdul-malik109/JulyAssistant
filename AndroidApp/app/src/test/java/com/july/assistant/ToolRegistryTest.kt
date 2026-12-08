@@ -89,4 +89,43 @@ class ToolRegistryTest {
         assertEquals(Risk.AUTO, ToolRegistry.get("set_alarm")!!.baseRisk)
         assertEquals(Risk.AUTO, ToolRegistry.get("media_control")!!.baseRisk)
     }
+
+    @Test
+    fun visionToolIsReadOnlyAndAuto() {
+        val spec = ToolRegistry.get("look_at_screen_or_camera")
+        assertNotNull(spec)
+        assertEquals(Risk.AUTO, spec!!.baseRisk)
+        assertTrue(ActionPolicy.isReadOnlyTool("look_at_screen_or_camera"))
+        val props = spec.parameters.getJSONObject("properties")
+        assertTrue(props.has("source"))
+        assertTrue(props.has("question"))
+    }
+
+    @Test
+    fun visionToolIsAlwaysAvailable() {
+        val names = ToolRegistry.subsetFor("hello there").map { it.name }
+        assertTrue("vision tool missing from base set", "look_at_screen_or_camera" in names)
+    }
+
+    @Test
+    fun newAutomationToolsAreRegistered() {
+        listOf(
+            "control_voice_recorder", "play_music",
+            "switch_google_account", "drive_search_and_share"
+        ).forEach { name ->
+            assertTrue("missing $name", ToolRegistry.exists(name))
+        }
+        assertEquals(Risk.AUTO, ToolRegistry.get("control_voice_recorder")!!.baseRisk)
+        assertEquals(Risk.AUTO, ToolRegistry.get("play_music")!!.baseRisk)
+        assertEquals(Risk.AUTO, ToolRegistry.get("clear_recent_apps")!!.baseRisk)
+        assertEquals(Risk.AUTO, ToolRegistry.get("drive_search_and_share")!!.baseRisk)
+    }
+
+    @Test
+    fun musicAndRecorderCommandsIncludeTheirTools() {
+        val music = ToolRegistry.subsetFor("play gumthalakkadi gala gala").map { it.name }
+        assertTrue("play_music missing", "play_music" in music)
+        val recorder = ToolRegistry.subsetFor("start voice recording").map { it.name }
+        assertTrue("control_voice_recorder missing", "control_voice_recorder" in recorder)
+    }
 }

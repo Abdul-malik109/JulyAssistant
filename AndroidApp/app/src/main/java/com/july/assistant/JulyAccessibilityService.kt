@@ -1,14 +1,26 @@
 package com.july.assistant
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -21,6 +33,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Hands and eyes for July.
@@ -31,6 +49,8 @@ import kotlinx.coroutines.launch
  * before calling in here, so there are two independent layers.
  */
 class JulyAccessibilityService : AccessibilityService() {
+
+    private var lastForegroundPackage: String? = null
 
     // ------------------------------------------------------------------ package access
 
@@ -50,6 +70,35 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     fun currentPackage(): String? = rootInActiveWindow?.packageName?.toString()
+
+    /**
+     * Browsers render page content inside a virtual WebView tree that
+     * findAccessibilityNodeInfosByText often cannot see. Their nodes also
+     * advertise clickable but silently ignore ACTION_CLICK, so taps need a
+     * coordinate gesture instead.
+     */
+    private fun isBrowserPackage(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        val p = pkg.lowercase()
+        return p in BROWSER_PACKAGES || p.contains("chrome") || p.contains("browser")
+    }
+
+    private fun isWebViewNode(node: AccessibilityNodeInfo): Boolean {
+        val cls = node.className?.toString() ?: ""
+        return cls.contains("WebView", ignoreCase = true)
+    }
+
+    /** Nearest clickable node at or above [node], used for gesture taps. */
+    private fun nearestClickable(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        var n: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (n != null && hops < 6) {
+            if (n.isClickable) return n
+            n = n.parent
+            hops++
+        }
+        return node
+    }
 
     /** Waits until the visible text stops changing, for multi-step commands. */
     fun waitForScreenSettle(timeoutMs: Long = 4000): Boolean {
@@ -79,6 +128,74 @@ class JulyAccessibilityService : AccessibilityService() {
         return false
     }
 
+    /** Waits for any of [pkgs], for apps with a separate work/Business package. */
+    fun waitForPackageAny(pkgs: List<String>, timeoutMs: Long): Boolean {
+        if (pkgs.isEmpty()) return false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (currentPackage() in pkgs) return true
+            Thread.sleep(150)
+        }
+        return false
+    }
+
+    /**
+     * Visible text from the top third of the screen only. Used to confirm that
+     * WhatsApp is showing the intended chat without matching message bubbles.
+     */
+    fun topScreenTexts(): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val metrics = resources.displayMetrics
+        val cutoff = metrics.heightPixels * 0.38f
+        val out = mutableListOf<String>()
+        collectTopTexts(root, out, cutoff, 60)
+        return out.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    private fun collectTopTexts(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        cutoff: Float,
+        max: Int
+    ) {
+        if (out.size >= max) return
+        if (node.isVisibleToUser) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.top < cutoff) {
+                node.text?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+                node.contentDescription?.toString()?.takeIf { it.isNotBlank() && it.length > 2 }
+                    ?.let { out.add(it) }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            if (out.size >= max) return
+            val child = node.getChild(i) ?: continue
+            collectTopTexts(child, out, cutoff, max)
+        }
+    }
+
+    /**
+     * True when the chat header shows one of [names] or the last 10 digits of
+     * the phone number. Status text such as "online" or "last seen" is ignored.
+     */
+    fun whatsAppChatMatches(names: List<String>, digits: String): Boolean {
+        val texts = topScreenTexts()
+        if (texts.isEmpty()) return false
+        val wants = names.map { it.trim() }.filter { it.length > 1 }
+        for (line in texts) {
+            val low = line.lowercase()
+            if (low == "online" || low.contains("last seen") || low.contains("typing")) continue
+            if (wants.any { line.contains(it, ignoreCase = true) }) return true
+        }
+        val tail = digits.filter { it.isDigit() }.takeLast(10)
+        if (tail.length >= 7) {
+            val joined = texts.joinToString(" ").filter { it.isDigit() }
+            if (joined.contains(tail)) return true
+        }
+        return false
+    }
+
     // ------------------------------------------------------------------ screen reading
 
     fun screenTexts(maxLines: Int = 80): List<String> {
@@ -92,6 +209,60 @@ class JulyAccessibilityService : AccessibilityService() {
         screenTexts(160)
             .filter { it.length in 15..160 && !it.contains("http", ignoreCase = true) }
             .take(maxLines)
+
+    /**
+     * One blocking JPEG frame of the current display, for the vision tool.
+     * Android 11+ accessibility screenshot API; no extra permission dialog.
+     * Scaled to at most [maxWidth] px so a 4 GB phone never holds a full-res
+     * bitmap (and the upload stays small).
+     */
+    fun takeScreenshotJpeg(maxWidth: Int = 720, quality: Int = 70): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val latch = CountDownLatch(1)
+        var bytes: ByteArray? = null
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val buffer = result.hardwareBuffer
+                        try {
+                            val full = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                            if (full != null) {
+                                val scaled = if (full.width > maxWidth) {
+                                    val h = (full.height.toLong() * maxWidth / full.width).toInt()
+                                        .coerceAtLeast(1)
+                                    Bitmap.createScaledBitmap(full, maxWidth, h, true)
+                                } else {
+                                    full
+                                }
+                                val out = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                                if (scaled !== full) scaled.recycle()
+                                full.recycle()
+                                bytes = out.toByteArray()
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Screenshot encode failed", e)
+                        } finally {
+                            runCatching { buffer.close() }
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w(TAG, "Screenshot failed: $errorCode")
+                        latch.countDown()
+                    }
+                }
+            )
+            latch.await(2500, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "Screenshot request failed", e)
+        }
+        return bytes
+    }
 
     // ------------------------------------------------------------------ screen safety facts
 
@@ -198,6 +369,147 @@ class JulyAccessibilityService : AccessibilityService() {
         return false
     }
 
+    /**
+     * Opens an app's search tab (Instagram, YouTube…), types [query] into the
+     * search field and submits it. Call from a worker thread.
+     */
+    fun searchInAppBlocking(query: String): Boolean {
+        if (query.isBlank()) return false
+        var root = rootInActiveWindow ?: return false
+        // Instagram and similar apps only reveal the search field after the
+        // bottom "Search and explore" tab is tapped.
+        if (findFirstEditText(root) == null) {
+            findSearchControl(root)?.let {
+                tapNode(it)
+                Thread.sleep(700)
+            }
+        }
+        root = rootInActiveWindow ?: return false
+        var box = focusedEditable(root) ?: findFirstEditText(root)
+        if (box == null) {
+            findSearchControl(root)?.let {
+                tapNode(it)
+                Thread.sleep(700)
+            }
+            root = rootInActiveWindow ?: return false
+            box = focusedEditable(root) ?: findFirstEditText(root)
+        }
+        val firstBox = box ?: return false
+        if (isPasswordNode(firstBox)) return false
+        tapNode(firstBox)
+        Thread.sleep(250)
+        root = rootInActiveWindow ?: return false
+        val field = focusedEditable(root) ?: findFirstEditText(root) ?: firstBox
+        if (!setText(field, query)) return false
+        Thread.sleep(500)
+        var submitted = false
+        if (Build.VERSION.SDK_INT >= 30) {
+            // ACTION_IME_ENTER (0x01000000) presses the keyboard's Search key.
+            submitted = field.performAction(ACTION_IME_ENTER_ID)
+        }
+        if (!submitted) {
+            findSearchControl(rootInActiveWindow)?.let { submitted = tapNode(it) }
+        }
+        Thread.sleep(1200)
+        return true
+    }
+
+    /** Finds a clickable search tab, search icon or search field. */
+    private fun findSearchControl(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
+        collectSearchControls(root, found, 0)
+        return found.maxByOrNull { it.second }?.first
+    }
+
+    private fun collectSearchControls(
+        node: AccessibilityNodeInfo,
+        out: MutableList<Pair<AccessibilityNodeInfo, Double>>,
+        depth: Int
+    ) {
+        if (depth > 30) return
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val label = if (desc.isNotEmpty()) desc else text
+            if (label.length in 3..60 && label.contains("search", ignoreCase = true)) {
+                var score = when {
+                    label.equals("Search", true) -> 90.0
+                    label.contains("search and explore", true) -> 88.0
+                    label.startsWith("Search", true) -> 80.0
+                    else -> 60.0
+                }
+                if (node.isEditable) score += 20.0
+                if (node.isClickable) score += 12.0
+                if (hasClickableAncestor(node)) score += 6.0
+                if (text.contains("type to search", true)) score -= 15.0
+                out.add(node to score)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectSearchControls(child, out, depth + 1)
+        }
+    }
+
+    /** Clicks [node] or its nearest clickable ancestor, then falls back to a tap. */
+    private fun tapNode(node: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (n != null && hops < 6) {
+            if (n.isClickable) {
+                if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                break
+            }
+            n = n.parent
+            hops++
+        }
+        return gestureTap(node)
+    }
+
+    /** Answers an incoming call via the on-screen buttons or a swipe-up gesture. */
+    fun answerIncomingCallBlocking(): Boolean {
+        val labels = listOf("Answer", "Answer call", "Accept", "Accept call", "Attend", "Attend call")
+        for (label in labels) {
+            if (clickDescriptionBlocking(label, 1)) return true
+            if (clickOnText(label, allowRisky = true)) return true
+        }
+        return swipeUpOnIncomingCall()
+    }
+
+    /** Swipe up from the bottom of the incoming-call screen, as a last resort. */
+    private fun swipeUpOnIncomingCall(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val path = Path().apply {
+            moveTo(x, dm.heightPixels * 0.84f)
+            lineTo(x, dm.heightPixels * 0.46f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 320)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
+    /** Coordinates-based tap for WebView links and chips that ignore ACTION_CLICK. */
+    private fun gestureTap(node: AccessibilityNodeInfo): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        return gestureAt((r.left + r.right) / 2f, (r.top + r.bottom) / 2f)
+    }
+
+    /** Taps an exact screen coordinate. */
+    private fun gestureAt(x: Float, y: Float): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        if (x <= 0f || y <= 0f) return false
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 70)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
     private fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
         val args = Bundle()
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -227,11 +539,7 @@ class JulyAccessibilityService : AccessibilityService() {
             if (root != null) {
                 val node = findNodeByDescription(root, keyword) ?: findNodeByText(root, keyword)
                 if (node != null) {
-                    var n: AccessibilityNodeInfo? = node
-                    while (n != null) {
-                        if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        n = n.parent
-                    }
+                    if (tapNode(node)) return true
                 }
             }
             Thread.sleep(500)
@@ -365,8 +673,26 @@ class JulyAccessibilityService : AccessibilityService() {
             return false
         }
 
-        Log.d(TAG, "Searching for '$targetText' in app: ${root.packageName}")
-        val node = findBestNode(root, targetText) ?: return false
+        val pkg = root.packageName?.toString()
+        val browser = isBrowserPackage(pkg)
+        Log.d(TAG, "Searching for '$targetText' in app: $pkg")
+        val node = (if (browser) {
+            findBrowserNode(root, targetText) ?: findBestNode(root, targetText)
+        } else {
+            findBestNode(root, targetText)
+        }) ?: return false
+
+        // WebView elements often report ACTION_CLICK as successful without
+        // navigating. Tap their real coordinates first on browser pages.
+        if (browser || isWebViewNode(node)) {
+            val gestureTarget = nearestClickable(node)
+            val bounds = Rect()
+            gestureTarget.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0 && gestureTap(gestureTarget)) {
+                Log.d(TAG, "Gesture-tapped '$targetText'.")
+                return true
+            }
+        }
 
         var clickableNode: AccessibilityNodeInfo? = node
         while (clickableNode != null) {
@@ -377,14 +703,79 @@ class JulyAccessibilityService : AccessibilityService() {
                     clickableNode = clickableNode.parent
                     continue
                 }
-                val success = clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                Log.d(TAG, "Clicked '$targetText'. Success: $success")
-                return success
+                if (clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    Log.d(TAG, "Clicked '$targetText'.")
+                    return true
+                }
+                // WebView links and filter chips often advertise clickable but
+                // ignore ACTION_CLICK. A coordinate tap on the same bounds works.
+                break
             }
             clickableNode = clickableNode.parent
         }
-        Log.e(TAG, "Found '$targetText', but it cannot be clicked.")
-        return false
+        Log.d(TAG, "ACTION_CLICK failed for '$targetText'; trying a gesture tap.")
+        return gestureTap(clickableNode ?: node)
+    }
+
+    /**
+     * Clicks the visible search result or link that best matches [target].
+     * Handles partial domains ("unsplash" matches "unsplash.com") and WebView
+     * links that need a coordinate tap.
+     */
+    fun clickResultMatching(target: String, allowRisky: Boolean = false): Boolean {
+        val want = target.trim().removePrefix("www.").lowercase()
+        if (want.isEmpty()) return false
+        if (!allowRisky && ActionPolicy.isBlockedClickTarget(target)) return false
+        if (secretEntryDetected()) return false
+        val root = rootInActiveWindow ?: return false
+        val browser = isBrowserPackage(root.packageName?.toString())
+        val minTop = if (browser) (resources.displayMetrics.heightPixels * 0.22f).toInt() else 0
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
+        collectMatchingLinks(root, want, found, 0, minTop)
+        val best = found.maxByOrNull { it.second }?.first ?: return false
+        if (browser || isWebViewNode(best)) {
+            val gestureTarget = nearestClickable(best)
+            val bounds = Rect()
+            gestureTarget.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0 && gestureTap(gestureTarget)) return true
+        }
+        return tapNode(best)
+    }
+
+    private fun collectMatchingLinks(
+        node: AccessibilityNodeInfo,
+        want: String,
+        out: MutableList<Pair<AccessibilityNodeInfo, Double>>,
+        depth: Int,
+        minTop: Int = 0
+    ) {
+        if (depth > 35) return
+        if (node.isVisibleToUser) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val hasBounds = r.width() > 0 && r.height() > 0
+            // Skip the browser's tab strip, omnibox and search filters.
+            if (hasBounds && r.top >= minTop) {
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val hay = listOf(text, desc).filter { it.isNotEmpty() }
+                for (label in hay) {
+                    val low = label.lowercase().removePrefix("www.")
+                    if (low.contains(want)) {
+                        var score = if (low == want) 100.0 else if (low.contains("$want.")) 92.0 else 80.0
+                        if (node.isClickable) score += 10.0
+                        if (hasClickableAncestor(node)) score += 6.0
+                        if (label.startsWith("http", true)) score += 2.0
+                        out.add(node to score)
+                        break
+                    }
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectMatchingLinks(child, want, out, depth + 1, minTop)
+        }
     }
 
     private fun findScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -515,7 +906,7 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     private fun findFirstEditText(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isEditable) return node
+        if (node.isEditable && node.isVisibleToUser) return node
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val result = findFirstEditText(child)
@@ -550,10 +941,232 @@ class JulyAccessibilityService : AccessibilityService() {
             variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
     }
 
+    // ------------------------------------------------------------------ tab / filter taps
+
+    /**
+     * Explicit tab or filter chips ("Images", "Videos", "News", "All",
+     * "Shopping") sit around 14–22% of the screen in Chrome. The browser
+     * result cutoff must not apply to them, so this finds a matching visible
+     * label and taps its exact centre.
+     */
+    fun tapFilterTabBlocking(label: String, tries: Int = 3): Boolean {
+        if (label.isBlank()) return false
+        val want = label.trim().lowercase()
+        val height = resources.displayMetrics.heightPixels
+        for (attempt in 0 until tries) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+                collectTabCandidates(root, want, candidates, 0, height)
+                val best = candidates.maxByOrNull { it.second }?.first
+                if (best != null) {
+                    val target = nearestClickable(best)
+                    val r = Rect()
+                    target.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {
+                        val ok = if (target.isClickable &&
+                            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        ) {
+                            true
+                        } else {
+                            gestureAt(r.centerX().toFloat(), r.centerY().toFloat())
+                        }
+                        if (ok) return true
+                    }
+                }
+            }
+            Thread.sleep(400)
+        }
+        return false
+    }
+
+    private fun collectTabCandidates(
+        node: AccessibilityNodeInfo,
+        want: String,
+        out: MutableList<Pair<AccessibilityNodeInfo, Int>>,
+        depth: Int,
+        height: Int
+    ) {
+        if (depth > 30) return
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            for (raw in listOf(text, desc)) {
+                if (raw.isEmpty()) continue
+                val low = raw.lowercase()
+                if (low == want || (want.length >= 3 && low.startsWith(want))) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    // Tab/filter band only: never the omnibox or status bar.
+                    if (r.width() > 0 && r.height() > 0 &&
+                        r.top >= (height * 0.08f).toInt() &&
+                        r.top <= (height * 0.33f).toInt()
+                    ) {
+                        var score = if (low == want) 100 else 85
+                        if (node.isClickable) score += 10
+                        if (hasClickableAncestor(node)) score += 5
+                        out.add(node to score)
+                    }
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectTabCandidates(child, want, out, depth + 1, height)
+        }
+    }
+
+    // ------------------------------------------------------------------ music helper
+
+    /**
+     * Searches inside a music app and taps the first playable result. The
+     * browser-only top cutoff is disabled here because a song list starts
+     * near the top of the screen.
+     */
+    fun playInAppBlocking(query: String): Boolean {
+        if (!searchInAppBlocking(query)) return false
+        Thread.sleep(1500)
+        if (clickNthResult(1, allowRisky = true, browserCutoff = false)) return true
+        // Some players show a big Play button instead of a result row.
+        for (label in listOf("Play", "Play all", "Shuffle", "Shuffle play")) {
+            if (clickDescriptionBlocking(label, tries = 2)) return true
+        }
+        return false
+    }
+
+    // ------------------------------------------------------------------ voice recorder
+
+    /**
+     * Taps the record/start button in a voice-recorder app. [start] false taps
+     * the same toggle (or a visible Stop button) to end the recording.
+     */
+    fun toggleRecorderBlocking(start: Boolean): Boolean {
+        val labels = if (start) {
+            listOf("Record", "Start recording", "Start", "recording", "Record audio")
+        } else {
+            listOf("Stop", "Stop recording", "Pause", "Finish", "Done", "Save")
+        }
+        for (label in labels) {
+            if (clickDescriptionBlocking(label, tries = 2)) return true
+            if (clickOnTextBlocking(label, maxScrolls = 0, allowRisky = true)) return true
+        }
+        return false
+    }
+
+    // ------------------------------------------------------------------ Google Drive
+
+    private fun nodeContaining(
+        node: AccessibilityNodeInfo,
+        needle: String,
+        depth: Int = 0
+    ): AccessibilityNodeInfo? {
+        if (depth > 40) return null
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            if (text.contains(needle, true) || desc.contains(needle, true)) return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = nodeContaining(child, needle, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /** Opens Drive's account sheet and taps the matching name/email. */
+    fun driveSwitchAccountBlocking(accountHint: String): Boolean {
+        val hint = accountHint.trim()
+        if (hint.isEmpty()) return false
+        var opened = false
+        for (label in listOf("Account", "Signed in", "Google Account", "Profile", "avatar")) {
+            val root = rootInActiveWindow ?: continue
+            val node = findNodeByDescription(root, label) ?: findNodeByText(root, label)
+            if (node != null && tapNode(node)) {
+                opened = true
+                break
+            }
+        }
+        if (!opened) {
+            // Fall back to the top-right corner, where Drive places the avatar.
+            val w = resources.displayMetrics.widthPixels
+            val h = resources.displayMetrics.heightPixels
+            gestureAt((w * 0.92f), (h * 0.08f))
+        }
+        Thread.sleep(1200)
+        for (attempt in 0 until 8) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val match = nodeContaining(root, hint)
+                if (match != null && tapNode(match)) return true
+            }
+            Thread.sleep(450)
+        }
+        return false
+    }
+
+    /**
+     * Searches Drive, opens the first result and its share sheet. When
+     * [makePublic] is true it switches the link to "Anyone with the link",
+     * copies the link and returns it in the second value.
+     */
+    fun driveSearchAndShareBlocking(query: String, makePublic: Boolean): Pair<Boolean, String> {
+        if (query.isBlank()) return false to "Nothing to search for."
+        if (!searchInAppBlocking(query)) return false to "I couldn't search Drive, sir."
+        Thread.sleep(1800)
+        if (!clickNthResult(1, allowRisky = true, browserCutoff = false)) {
+            // Maybe the query matched a single file directly.
+            if (!clickOnTextBlocking(query, maxScrolls = 2, allowRisky = true)) {
+                return false to "I couldn't find that file in Drive, sir."
+            }
+        }
+        Thread.sleep(1500)
+        val moreOpened = clickDescriptionBlocking("More actions", tries = 3) ||
+            clickDescriptionBlocking("More options", tries = 2) ||
+            clickOnTextBlocking("More", maxScrolls = 0, allowRisky = true)
+        if (!moreOpened) return false to "I couldn't open the file menu, sir."
+        Thread.sleep(600)
+        val shareOpened = clickOnTextBlocking("Manage access", maxScrolls = 0, allowRisky = true) ||
+            clickOnTextBlocking("Share", maxScrolls = 0, allowRisky = true)
+        if (!shareOpened) return false to "I couldn't open the sharing settings, sir."
+        Thread.sleep(1200)
+        if (!makePublic) {
+            return true to "Sharing options are open for $query, sir."
+        }
+        // Restricted/Private -> Anyone with the link.
+        clickOnTextBlocking("Restricted", maxScrolls = 0, allowRisky = true) ||
+            clickOnTextBlocking("Private", maxScrolls = 0, allowRisky = true)
+        Thread.sleep(700)
+        val anyone = clickOnTextBlocking(
+            "Anyone with the link", maxScrolls = 2, allowRisky = true
+        )
+        if (!anyone) return false to "I couldn't switch the link to public, sir."
+        Thread.sleep(800)
+        clickOnTextBlocking("Copy link", maxScrolls = 1, allowRisky = true)
+        Thread.sleep(500)
+        val link = clipboardText()
+        return if (link.isNullOrBlank()) {
+            true to "$query is now public, but I couldn't copy the link, sir."
+        } else {
+            true to "I copied the public link for $query, sir."
+        }
+    }
+
+    fun clipboardText(): String? {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return null
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount <= 0) return null
+        return clip.getItemAt(0).coerceToText(this)?.toString()
+    }
+
+    fun setClipboard(text: String) {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("July", text))
+    }
+
     // ------------------------------------------------------------------ global actions
 
     fun pressBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
 
     fun scrollDown(): Boolean {
@@ -562,12 +1175,71 @@ class JulyAccessibilityService : AccessibilityService() {
         return list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
     }
 
+    /**
+     * Opens the recents overview, waits for it to render, then taps "Clear all"
+     * (Pixel) or "Close all" (Samsung/others). Falls back to swiping cards away
+     * one by one when the OEM overview has no clear-all button.
+     */
+    fun clearRecentAppsBlocking(): Pair<Boolean, String> {
+        if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
+            return false to "I couldn't open the recent apps, sir."
+        }
+        Thread.sleep(750)
+        for (label in CLEAR_RECENTS_WORDS) {
+            if (clickOnText(label, allowRisky = true)) {
+                Thread.sleep(500)
+                return true to "Recent apps cleared, sir."
+            }
+            if (clickDescriptionBlocking(label, 1)) {
+                Thread.sleep(500)
+                return true to "Recent apps cleared, sir."
+            }
+        }
+        val swiped = dismissRecentCards()
+        goHome()
+        return if (swiped) true to "Recent apps dismissed, sir."
+        else false to "I couldn't find anything to clear, sir."
+    }
+
+    /** Swipes recent cards up one at a time, as a fallback for OEM launchers. */
+    private fun dismissRecentCards(times: Int = 4): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val startY = dm.heightPixels * 0.62f
+        val endY = dm.heightPixels * 0.12f
+        var any = false
+        repeat(times) {
+            val path = Path().apply {
+                moveTo(x, startY)
+                lineTo(x, endY)
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0, 260)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            if (runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)) {
+                any = true
+                Thread.sleep(420)
+            }
+        }
+        return any
+    }
+
     // ------------------------------------------------------------------ search result helpers
 
-    fun clickNthResult(n: Int, allowRisky: Boolean = false): Boolean {
+    fun clickNthResult(
+        n: Int,
+        allowRisky: Boolean = false,
+        browserCutoff: Boolean = true
+    ): Boolean {
         val root = rootInActiveWindow ?: return false
+        val browser = isBrowserPackage(root.packageName?.toString())
+        val minTop = if (browserCutoff && browser) {
+            (resources.displayMetrics.heightPixels * 0.22f).toInt()
+        } else {
+            0
+        }
         val raw = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
-        collectResultRows(root, raw)
+        collectResultRows(root, raw, minTop)
         val rows = raw
             .distinctBy {
                 val r = Rect()
@@ -578,7 +1250,14 @@ class JulyAccessibilityService : AccessibilityService() {
         val target = rows.getOrNull(n - 1)?.first ?: return false
         val text = target.text?.toString() ?: ""
         if (!allowRisky && ActionPolicy.isBlockedClickTarget(text)) return false
-        return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (browser || isWebViewNode(target)) {
+            val gestureTarget = nearestClickable(target)
+            val bounds = Rect()
+            gestureTarget.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0 && gestureTap(gestureTarget)) return true
+        }
+        if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        return gestureTap(nearestClickable(target))
     }
 
     /**
@@ -588,14 +1267,15 @@ class JulyAccessibilityService : AccessibilityService() {
      */
     private fun collectResultRows(
         node: AccessibilityNodeInfo,
-        out: MutableList<Pair<AccessibilityNodeInfo, Int>>
+        out: MutableList<Pair<AccessibilityNodeInfo, Int>>,
+        minTop: Int = 0
     ) {
         if (!node.isVisibleToUser) return
         val t = node.text?.toString()?.trim().orEmpty()
         if (t.length in 12..200 && !t.startsWith("http", ignoreCase = true)) {
             val r = Rect()
             node.getBoundsInScreen(r)
-            if (r.top > 140 && r.width() > 0 && r.height() > 0) {
+            if (r.top >= minTop && r.width() > 0 && r.height() > 0) {
                 var clickable: AccessibilityNodeInfo? = node
                 var hops = 0
                 while (clickable != null && !clickable.isClickable && hops < 6) {
@@ -607,7 +1287,7 @@ class JulyAccessibilityService : AccessibilityService() {
         }
         for (i in 0 until node.childCount) {
             val c = node.getChild(i) ?: continue
-            collectResultRows(c, out)
+            collectResultRows(c, out, minTop)
         }
     }
 
@@ -615,7 +1295,7 @@ class JulyAccessibilityService : AccessibilityService() {
 
     private val pillScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var pillJob: Job? = null
-    private var pill: TextView? = null
+    private var pill: AuroraPillView? = null
     private var pillParams: WindowManager.LayoutParams? = null
 
     /**
@@ -633,30 +1313,16 @@ class JulyAccessibilityService : AccessibilityService() {
             "thinking" -> "Thinking"
             "speaking" -> "Speaking"
             "confirm" -> "Awaiting confirmation"
+            "recorder" -> "Recorder Active"
             else -> activity.replaceFirstChar { it.uppercase() }
         }
         val view = pill ?: showPill() ?: return
-        view.text = "●  $label"
-        view.contentDescription = "July is $label. Tap to stop."
+        view.setMode(activity, label)
     }
 
-    private fun showPill(): TextView? {
+    private fun showPill(): AuroraPillView? {
         val wm = getSystemService(WindowManager::class.java) ?: return null
-        val view = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            val padH = dp(18)
-            val padV = dp(9)
-            setPadding(padH, padV, padH, padV)
-            elevation = dp(8).toFloat()
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF10233F.toInt(), 0xFF2B6E8F.toInt(), 0xFF6C4AB6.toInt())
-            ).apply {
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), 0x66FFFFFF)
-            }
+        val view = AuroraPillView(this).apply {
             setOnClickListener {
                 AssistantState.stopRequested.value =
                     AssistantState.stopRequested.value + 1
@@ -705,7 +1371,18 @@ class JulyAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val type = event?.eventType ?: return
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName) return
+        if (pkg != lastForegroundPackage) {
+            lastForegroundPackage = pkg
+            onForegroundPackage?.invoke(pkg)
+        }
+    }
     override fun onInterrupt() {}
 
     override fun onDestroy() {
@@ -730,6 +1407,45 @@ class JulyAccessibilityService : AccessibilityService() {
         val found = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
         collectScored(root, target, found, 0)
         return found.maxByOrNull { it.second }?.first
+    }
+
+    /**
+     * Browser/WebView variant: walks the entire virtual tree (not only nodes
+     * Android marks "visible") and only trusts nodes with real on-screen
+     * bounds. That is what makes "switch to images" and links work in Chrome.
+     */
+    private fun findBrowserNode(root: AccessibilityNodeInfo, target: String): AccessibilityNodeInfo? {
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
+        collectBrowserMatches(root, target, found, 0)
+        return found.maxByOrNull { it.second }?.first
+    }
+
+    private fun collectBrowserMatches(
+        node: AccessibilityNodeInfo,
+        target: String,
+        out: MutableList<Pair<AccessibilityNodeInfo, Double>>,
+        depth: Int
+    ) {
+        if (depth > 60) return
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        var best = 0.0
+        if (text.isNotEmpty()) best = maxOf(best, scoreMatch(target, text))
+        if (desc.isNotEmpty()) best = maxOf(best, scoreMatch(target, desc) * 0.95)
+        if (best > 0) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0 && r.bottom > 0) {
+                var score = best
+                if (node.isClickable) score += 4.0
+                if (hasClickableAncestor(node)) score += 2.0
+                out.add(node to score)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectBrowserMatches(child, target, out, depth + 1)
+        }
     }
 
     private fun collectScored(
@@ -863,9 +1579,124 @@ class JulyAccessibilityService : AccessibilityService() {
         return dp[a.length][b.length]
     }
 
+    /**
+     * Hardware-accelerated Aurora status pill. It only exists while July is
+     * active, so the animation loop stops as soon as the pill is removed.
+     */
+    private inner class AuroraPillView(context: Context) : View(context) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND
+            strokeWidth = dp(2).toFloat()
+        }
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = resources.displayMetrics.scaledDensity * 14f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        private val startNs = System.nanoTime()
+        private val bgColors = intArrayOf(
+            0xEE10233F.toInt(), 0xEE2B6E8F.toInt(), 0xEE6C4AB6.toInt()
+        )
+        private var bgShader: Shader? = null
+        private var label = "Listening"
+        private var mode = "listening"
+
+        init {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            isClickable = true
+            contentDescription = "July status. Tap to stop."
+        }
+
+        fun setMode(mode: String, label: String) {
+            val changed = this.label != label
+            this.mode = mode
+            this.label = label
+            contentDescription = "July is $label. Tap to stop."
+            if (changed) requestLayout()
+            invalidate()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = dp(56) + textPaint.measureText(label).toInt() + dp(18)
+            setMeasuredDimension(width, dp(46))
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            bgShader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(), bgColors, null, Shader.TileMode.CLAMP
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val radius = h / 2f
+
+            bgPaint.shader = bgShader
+            canvas.drawRoundRect(0f, 0f, w, h, radius, radius, bgPaint)
+            bgPaint.shader = null
+
+            val cx = dp(28).toFloat()
+            val cy = h / 2f
+            val t = ((System.nanoTime() - startNs) / 1_000_000_000f) % 100f
+            val level = AssistantState.audioLevel.value.coerceIn(0f, 1f)
+            val pulse = when (mode) {
+                "listening" -> level
+                else -> 0.5f + 0.5f * sin(t * 2f * PI.toFloat()).toFloat()
+            }
+            val glow = dp(9 + (4 * pulse).toInt()).toFloat()
+            corePaint.color = Color.argb(
+                (90 + 120 * pulse).toInt().coerceIn(0, 255), 0x39, 0xD7, 0xFF
+            )
+            canvas.drawCircle(cx, cy, glow, corePaint)
+            corePaint.color = Color.argb(230, 0xFF, 0xC4, 0x4D)
+            canvas.drawCircle(cx, cy, dp(4).toFloat(), corePaint)
+
+            val bars = 12
+            for (i in 0 until bars) {
+                val angle = (i.toFloat() / bars) * 2f * PI.toFloat()
+                val inner = dp(10).toFloat()
+                val len = dp(3 + (7 * pulse).toInt()).toFloat()
+                barPaint.color = if (i % 2 == 0) 0xFF39D7FF.toInt() else 0xFFFFC44D.toInt()
+                val sx = cx + cos(angle) * inner
+                val sy = cy + sin(angle) * inner
+                val ex = cx + cos(angle) * (inner + len)
+                val ey = cy + sin(angle) * (inner + len)
+                canvas.drawLine(sx, sy, ex, ey, barPaint)
+            }
+
+            val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText(label, dp(46).toFloat(), baseline, textPaint)
+            postInvalidateOnAnimation()
+        }
+    }
+
     companion object {
         private const val TAG = "JulyAccessibility"
+        private const val ACTION_IME_ENTER_ID = 0x01000000
+        private val CLEAR_RECENTS_WORDS = listOf("Clear all", "Close all", "Clear")
+        private val BROWSER_PACKAGES = setOf(
+            "com.android.chrome",
+            "com.chrome.beta",
+            "com.chrome.dev",
+            "com.chrome.canary",
+            "com.google.android.googlequicksearchbox",
+            "org.mozilla.firefox",
+            "com.microsoft.emmx",
+            "com.brave.browser",
+            "com.sec.android.app.sbrowser",
+            "com.opera.browser",
+            "com.duckduckgo.mobile.android",
+            "com.android.webview"
+        )
         @Volatile
         var instance: JulyAccessibilityService? = null
+
+        /** Called on the accessibility thread when the foreground app changes. */
+        @Volatile
+        var onForegroundPackage: ((String?) -> Unit)? = null
     }
 }

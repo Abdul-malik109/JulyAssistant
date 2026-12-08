@@ -19,6 +19,8 @@ data class Settings(
     val groqWhisperStt: Boolean = true,
     /** Try the offline Sherpa-ONNX VITS voice before the phone's TTS. */
     val offlineVoice: Boolean = true,
+    /** Use Gemini Live WebSocket for real-time voice; falls back when unavailable. */
+    val liveVoice: Boolean = false,
     /** "en-IN", "ta-IN" or "auto" (English+Tamil language detection). */
     val speechLanguage: String = "en-IN",
     /** Exact TTS voice name chosen with the UI, or "" for automatic female pick. */
@@ -26,6 +28,8 @@ data class Settings(
     val voiceNameTamil: String = "",
     /** Keep spoken replies to the first sentence when they get long. */
     val briefReplies: Boolean = true,
+    /** Ask "shall I send it?" before every message. Off keeps daily use fast. */
+    val confirmBeforeSending: Boolean = false,
     /** Describe what July would do without touching the phone. */
     val dryRun: Boolean = false,
     /** Words that wake July; the last word is the actual name. */
@@ -41,7 +45,32 @@ data class Settings(
     val openRouterModels: String = Brain.DEFAULT_OPENROUTER_MODELS.joinToString("\n"),
     val geminiModels: String = Brain.DEFAULT_GEMINI_MODELS.joinToString("\n"),
     val groqModels: String = Brain.DEFAULT_GROQ_MODELS.joinToString("\n"),
-    val cerebrasModel: String = Brain.DEFAULT_CEREBRAS
+    val cerebrasModel: String = Brain.DEFAULT_CEREBRAS,
+    /** Model used by the Gemini Live WebSocket (real-time voice). */
+    val geminiLiveModel: String = Brain.DEFAULT_GEMINI_LIVE,
+    /** Ask the Live model to think before speaking (extended thinking). */
+    val geminiExtendedThinking: Boolean = false,
+
+    // ---- universal BYOK slots (open-source friendly) ----
+    /** "auto", "openai", "anthropic" or "gemini". */
+    val brainFormat: String = "auto",
+    /** Base URL without the final route; blank means auto-detect from the key. */
+    val brainBaseUrl: String = "",
+    val brainModel: String = "openai/gpt-oss-120b",
+    /** Extra model ids, one per line, tried when the first is unavailable. */
+    val brainFallbackModels: String = "",
+    /** "whisper" (OpenAI-compatible) or "system" (Android SpeechRecognizer). */
+    val sttProvider: String = "whisper",
+    val sttUseBrainKey: Boolean = true,
+    val sttBaseUrl: String = "",
+    val sttModel: String = "whisper-large-v3-turbo",
+    /** "sherpa" (offline), "openai" (/audio/speech) or "system" (Android TTS). */
+    val ttsProvider: String = "sherpa",
+    val ttsBaseUrl: String = "",
+    val ttsModel: String = "tts-1",
+    val ttsVoice: String = "nova",
+    /** App used when "play <song>" does not name an app. */
+    val defaultMusicApp: String = "Echo Music"
 )
 
 object AppSettings {
@@ -61,6 +90,26 @@ object AppSettings {
         // language the app no longer offers.
         val savedLanguage = p.getString("speech_language", "en-IN") ?: "en-IN"
         val speechLanguage = if (savedLanguage == "hi-IN") "auto" else savedLanguage
+        val storedGemini = p.getString("gemini_models", null)
+            ?: p.getString("gemini_model", "")?.takeIf { it.isNotBlank() }
+        // Retired Gemini 2.x ids would make the fallback fail on a fresh phone
+        // that still has the old default string saved.
+        val oldGeminiIds = setOf(
+            "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"
+        )
+        val savedGeminiIds = storedGemini
+            ?.split('\n', ',', ';')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            .orEmpty()
+        val geminiModels = if (savedGeminiIds.isEmpty() ||
+            (savedGeminiIds - oldGeminiIds).isEmpty()
+        ) {
+            Brain.DEFAULT_GEMINI_MODELS.joinToString("\n")
+        } else {
+            storedGemini!!
+        }
         _state.value = Settings(
             cloudEnabled = p.getBoolean("cloud_enabled", true),
             wakeWordRequired = p.getBoolean("wake_required", false),
@@ -70,10 +119,12 @@ object AppSettings {
             useSystemSpeech = p.getBoolean("system_speech", true),
             groqWhisperStt = p.getBoolean("groq_whisper_stt", true),
             offlineVoice = p.getBoolean("offline_voice", true),
+            liveVoice = p.getBoolean("live_voice", false),
             speechLanguage = speechLanguage,
             voiceNameEnglish = p.getString("voice_name_en", "") ?: "",
             voiceNameTamil = p.getString("voice_name_ta", "") ?: "",
             briefReplies = p.getBoolean("brief_replies", true),
+            confirmBeforeSending = p.getBoolean("confirm_before_sending", false),
             dryRun = p.getBoolean("dry_run", false),
             customWakePhrase = p.getString("wake_phrase", "hey july") ?: "hey july",
             listenOnlyScreenOn = p.getBoolean("screen_on_only", false),
@@ -82,14 +133,32 @@ object AppSettings {
             openRouterModels = p.getString("openrouter_models", null)
                 ?: p.getString("openrouter_model", "")?.takeIf { it.isNotBlank() }
                 ?: Brain.DEFAULT_OPENROUTER_MODELS.joinToString("\n"),
-            geminiModels = p.getString("gemini_models", null)
-                ?: p.getString("gemini_model", "")?.takeIf { it.isNotBlank() }
-                ?: Brain.DEFAULT_GEMINI_MODELS.joinToString("\n"),
+            geminiModels = geminiModels,
             groqModels = p.getString("groq_models", null)
                 ?: p.getString("groq_model", "")?.takeIf { it.isNotBlank() }
                 ?: Brain.DEFAULT_GROQ_MODELS.joinToString("\n"),
             cerebrasModel = p.getString("cerebras_model", Brain.DEFAULT_CEREBRAS)
-                ?: Brain.DEFAULT_CEREBRAS
+                ?: Brain.DEFAULT_CEREBRAS,
+            geminiLiveModel = p.getString(
+                "gemini_live_model", Brain.DEFAULT_GEMINI_LIVE
+            )?.takeIf { it.isNotBlank() } ?: Brain.DEFAULT_GEMINI_LIVE,
+            geminiExtendedThinking = p.getBoolean("gemini_thinking", false),
+            brainFormat = p.getString("brain_format", "auto") ?: "auto",
+            brainBaseUrl = p.getString("brain_base_url", "") ?: "",
+            brainModel = p.getString("brain_model", "openai/gpt-oss-120b")
+                ?: "openai/gpt-oss-120b",
+            brainFallbackModels = p.getString("brain_fallbacks", "") ?: "",
+            sttProvider = p.getString("stt_provider", "whisper") ?: "whisper",
+            sttUseBrainKey = p.getBoolean("stt_use_brain_key", true),
+            sttBaseUrl = p.getString("stt_base_url", "") ?: "",
+            sttModel = p.getString("stt_model", "whisper-large-v3-turbo")
+                ?: "whisper-large-v3-turbo",
+            ttsProvider = p.getString("tts_provider", "sherpa") ?: "sherpa",
+            ttsBaseUrl = p.getString("tts_base_url", "") ?: "",
+            ttsModel = p.getString("tts_model", "tts-1") ?: "tts-1",
+            ttsVoice = p.getString("tts_voice", "nova") ?: "nova",
+            defaultMusicApp = p.getString("default_music_app", "Echo Music")
+                ?: "Echo Music"
         )
     }
 
@@ -105,10 +174,12 @@ object AppSettings {
             .putBoolean("system_speech", next.useSystemSpeech)
             .putBoolean("groq_whisper_stt", next.groqWhisperStt)
             .putBoolean("offline_voice", next.offlineVoice)
+            .putBoolean("live_voice", next.liveVoice)
             .putString("speech_language", next.speechLanguage)
             .putString("voice_name_en", next.voiceNameEnglish)
             .putString("voice_name_ta", next.voiceNameTamil)
             .putBoolean("brief_replies", next.briefReplies)
+            .putBoolean("confirm_before_sending", next.confirmBeforeSending)
             .putBoolean("dry_run", next.dryRun)
             .putString("wake_phrase", next.customWakePhrase)
             .putBoolean("screen_on_only", next.listenOnlyScreenOn)
@@ -118,6 +189,21 @@ object AppSettings {
             .putString("gemini_models", next.geminiModels)
             .putString("groq_models", next.groqModels)
             .putString("cerebras_model", next.cerebrasModel)
+            .putString("gemini_live_model", next.geminiLiveModel)
+            .putBoolean("gemini_thinking", next.geminiExtendedThinking)
+            .putString("brain_format", next.brainFormat)
+            .putString("brain_base_url", next.brainBaseUrl)
+            .putString("brain_model", next.brainModel)
+            .putString("brain_fallbacks", next.brainFallbackModels)
+            .putString("stt_provider", next.sttProvider)
+            .putBoolean("stt_use_brain_key", next.sttUseBrainKey)
+            .putString("stt_base_url", next.sttBaseUrl)
+            .putString("stt_model", next.sttModel)
+            .putString("tts_provider", next.ttsProvider)
+            .putString("tts_base_url", next.ttsBaseUrl)
+            .putString("tts_model", next.ttsModel)
+            .putString("tts_voice", next.ttsVoice)
+            .putString("default_music_app", next.defaultMusicApp)
             .apply()
         _state.value = next
     }

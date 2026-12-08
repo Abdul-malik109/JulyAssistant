@@ -4,12 +4,14 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -33,11 +35,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.july.assistant.ApiKeys
+import com.july.assistant.ApiFormat
 import com.july.assistant.AppSettings
 import com.july.assistant.AssistantService
 import com.july.assistant.Brain
 import com.july.assistant.BrainState
 import com.july.assistant.BuildConfig
+import com.july.assistant.Byok
 import com.july.assistant.CrashLog
 import com.july.assistant.GroqStt
 import com.july.assistant.VoiceOutput
@@ -81,41 +85,12 @@ fun SettingsScreen(
             )
         }
 
-        // ---------------------------------------------------------------- brain
-        item {
-            SectionCard(
-                title = "Cloud brain",
-                subtitle = "Only the recognised command text is sent. July tries these in order and " +
-                    "falls back automatically when one is rate-limited."
-            ) {
-                SettingSwitch(
-                    title = "Use the cloud brain",
-                    subtitle = "Off means simple English commands only, fully on-device.",
-                    checked = settings.cloudEnabled,
-                    onChange = { on -> AppSettings.update { it.copy(cloudEnabled = on) } }
-                )
-                SectionLabel("Preferred provider")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProviderChip("auto", "Auto", settings.brainProvider)
-                    ProviderChip("groq", "Groq", settings.brainProvider)
-                    ProviderChip("gemini", "Gemini", settings.brainProvider)
-                }
-                if (brainError.isNotBlank()) {
-                    Text(
-                        brainError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        }
-
-        item {
-            GroqCard()
-        }
-        item {
-            GeminiCard()
-        }
+        // ---------------------------------------------------------------- BYOK slots
+        item { BrainSlotCard() }
+        item { SttSlotCard() }
+        item { TtsSlotCard() }
+        item { SlotHealthCard() }
+        item { MediaDefaultsCard() }
 
         // ---------------------------------------------------------------- voice
         item {
@@ -126,15 +101,16 @@ fun SettingsScreen(
                     "female voice installed on the phone."
             ) {
                 SettingSwitch(
-                    title = "On-device neural voice",
-                    subtitle = "Sherpa-ONNX VITS, English (India) and Tamil. No network, no quota.",
-                    checked = settings.offlineVoice,
-                    onChange = { on -> AppSettings.update { it.copy(offlineVoice = on) } }
+                    title = "Real-Time Live Voice (Gemini)",
+                    subtitle = "Sub-second Gemini Live conversation with instant barge-in. " +
+                        "Needs a Gemini-format Brain key; falls back automatically when offline.",
+                    checked = settings.liveVoice,
+                    onChange = { on -> AppSettings.update { it.copy(liveVoice = on) } }
                 )
                 Text(
                     VoiceOutput.status(context),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (VoiceOutput.engineAvailable())
+                    color = if (VoiceOutput.canSpeak(context, false))
                         MaterialTheme.colorScheme.secondary
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -176,11 +152,14 @@ fun SettingsScreen(
         item {
             SectionCard(title = "Speech recognition") {
                 SettingSwitch(
-                    title = "Groq Whisper",
-                    subtitle = "whisper-large-v3-turbo: the best Indian-accent and Tanglish accuracy. " +
-                        "Uses the Groq key and works only online.",
-                    checked = settings.groqWhisperStt,
-                    onChange = { on -> AppSettings.update { it.copy(groqWhisperStt = on) } }
+                    title = "Hosted Whisper (STT slot)",
+                    subtitle = "OpenAI-compatible Whisper. Best Indian-accent and Tanglish accuracy; " +
+                        "uses the STT slot above and works only online.",
+                    checked = settings.sttProvider == "whisper",
+                    onChange = { on ->
+                        AppSettings.update { it.copy(sttProvider = if (on) "whisper" else "system") }
+                        GroqStt.reset()
+                    }
                 )
                 Text(
                     GroqStt.status(context),
@@ -255,6 +234,14 @@ fun SettingsScreen(
                     subtitle = "July announces and asks before dialling.",
                     checked = settings.allowCalls,
                     onChange = { on -> AppSettings.update { it.copy(allowCalls = on) } }
+                )
+                SettingSwitch(
+                    title = "Confirm before sending messages",
+                    subtitle = "Off sends to saved contacts immediately; unknown numbers still ask.",
+                    checked = settings.confirmBeforeSending,
+                    onChange = { on ->
+                        AppSettings.update { it.copy(confirmBeforeSending = on) }
+                    }
                 )
                 SettingSwitch(
                     title = "Speak replies",
@@ -410,6 +397,435 @@ private fun ProviderChip(id: String, label: String, selected: String) {
 }
 
 @Composable
+private fun ChoiceChips(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { (id, label) ->
+            if (id == selected) {
+                Button(onClick = { onSelect(id) }) {
+                    Text(label, style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                OutlinedButton(onClick = { onSelect(id) }) {
+                    Text(label, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrainSlotCard() {
+    val settings by AppSettings.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var format by remember { mutableStateOf(settings.brainFormat) }
+    var base by remember { mutableStateOf(settings.brainBaseUrl) }
+    var model by remember { mutableStateOf(settings.brainModel) }
+    var fallbacks by remember { mutableStateOf(settings.brainFallbackModels) }
+    var keyInput by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    SectionCard(
+        title = "Slot 1 · Brain (LLM)",
+        subtitle = "Any provider, three wire formats. Paste a key and July detects the format " +
+            "and base URL. Pasted full endpoints are normalised automatically. Key status: " +
+            ApiKeys.source("brain")
+    ) {
+        ChoiceChips(
+            options = listOf(
+                "auto" to "Auto-detect",
+                "openai" to "OpenAI-Compatible",
+                "anthropic" to "Anthropic",
+                "gemini" to "Google Gemini"
+            ),
+            selected = format,
+            onSelect = { format = it }
+        )
+        OutlinedTextField(
+            value = keyInput,
+            onValueChange = { value ->
+                keyInput = value
+                if (value.isNotBlank()) {
+                    val detected = ApiFormat.detect(value)
+                    if (format == "auto") format = detected.id
+                    if (base.isBlank()) base = ApiFormat.defaultBase(value)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            label = { Text("API key") },
+            placeholder = { Text("gsk_… / sk-ant-… / AIza… / sk-…", style = MaterialTheme.typography.bodySmall) }
+        )
+        OutlinedTextField(
+            value = base,
+            onValueChange = { base = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Base URL (blank = auto)") },
+            placeholder = { Text("https://api.groq.com/openai/v1") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        OutlinedTextField(
+            value = model,
+            onValueChange = { model = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Model ID (any model)") },
+            placeholder = { Text("openai/gpt-oss-120b") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        OutlinedTextField(
+            value = fallbacks,
+            onValueChange = { fallbacks = it },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            label = { Text("Fallback model IDs (one per line)") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                var savedKey = true
+                if (keyInput.isNotBlank()) savedKey = ApiKeys.save("brain", keyInput)
+                AppSettings.update {
+                    it.copy(
+                        brainFormat = format,
+                        brainBaseUrl = base.trim(),
+                        brainModel = model.trim().ifBlank { "openai/gpt-oss-120b" },
+                        brainFallbackModels = fallbacks.trim()
+                    )
+                }
+                Brain.forgetDiscovery()
+                keyInput = ""
+                message = if (savedKey) "Brain slot saved." else "Could not save the key."
+            }) { Text("Save slot") }
+            OutlinedButton(
+                onClick = {
+                    testing = true
+                    scope.launch {
+                        message = withContext(Dispatchers.IO) { Brain.probe("brain") }
+                        testing = false
+                    }
+                },
+                enabled = !testing
+            ) { Text(if (testing) "Testing…" else "Test") }
+            OutlinedButton(onClick = {
+                ApiKeys.clear("brain")
+                Brain.forgetDiscovery()
+                message = "Brain key forgotten."
+            }) { Text("Forget") }
+        }
+        Text(
+            "Active: ${Brain.activeLine()}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (message.isNotBlank()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (message.startsWith("Connected") || message.contains("saved"))
+                    MaterialTheme.colorScheme.secondary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SttSlotCard() {
+    val settings by AppSettings.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var provider by remember { mutableStateOf(settings.sttProvider) }
+    var useBrain by remember { mutableStateOf(settings.sttUseBrainKey) }
+    var base by remember { mutableStateOf(settings.sttBaseUrl) }
+    var model by remember { mutableStateOf(settings.sttModel) }
+    var keyInput by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    SectionCard(
+        title = "Slot 2 · Speech-to-text",
+        subtitle = "Whisper through any OpenAI-compatible endpoint, or the phone's own " +
+            "recogniser. The bundled Whistle model remains the offline fallback."
+    ) {
+        ChoiceChips(
+            options = listOf(
+                "whisper" to "OpenAI-Compatible Whisper",
+                "system" to "On-Device Android Speech"
+            ),
+            selected = provider,
+            onSelect = { provider = it }
+        )
+        SettingSwitch(
+            title = "Use the Brain key",
+            subtitle = "Reuses Slot 1 when it points at a Whisper-capable OpenAI-compatible host.",
+            checked = useBrain,
+            onChange = { useBrain = it }
+        )
+        OutlinedTextField(
+            value = base,
+            onValueChange = { base = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Base URL (blank = Brain/Groq)") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        OutlinedTextField(
+            value = keyInput,
+            onValueChange = { keyInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            label = { Text("API key (optional)") }
+        )
+        OutlinedTextField(
+            value = model,
+            onValueChange = { model = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Model ID") },
+            placeholder = { Text("whisper-large-v3-turbo / whisper-1") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                if (keyInput.isNotBlank()) ApiKeys.save("stt", keyInput)
+                AppSettings.update {
+                    it.copy(
+                        sttProvider = provider,
+                        sttUseBrainKey = useBrain,
+                        sttBaseUrl = base.trim(),
+                        sttModel = model.trim().ifBlank { "whisper-large-v3-turbo" }
+                    )
+                }
+                keyInput = ""
+                GroqStt.reset()
+                message = "STT slot saved."
+            }) { Text("Save slot") }
+            OutlinedButton(
+                onClick = {
+                    testing = true
+                    scope.launch {
+                        message = if (provider == "system") "Using the Android recogniser."
+                        else withContext(Dispatchers.IO) { GroqStt.probe() }
+                        testing = false
+                    }
+                },
+                enabled = !testing
+            ) { Text(if (testing) "Testing…" else "Test") }
+            OutlinedButton(onClick = {
+                ApiKeys.clear("stt")
+                message = "STT key forgotten."
+            }) { Text("Forget") }
+        }
+        Text(
+            GroqStt.status(androidx.compose.ui.platform.LocalContext.current),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (message.isNotBlank()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (message.startsWith("Connected") || message.contains("saved"))
+                    MaterialTheme.colorScheme.secondary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun TtsSlotCard() {
+    val settings by AppSettings.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var provider by remember { mutableStateOf(settings.ttsProvider) }
+    var base by remember { mutableStateOf(settings.ttsBaseUrl) }
+    var model by remember { mutableStateOf(settings.ttsModel) }
+    var voice by remember { mutableStateOf(settings.ttsVoice) }
+    var keyInput by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    SectionCard(
+        title = "Slot 3 · Voice output",
+        subtitle = "Sherpa-ONNX stays fully offline. Hosted TTS uses any OpenAI-compatible " +
+            "/audio/speech endpoint. Android's built-in voice is the final fallback."
+    ) {
+        ChoiceChips(
+            options = listOf(
+                "sherpa" to "Sherpa-ONNX",
+                "openai" to "OpenAI-Compatible TTS",
+                "system" to "Android Voice"
+            ),
+            selected = provider,
+            onSelect = { provider = it }
+        )
+        OutlinedTextField(
+            value = base,
+            onValueChange = { base = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Base URL (hosted only)") },
+            placeholder = { Text("https://api.openai.com/v1") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        OutlinedTextField(
+            value = keyInput,
+            onValueChange = { keyInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            label = { Text("API key (hosted only)") }
+        )
+        OutlinedTextField(
+            value = model,
+            onValueChange = { model = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Model ID / voice family") },
+            placeholder = { Text("tts-1 / en_IN") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        OutlinedTextField(
+            value = voice,
+            onValueChange = { voice = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Voice ID") },
+            placeholder = { Text("nova / ta_IN") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                if (keyInput.isNotBlank()) ApiKeys.save("tts", keyInput)
+                AppSettings.update {
+                    it.copy(
+                        ttsProvider = provider,
+                        ttsBaseUrl = base.trim(),
+                        ttsModel = model.trim().ifBlank { "tts-1" },
+                        ttsVoice = voice.trim().ifBlank { "nova" }
+                    )
+                }
+                keyInput = ""
+                message = "TTS slot saved."
+            }) { Text("Save slot") }
+            OutlinedButton(
+                onClick = {
+                    testing = true
+                    scope.launch {
+                        message = if (provider == "openai") {
+                            withContext(Dispatchers.IO) { VoiceOutput.probe() }
+                        } else {
+                            "Using the ${if (provider == "sherpa") "Sherpa" else "Android"} voice."
+                        }
+                        testing = false
+                    }
+                },
+                enabled = !testing
+            ) { Text(if (testing) "Testing…" else "Test") }
+            OutlinedButton(onClick = {
+                ApiKeys.clear("tts")
+                message = "TTS key forgotten."
+            }) { Text("Forget") }
+        }
+        if (message.isNotBlank()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (message.startsWith("Connected") || message.contains("saved"))
+                    MaterialTheme.colorScheme.secondary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SlotHealthCard() {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var brain by remember { mutableStateOf("Not checked yet.") }
+    var stt by remember { mutableStateOf("Not checked yet.") }
+    var tts by remember { mutableStateOf("Not checked yet.") }
+
+    SectionCard(
+        title = "Test All 3 Slots",
+        subtitle = "Each probe is independent and shows the exact HTTP status and latency."
+    ) {
+        Button(
+            enabled = !busy,
+            onClick = {
+                busy = true
+                scope.launch {
+                    val results = withContext(Dispatchers.IO) {
+                        Triple(Brain.probe("brain"), GroqStt.probe(), VoiceOutput.probe())
+                    }
+                    brain = results.first
+                    stt = results.second
+                    tts = results.third
+                    busy = false
+                }
+            }
+        ) { Text(if (busy) "Testing all…" else "Test all 3") }
+        HealthLine("Brain", brain)
+        HealthLine("STT", stt)
+        HealthLine("TTS", tts)
+    }
+}
+
+@Composable
+private fun HealthLine(label: String, result: String) {
+    Text(
+        "$label: $result",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (result.startsWith("Connected")) MaterialTheme.colorScheme.secondary
+        else MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+@Composable
+private fun MediaDefaultsCard() {
+    val settings by AppSettings.state.collectAsState()
+    var app by remember { mutableStateOf(settings.defaultMusicApp) }
+    var saved by remember { mutableStateOf(false) }
+    SectionCard(
+        title = "Default music app",
+        subtitle = "Used only when a play command does not name an app. Explicit apps " +
+            "(“in YouTube”, “on Spotify”) always win."
+    ) {
+        OutlinedTextField(
+            value = app,
+            onValueChange = {
+                app = it
+                saved = false
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("App name") },
+            placeholder = { Text("Echo Music") }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                AppSettings.update { it.copy(defaultMusicApp = app.trim().ifBlank { "Echo Music" }) }
+                saved = true
+            }) { Text("Save") }
+            if (saved) Text("Saved.", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
 private fun GroqCard() {
     val spec = ApiKeys.spec("groq")
     val settings by AppSettings.state.collectAsState()
@@ -441,6 +857,7 @@ private fun GroqCard() {
                     ApiKeys.save("groq", keyInput) -> {
                         keyInput = ""
                         saved = true
+                        Brain.forgetDiscovery()
                         "Key saved encrypted on this phone."
                     }
                     else -> "Could not save the key."
@@ -516,6 +933,7 @@ private fun GeminiCard() {
     val settings by AppSettings.state.collectAsState()
     var keyInput by remember { mutableStateOf("") }
     var models by remember { mutableStateOf(settings.geminiModels) }
+    var liveModel by remember { mutableStateOf(settings.geminiLiveModel) }
     var message by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(ApiKeys.has("gemini")) }
@@ -542,6 +960,7 @@ private fun GeminiCard() {
                     ApiKeys.save("gemini", keyInput) -> {
                         keyInput = ""
                         saved = true
+                        Brain.forgetDiscovery()
                         "Key saved encrypted on this phone."
                     }
                     else -> "Could not save the key."
@@ -585,9 +1004,42 @@ private fun GeminiCard() {
                 "Saved ${ids.size} Gemini models."
             }
         }) { Text("Save models") }
+        SectionLabel("Gemini Live voice model")
+        OutlinedTextField(
+            value = liveModel,
+            onValueChange = { liveModel = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Live model id") },
+            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                val id = liveModel.trim()
+                AppSettings.update {
+                    it.copy(
+                        geminiLiveModel = id.ifBlank { Brain.DEFAULT_GEMINI_LIVE }
+                    )
+                }
+                message = "Saved the Live model."
+            }) { Text("Save Live model") }
+            OutlinedButton(onClick = {
+                liveModel = Brain.DEFAULT_GEMINI_LIVE
+                AppSettings.update { it.copy(geminiLiveModel = Brain.DEFAULT_GEMINI_LIVE) }
+                message = "Live model reset to the default."
+            }) { Text("Reset") }
+        }
+        SettingSwitch(
+            title = "Extended thinking (Live)",
+            subtitle = "Let the Live model reason before replying. Turn off if your Live " +
+                "model rejects the thinking budget.",
+            checked = settings.geminiExtendedThinking,
+            onChange = { on -> AppSettings.update { it.copy(geminiExtendedThinking = on) } }
+        )
         Text(
-            "Defaults: gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash. " +
-                "Keep billing disabled in Google AI Studio — that is what keeps this free.",
+            "Defaults: gemini-3.8-flash, gemini-3.5-flash-lite. Live voice uses " +
+                "gemini-3.1-flash-live-preview. Keep billing disabled in Google AI " +
+                "Studio — that is what keeps this free.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -604,6 +1056,109 @@ private fun GeminiCard() {
         if (saved) {
             Text(
                 "Free AI Studio quota is separate from Groq's free tier.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelHealthCard() {
+    val scope = rememberCoroutineScope()
+    val settings by AppSettings.state.collectAsState()
+    val activeProvider by BrainState.lastProvider.collectAsState()
+    val activeModel by BrainState.lastModelId.collectAsState()
+    val lastError by BrainState.lastError.collectAsState()
+    var busy by remember { mutableStateOf(false) }
+    var groqResult by remember { mutableStateOf("Not checked yet.") }
+    var geminiResult by remember { mutableStateOf("Not checked yet.") }
+    var refreshNote by remember { mutableStateOf("") }
+
+    SectionCard(
+        title = "Model health",
+        subtitle = "Sends one tiny 64-token ping to each provider and shows the exact " +
+            "model, HTTP status and error. No command text is sent."
+    ) {
+        Text(
+            "Active: " + when {
+                activeProvider.isBlank() -> "On-device Needle (nothing cloud used yet)"
+                activeModel.isBlank() -> activeProvider
+                else -> "$activeProvider · $activeModel"
+            },
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (lastError.isNotBlank()) {
+            Text(
+                "Last error: $lastError",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    busy = true
+                    refreshNote = ""
+                    scope.launch {
+                        val pair = withContext(Dispatchers.IO) {
+                            Brain.probe("groq") to Brain.probe("gemini")
+                        }
+                        groqResult = pair.first
+                        geminiResult = pair.second
+                        busy = false
+                    }
+                },
+                enabled = !busy
+            ) { Text(if (busy) "Checking…" else "Check both") }
+            OutlinedButton(
+                onClick = {
+                    busy = true
+                    refreshNote = ""
+                    scope.launch {
+                        val counts = withContext(Dispatchers.IO) {
+                            val g = Brain.refreshModels("groq").size
+                            val m = Brain.refreshModels("gemini").size
+                            g to m
+                        }
+                        refreshNote = "Live lists: ${counts.first} Groq, ${counts.second} Gemini."
+                        busy = false
+                    }
+                },
+                enabled = !busy
+            ) { Text("Refresh lists") }
+        }
+        Text(
+            "Groq: $groqResult",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (groqResult.startsWith("Connected")) MaterialTheme.colorScheme.secondary
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "Gemini: $geminiResult",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (geminiResult.startsWith("Connected")) MaterialTheme.colorScheme.secondary
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (refreshNote.isNotBlank()) {
+            Text(
+                refreshNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            "Saved chain: Groq ${Brain.groqModels().size} · Gemini ${Brain.geminiModels().size}. " +
+                "A retired model is replaced automatically from the provider's live list.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (settings.geminiLiveModel.isNotBlank()) {
+            Text(
+                "Live model: ${settings.geminiLiveModel}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

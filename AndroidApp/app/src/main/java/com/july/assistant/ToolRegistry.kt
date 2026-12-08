@@ -78,8 +78,10 @@ object ToolRegistry {
         ),
         tool(
             "answer_call",
-            "Answer the incoming phone call.",
-            properties = emptyArray()
+            "Answer the incoming phone call. Optionally turn on the speakerphone.",
+            properties = arrayOf(
+                "speaker" to prop("boolean", "True to put the answered call on speaker")
+            )
         ),
         tool(
             "decline_call",
@@ -91,6 +93,15 @@ object ToolRegistry {
             "Open a Google search for a query.",
             required = listOf("query"),
             properties = arrayOf("query" to prop("string", "What to search for"))
+        ),
+        tool(
+            "search_in_app",
+            "Open an app and search inside it. Use for 'open Instagram and search for wallpapers'.",
+            required = listOf("app_name", "query"),
+            properties = arrayOf(
+                "app_name" to prop("string", "App to open, e.g. Instagram or YouTube"),
+                "query" to prop("string", "What to search for inside the app")
+            )
         ),
         tool(
             "set_alarm",
@@ -221,8 +232,24 @@ object ToolRegistry {
             "Open a quick settings panel, or switch Do Not Disturb / the flashlight.",
             required = listOf("target"),
             properties = arrayOf(
-                "target" to prop("string", "One of: wifi, bluetooth, dnd, flashlight, sound"),
+                "target" to prop("string", "One of: wifi, bluetooth, dnd, flashlight, sound, speaker"),
                 "action" to prop("string", "on, off, toggle or open; default open")
+            )
+        ),
+        tool(
+            "clear_recent_apps",
+            "Open the recent-apps overview and clear or close every recent app. Runs immediately.",
+            risk = Risk.AUTO,
+            properties = emptyArray()
+        ),
+        tool(
+            "get_device_status",
+            "Answer battery, charging, storage, RAM, time or phone-model questions directly without opening Settings.",
+            properties = arrayOf(
+                "field" to prop(
+                    "string",
+                    "Optional: battery, charging, storage, ram, time, model or status"
+                )
             )
         ),
         tool(
@@ -237,11 +264,25 @@ object ToolRegistry {
             properties = arrayOf("max_lines" to prop("integer", "How many lines to read, default 5"))
         ),
         tool(
+            "look_at_screen_or_camera",
+            "Look at the phone screen or the camera and answer a question about what is visible. " +
+                "Use for 'what am I holding?', 'read this', 'what is on my screen?', 'describe this'. " +
+                "Never used on banking, payment or password screens.",
+            required = listOf("source", "question"),
+            properties = arrayOf(
+                "source" to prop("string", "Either screen or camera"),
+                "question" to prop("string", "What to answer about the image")
+            )
+        ),
+        tool(
             "open_search_result",
-            "Open the nth search result on the current screen (1 = first).",
+            "Open a search result on the current screen. Provide index (1 = first) or a domain/title target such as unsplash.",
             risk = Risk.CONFIRM,
             required = listOf("index"),
-            properties = arrayOf("index" to prop("integer", "Result number starting at 1"))
+            properties = arrayOf(
+                "index" to prop("integer", "Result number starting at 1"),
+                "target" to prop("string", "Optional domain or title, e.g. unsplash.com")
+            )
         ),
         tool(
             "press_back",
@@ -257,6 +298,48 @@ object ToolRegistry {
             "scroll_down",
             "Scroll the current screen down one page.",
             properties = emptyArray()
+        ),
+        tool(
+            "control_voice_recorder",
+            "Start or stop the phone's Voice Recorder app. July pauses its own microphone " +
+                "while an external recording runs and resumes afterwards. Use for 'start voice " +
+                "recording', 'record my voice' or 'stop recording'.",
+            required = listOf("action"),
+            properties = arrayOf(
+                "action" to prop("string", "Either start or stop")
+            )
+        ),
+        tool(
+            "play_music",
+            "Play a song, album or artist. When no app is named, uses the configured default " +
+                "music app (Echo Music by default). When an app is named, plays there instead.",
+            required = listOf("query"),
+            properties = arrayOf(
+                "query" to prop("string", "Song, artist or playlist to play"),
+                "app" to prop("string", "Optional app name, e.g. YouTube, Spotify or Echo Music")
+            )
+        ),
+        tool(
+            "switch_google_account",
+            "Switch the Google account used by Google Drive by opening the Drive profile menu " +
+                "and tapping the matching name or email.",
+            required = listOf("account_hint"),
+            properties = arrayOf(
+                "account_hint" to prop("string", "Account name or email fragment to switch to")
+            )
+        ),
+        tool(
+            "drive_search_and_share",
+            "Search Google Drive for a file and open its share sheet. Can make the file viewable " +
+                "by anyone with the link and send the copied link to a WhatsApp contact. Making a " +
+                "file public always needs the user's spoken confirmation first.",
+            risk = Risk.AUTO,
+            required = listOf("query"),
+            properties = arrayOf(
+                "query" to prop("string", "File name or search phrase"),
+                "make_public" to prop("boolean", "True to allow anyone with the link"),
+                "whatsapp_contact" to prop("string", "Optional WhatsApp contact to send the link to")
+            )
         )
     )
 
@@ -272,7 +355,8 @@ object ToolRegistry {
      */
     private val BASE = listOf(
         "ask_user", "open_app", "click_text", "type_text",
-        "press_back", "go_home", "scroll_down", "read_screen"
+        "press_back", "go_home", "scroll_down", "read_screen",
+        "look_at_screen_or_camera"
     )
 
     /**
@@ -293,7 +377,15 @@ object ToolRegistry {
         Regex(
             "\\b(play|pause|resume|next|previous|song|music|spotify|volume|mute)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("media_control", "set_volume", "youtube_search"),
+        ) to listOf("media_control", "set_volume", "youtube_search", "play_music"),
+        Regex(
+            "\\b(record|recording|recorder|voice note|voice memo|dub|dubbing)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("control_voice_recorder"),
+        Regex(
+            "\\b(drive|google drive|account|share|link|public|upload|document|file)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("switch_google_account", "drive_search_and_share"),
         Regex(
             "\\b(alarm|timer|remind|wake|snooze|minutes?|seconds?|மணி)\\b",
             RegexOption.IGNORE_CASE
@@ -310,7 +402,7 @@ object ToolRegistry {
         Regex(
             "\\b(search|google|look up|lookup|find|youtube|result)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("web_search", "youtube_search", "open_search_result"),
+        ) to listOf("web_search", "youtube_search", "open_search_result", "search_in_app"),
         Regex(
             "\\b(form|fill|apply|application|submit|register|admission|" +
                 "details|profile)\\b",
@@ -331,6 +423,24 @@ object ToolRegistry {
                 "airplane|brightness|turn on|turn off|switch)\\b",
             RegexOption.IGNORE_CASE
         ) to listOf("system_control"),
+        Regex(
+            "\\b(recent apps|recents|recent tasks|clear all|close all|clear apps)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("clear_recent_apps"),
+        Regex(
+            "\\b(battery|charge|charging|storage|space|ram|memory|phone model|" +
+                "device status|status|time|date)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("get_device_status"),
+        Regex(
+            "\\b(best|suggest|recommend|which one|which is better)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("read_screen", "open_search_result"),
+        Regex(
+            "\\b(look|see|watch|view|show|camera|photo|picture|screen|visible|" +
+                "holding|describe|recognize|recognise|பார்|படம்)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("look_at_screen_or_camera", "read_screen"),
         Regex(
             "\\b(open|launch|start|app)\\b",
             RegexOption.IGNORE_CASE

@@ -24,35 +24,79 @@ import java.util.Locale
 object GroqStt {
 
     private const val TAG = "JulyGroqStt"
-    private const val ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
-    private const val MODEL = "whisper-large-v3-turbo"
     private const val BOUNDARY = "JulyBoundary7MA4YWxkTrZu0gW"
 
     /** A 429/401 pauses the service briefly so every utterance does not stall. */
     @Volatile private var disabledUntil = 0L
     @Volatile private var pauseReason = ""
 
-    fun configured(): Boolean = GroqKey.get().isNotEmpty()
+    fun configured(): Boolean = Brain.sttKey().isNotEmpty()
 
-    fun enabled(): Boolean = AppSettings.state.value.groqWhisperStt
+    fun enabled(): Boolean = AppSettings.state.value.sttProvider == "whisper"
 
-    /** True when a Groq key exists, the toggle is on, we are online and not paused. */
+    fun endpoint(): String = Byok.join(Brain.sttBaseUrl(), "audio/transcriptions")
+
+    fun model(): String {
+        val configured = AppSettings.state.value.sttModel
+            .ifBlank { "whisper-large-v3-turbo" }
+        // The Groq default model does not exist on OpenAI's own host.
+        if (configured == "whisper-large-v3-turbo" &&
+            endpoint().contains("api.openai.com", ignoreCase = true)
+        ) {
+            return "whisper-1"
+        }
+        return configured
+    }
+
+    /** True when a key exists, the slot is on, we are online and not paused. */
     fun ready(context: Context): Boolean =
         enabled() && configured() &&
             System.currentTimeMillis() >= disabledUntil &&
             online(context)
 
     fun status(context: Context): String = when {
-        !enabled() -> "Off — using the phone recogniser."
-        !configured() -> "Add a Groq key to use Whisper."
+        !enabled() -> "Off — using the Android speech recogniser."
+        !configured() -> "Add an API key to use hosted Whisper."
         System.currentTimeMillis() < disabledUntil -> "$pauseReason; using the phone."
         !online(context) -> "Offline — using the phone recogniser."
-        else -> "Ready · $MODEL"
+        else -> "Ready · ${model()}"
     }
 
     fun reset() {
         disabledUntil = 0L
         pauseReason = ""
+    }
+
+    /** Tiny 0.25 s silence upload: a clear pass/fail with latency for Settings. */
+    fun probe(): String {
+        val key = Brain.sttKey()
+        if (key.isEmpty()) return "No key saved"
+        val started = System.currentTimeMillis()
+        val wav = encodeWav(ShortArray(4_000), 16_000)
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(endpoint()).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 25_000
+            conn.setRequestProperty("Authorization", "Bearer $key")
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$BOUNDARY")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(multipart(wav, "", "probe")) }
+            val code = conn.responseCode
+            val ms = System.currentTimeMillis() - started
+            when (code) {
+                200 -> "Connected · ${model()} · ${ms}ms"
+                401, 403 -> "HTTP $code · Invalid Key"
+                404 -> "HTTP 404 · Model not found · ${model()}"
+                429 -> "HTTP 429 · Quota Exceeded"
+                else -> "HTTP $code · ${model()}"
+            }
+        } catch (e: Exception) {
+            "No connection · ${e.message ?: "network error"}"
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
     }
 
     /**
@@ -65,7 +109,7 @@ object GroqStt {
         sampleRate: Int = 16_000
     ): String? {
         if (pcm.isEmpty() || !ready(context)) return null
-        val key = GroqKey.get()
+        val key = Brain.sttKey()
         if (key.isEmpty()) return null
 
         val wav = encodeWav(pcm, sampleRate)
@@ -79,7 +123,7 @@ object GroqStt {
 
         var conn: HttpURLConnection? = null
         return try {
-            conn = URL(ENDPOINT).openConnection() as HttpURLConnection
+            conn = URL(endpoint()).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 8_000
             conn.readTimeout = 30_000
@@ -140,7 +184,7 @@ object GroqStt {
                     value + "\r\n").toByteArray(Charsets.UTF_8)
             )
         }
-        text("model", MODEL)
+        text("model", model())
         if (language.isNotBlank()) text("language", language)
         text("response_format", "json")
         text("temperature", "0")

@@ -61,4 +61,14 @@ class NamesTest {
         assertTrue(Names.score("Sai MGCV", "sai") >= Names.MATCH_THRESHOLD)
         assertTrue(Names.score("Sai CARE", "sai") >= Names.MATCH_THRESHOLD)
     }
+
+    @Test
+    fun phoneticVariantKissahMatchesKrishna() {
+        assertTrue(
+            "expected phonetic hit, was ${Names.score("Krishna", "kissah")}",
+            Names.score("Krishna", "kissah") >= Names.MATCH_THRESHOLD
+        )
+        assertTrue(Names.score("Krishna", "krishnah") >= Names.MATCH_THRESHOLD)
+        assertTrue(Names.score("Bharath", "barat") >= Names.MATCH_THRESHOLD)
+    }
 }

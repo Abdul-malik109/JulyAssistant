@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- phone calls and contact lookup for the call_contact tool -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- optional ranking hint for contact resolution; denied is fully supported -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
@@ -24,9 +25,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- lets July hand alarms/timers to the system Clock app -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- one-shot camera frames for the look_at_screen_or_camera vision tool -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
     <queries>

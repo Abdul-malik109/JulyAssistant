@@ -1,8 +1,10 @@
 package com.july.assistant
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalCommandsTest {
@@ -47,8 +49,102 @@ class LocalCommandsTest {
     }
 
     @Test
-    fun ignoresNonClockCommands() {
-        assertNull(LocalCommands.parse("open WhatsApp"))
+    fun ignoresComplexCommands() {
         assertNull(LocalCommands.parse("message Krishna saying I will be late"))
+        assertNull(LocalCommands.parse("open Instagram and search for wallpapers"))
+        assertNull(LocalCommands.parse("navigate to the nearest petrol pump"))
+        assertNull(LocalCommands.parse("send a message to Amma on WhatsApp"))
+    }
+
+    @Test
+    fun turnsTorchOnAndOffLocally() {
+        val on = args("turn on the torch")!!
+        assertEquals("system_control", on.getString("name"))
+        assertEquals("flashlight", on.getJSONObject("arguments").getString("target"))
+        assertEquals("on", on.getJSONObject("arguments").getString("action"))
+
+        val off = args("turn off the flashlight")!!.getJSONObject("arguments")
+        assertEquals("flashlight", off.getString("target"))
+        assertEquals("off", off.getString("action"))
+    }
+
+    @Test
+    fun opensAppsLocally() {
+        val call = args("open WhatsApp")!!
+        assertEquals("open_app", call.getString("name"))
+        assertEquals("whatsapp", call.getJSONObject("arguments").getString("app_name"))
+    }
+
+    @Test
+    fun controlsQuickSettingsPanelsLocally() {
+        val wifi = args("turn off wifi")!!.getJSONObject("arguments")
+        assertEquals("wifi", wifi.getString("target"))
+        assertEquals("off", wifi.getString("action"))
+
+        val dnd = args("turn on do not disturb")!!.getJSONObject("arguments")
+        assertEquals("dnd", dnd.getString("target"))
+        assertEquals("on", dnd.getString("action"))
+    }
+
+    @Test
+    fun controlsMediaAndVolumeLocally() {
+        assertEquals(
+            "next",
+            args("next song")!!.getJSONObject("arguments").getString("action")
+        )
+        assertEquals(
+            40,
+            args("set volume to 40")!!.getJSONObject("arguments").getInt("level")
+        )
+        assertEquals(
+            0,
+            args("mute")!!.getJSONObject("arguments").getInt("level")
+        )
+    }
+
+    @Test
+    fun navigatesWithoutTheModel() {
+        assertEquals("go_home", args("go home")!!.getString("name"))
+        assertEquals("press_back", args("go back")!!.getString("name"))
+        assertEquals("scroll_down", args("scroll down")!!.getString("name"))
+    }
+
+    @Test
+    fun answersDeviceStatusLocally() {
+        val battery = args("how much battery is left")!!.getJSONObject("arguments")
+        assertEquals("get_device_status", args("how much battery is left")!!.getString("name"))
+        assertEquals("battery", battery.getString("field"))
+        assertEquals(
+            "read_notifications",
+            args("read my notifications")!!.getString("name")
+        )
+    }
+
+    @Test
+    fun callsContactsLocallyButKeepsConfirmation() {
+        val call = args("call Amma")!!
+        assertEquals("call_contact", call.getString("name"))
+        assertEquals("amma", call.getJSONObject("arguments").getString("name_or_number"))
+    }
+
+    @Test
+    fun shutdownPhrasesNameJulyOrMeanSleep() {
+        assertTrue(LocalCommands.isShutdown("stop July"))
+        assertTrue(LocalCommands.isShutdown("turn off July"))
+        assertTrue(LocalCommands.isShutdown("shut down July"))
+        assertTrue(LocalCommands.isShutdown("exit July"))
+        assertTrue(LocalCommands.isShutdown("quit July"))
+        assertTrue(LocalCommands.isShutdown("go to sleep"))
+        assertFalse(LocalCommands.isShutdown("turn off the torch"))
+        assertFalse(LocalCommands.isShutdown("stop"))
+    }
+
+    @Test
+    fun interruptPhrasesKeepJulyRunning() {
+        assertTrue(LocalCommands.isInterrupt("stop"))
+        assertTrue(LocalCommands.isInterrupt("be quiet"))
+        assertTrue(LocalCommands.isInterrupt("cancel"))
+        assertFalse(LocalCommands.isInterrupt("stop July"))
+        assertFalse(LocalCommands.isShutdown("be quiet"))
     }
 }
