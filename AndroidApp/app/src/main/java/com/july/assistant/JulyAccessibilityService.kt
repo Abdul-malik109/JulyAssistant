@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -16,12 +17,14 @@ import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -997,10 +1000,11 @@ class JulyAccessibilityService : AccessibilityService() {
                 if (low == want || (want.length >= 3 && low.startsWith(want))) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
-                    // Tab/filter band only: never the omnibox or status bar.
+                    // Tab/filter band: the upper strip only (Images chip lives
+                    // near the top), never the status bar or page content.
                     if (r.width() > 0 && r.height() > 0 &&
-                        r.top >= (height * 0.08f).toInt() &&
-                        r.top <= (height * 0.33f).toInt()
+                        r.top >= (height * 0.04f).toInt() &&
+                        r.top < (height * 0.30f).toInt()
                     ) {
                         var score = if (low == want) 100 else 85
                         if (node.isClickable) score += 10
@@ -1025,13 +1029,103 @@ class JulyAccessibilityService : AccessibilityService() {
      */
     fun playInAppBlocking(query: String): Boolean {
         if (!searchInAppBlocking(query)) return false
-        Thread.sleep(1500)
-        if (clickNthResult(1, allowRisky = true, browserCutoff = false)) return true
-        // Some players show a big Play button instead of a result row.
-        for (label in listOf("Play", "Play all", "Shuffle", "Shuffle play")) {
-            if (clickDescriptionBlocking(label, tries = 2)) return true
+        // Results take a moment to render; then start actual playback rather
+        // than resting on the search page.
+        Thread.sleep(1400)
+        val tapped = tapFirstPlayableResultBlocking() ||
+            clickNthResult(1, allowRisky = true, browserCutoff = false) ||
+            listOf("Play", "Play all", "Shuffle", "Shuffle play").any {
+                clickDescriptionBlocking(it, tries = 2)
+            }
+        if (!tapped) return false
+        // Some players need the media button before audio actually begins.
+        Thread.sleep(600)
+        ensureMediaPlayingBlocking()
+        return true
+    }
+
+    /** Sends KEYCODE_MEDIA_PLAY when no media is active on the device. */
+    fun ensureMediaPlayingBlocking(): Boolean {
+        val am = getSystemService(AudioManager::class.java) ?: return false
+        if (am.isMusicActive) return true
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)
+        val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY)
+        return runCatching {
+            am.dispatchMediaKeyEvent(down)
+            am.dispatchMediaKeyEvent(up)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Taps the first playable video/song row below the header band. Filter
+     * chips, Shorts, Channels and the search box itself are skipped so July
+     * lands on a real track.
+     */
+    private fun tapFirstPlayableResultBlocking(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val height = resources.displayMetrics.heightPixels
+        val minTop = (height * 0.24f).toInt()
+        val banned = listOf(
+            "filter", "shorts", "channels", "search", "voice search",
+            "explore", "home", "library", "subscriptions"
+        )
+        val rows = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+        collectPlayableRows(root, rows, 0, minTop, banned)
+        val target = rows
+            .distinctBy {
+                val r = Rect()
+                it.first.getBoundsInScreen(r)
+                "${r.left},${r.top},${r.right},${r.bottom}"
+            }
+            .filter { it.second >= minTop }
+            .minByOrNull { it.second }
+            ?.first ?: return false
+        val clickable = nearestClickable(target)
+        val bounds = Rect()
+        clickable.getBoundsInScreen(bounds)
+        if (bounds.width() > 0 && bounds.height() > 0 && gestureAt(
+                bounds.centerX().toFloat(),
+                bounds.centerY().toFloat()
+            )
+        ) {
+            return true
         }
-        return false
+        return clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+            gestureTap(clickable)
+    }
+
+    private fun collectPlayableRows(
+        node: AccessibilityNodeInfo,
+        out: MutableList<Pair<AccessibilityNodeInfo, Int>>,
+        depth: Int,
+        minTop: Int,
+        banned: List<String>
+    ) {
+        if (depth > 32 || !node.isVisibleToUser) return
+        val labels = listOfNotNull(
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() },
+            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        )
+        for (label in labels) {
+            val low = label.lowercase()
+            if (label.length !in 4..160) continue
+            if (banned.any { low == it || low.startsWith("$it ") }) continue
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.height() <= 0 || r.top < minTop) continue
+            var clickable: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (clickable != null && !clickable.isClickable && hops < 8) {
+                clickable = clickable.parent
+                hops++
+            }
+            if (clickable != null && clickable.isClickable) out.add(clickable to r.top)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectPlayableRows(child, out, depth + 1, minTop, banned)
+        }
     }
 
     // ------------------------------------------------------------------ voice recorder
@@ -1051,6 +1145,184 @@ class JulyAccessibilityService : AccessibilityService() {
             if (clickOnTextBlocking(label, maxScrolls = 0, allowRisky = true)) return true
         }
         return false
+    }
+
+    /** Taps the first matching recorder control (pause/resume etc.). */
+    fun recorderTapLabelsBlocking(labels: List<String>): Boolean {
+        for (label in labels) {
+            if (clickDescriptionBlocking(label, tries = 2)) return true
+            if (clickOnTextBlocking(label, maxScrolls = 0, allowRisky = true)) return true
+        }
+        return false
+    }
+
+    /**
+     * Taps Save/Done/checkmark. If a filename dialog appears, types [fileName]
+     * and confirms. Returns true when the save was accepted.
+     */
+    fun recorderSaveBlocking(fileName: String?): Boolean {
+        // 1. Stop or pause an active recording so Save is accepted.
+        val stopped = recorderTapLabelsBlocking(
+            listOf("Stop", "Stop recording", "Pause", "Pause recording", "Finish")
+        )
+        if (stopped) Thread.sleep(600)
+        // 2. Tap Save/Done/checkmark.
+        var saved = recorderTapLabelsBlocking(
+            listOf("Save recording", "Save", "Done", "Confirm")
+        ) || clickDescriptionBlocking("check", tries = 2) ||
+            clickDescriptionBlocking("Save", tries = 2) ||
+            clickDescriptionBlocking("Done", tries = 2)
+        Thread.sleep(700)
+        val root = rootInActiveWindow
+        val field = root?.let { findFirstEditText(it) }
+        if (field != null && !fileName.isNullOrBlank()) {
+            tapNode(field)
+            Thread.sleep(250)
+            setText(field, fileName)
+            Thread.sleep(400)
+            saved = recorderTapLabelsBlocking(listOf("Save", "OK", "Done", "Confirm")) || saved
+            Thread.sleep(500)
+        }
+        return saved || stopped
+    }
+
+    /** Opens the recordings list/tab in the recorder app. */
+    fun recorderShowListBlocking(): Boolean {
+        val shown = recorderTapLabelsBlocking(
+            listOf("Recordings", "My recordings", "Saved", "List", "Library", "All recordings")
+        )
+        if (shown) {
+            Thread.sleep(900)
+            return true
+        }
+        // Many recorders start on a capture screen; Back returns to the list.
+        pressBack()
+        Thread.sleep(900)
+        return rootInActiveWindow != null
+    }
+
+    /** Opens the list and plays the most recent (top) recording. */
+    fun recorderPlayRecentBlocking(): Boolean {
+        recorderShowListBlocking()
+        Thread.sleep(900)
+        if (clickNthResult(1, allowRisky = true, browserCutoff = false)) return true
+        val root = rootInActiveWindow ?: return false
+        val r = Rect()
+        root.getBoundsInScreen(r)
+        val minTop = (r.height() * 0.18f).toInt()
+        val item = firstItemBelow(root, minTop)
+        return item != null && tapNode(item)
+    }
+
+    /** Deletes or favorites a recording, optionally one matching [targetName]. */
+    fun recorderModifyBlocking(delete: Boolean, targetName: String?): Boolean {
+        recorderShowListBlocking()
+        Thread.sleep(800)
+        val dm = resources.displayMetrics
+        val minTop = (dm.heightPixels * 0.14f).toInt()
+        val root = rootInActiveWindow ?: return false
+        val named = if (!targetName.isNullOrBlank()) {
+            (nodeContaining(root, targetName) ?: findNodeByText(root, targetName))
+                ?.takeIf {
+                    val r = Rect()
+                    it.getBoundsInScreen(r)
+                    r.top >= minTop && r.width() > 0 && r.height() > 0
+                }
+        } else {
+            null
+        }
+        val target = named ?: firstItemBelow(root, minTop) ?: return false
+        val r = Rect()
+        target.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        val label = if (delete) "Delete" else "Favorite"
+
+        // Long-press the row itself (never a top-right toolbar icon).
+        var acted = false
+        if (longPressAt(r.centerX().toFloat(), r.centerY().toFloat(), 650)) {
+            Thread.sleep(500)
+            acted = clickOnTextBlocking(label, maxScrolls = 1, allowRisky = true) ||
+                clickDescriptionBlocking(label, tries = 2) ||
+                clickOnTextBlocking(if (delete) "Remove" else "Star", maxScrolls = 1, allowRisky = true)
+        }
+        // Fall back to the row's own inline three-dot, only in the safe zone.
+        if (!acted) {
+            val overflow = findInlineOverflow(root, r, dm.widthPixels, minTop)
+            if (overflow != null && tapNode(overflow)) {
+                Thread.sleep(500)
+                acted = clickOnTextBlocking(label, maxScrolls = 1, allowRisky = true) ||
+                    clickDescriptionBlocking(label, tries = 2)
+            }
+        }
+        if (delete && acted) {
+            Thread.sleep(500)
+            clickOnTextBlocking("Delete", maxScrolls = 1, allowRisky = true)
+        }
+        return acted
+    }
+
+    /** Finds a "More options" control inside the safe right-hand zone of [row]. */
+    private fun findInlineOverflow(
+        node: AccessibilityNodeInfo,
+        row: Rect,
+        screenWidth: Int,
+        minTop: Int
+    ): AccessibilityNodeInfo? {
+        val desc = node.contentDescription?.toString().orEmpty().lowercase()
+        val text = node.text?.toString().orEmpty().lowercase()
+        if (node.isVisibleToUser &&
+            (desc.contains("more option") || desc.contains("more actions") ||
+                text == "more options" || desc == "more")
+        ) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val inSafeZone = r.left > (screenWidth * 0.75f).toInt() &&
+                r.top >= minTop &&
+                r.centerY() in row.top..row.bottom
+            if (inSafeZone) return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findInlineOverflow(child, row, screenWidth, minTop)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /** First clickable row below [minTop], used for recorder list items. */
+    private fun firstItemBelow(root: AccessibilityNodeInfo?, minTop: Int): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+        collectRowsBelow(root, candidates, 0, minTop)
+        return candidates.minByOrNull { it.second }?.first
+    }
+
+    private fun collectRowsBelow(
+        node: AccessibilityNodeInfo,
+        out: MutableList<Pair<AccessibilityNodeInfo, Int>>,
+        depth: Int,
+        minTop: Int
+    ) {
+        if (depth > 32 || !node.isVisibleToUser) return
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        if (text.length in 3..120 || desc.length in 3..120) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0 && r.top >= minTop) {
+                var clickable: AccessibilityNodeInfo? = node
+                var hops = 0
+                while (clickable != null && !clickable.isClickable && hops < 8) {
+                    clickable = clickable.parent
+                    hops++
+                }
+                if (clickable != null && clickable.isClickable) out.add(clickable to r.top)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectRowsBelow(child, out, depth + 1, minTop)
+        }
     }
 
     // ------------------------------------------------------------------ Google Drive
@@ -1094,15 +1366,38 @@ class JulyAccessibilityService : AccessibilityService() {
             gestureAt((w * 0.92f), (h * 0.08f))
         }
         Thread.sleep(1200)
-        for (attempt in 0 until 8) {
+        // With many accounts signed in, the picker scrolls. Look for the hint,
+        // then scroll the list down up to four times, checking after each swipe.
+        for (attempt in 0..4) {
             val root = rootInActiveWindow
             if (root != null) {
                 val match = nodeContaining(root, hint)
                 if (match != null && tapNode(match)) return true
             }
-            Thread.sleep(450)
+            if (attempt == 4) break
+            val list = root?.let { findScrollable(it) }
+            val scrolled = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true ||
+                swipeAccountSheetUp()
+            if (!scrolled) {
+                Thread.sleep(500)
+            }
+            Thread.sleep(650)
         }
         return false
+    }
+
+    /** Swipes the account sheet up to reveal lower accounts. */
+    private fun swipeAccountSheetUp(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val path = Path().apply {
+            moveTo(x, dm.heightPixels * 0.65f)
+            lineTo(x, dm.heightPixels * 0.32f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 280)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
     /**
@@ -1111,45 +1406,103 @@ class JulyAccessibilityService : AccessibilityService() {
      * copies the link and returns it in the second value.
      */
     fun driveSearchAndShareBlocking(query: String, makePublic: Boolean): Pair<Boolean, String> {
-        if (query.isBlank()) return false to "Nothing to search for."
-        if (!searchInAppBlocking(query)) return false to "I couldn't search Drive, sir."
-        Thread.sleep(1800)
-        if (!clickNthResult(1, allowRisky = true, browserCutoff = false)) {
-            // Maybe the query matched a single file directly.
-            if (!clickOnTextBlocking(query, maxScrolls = 2, allowRisky = true)) {
-                return false to "I couldn't find that file in Drive, sir."
+        val label = query.ifBlank { "the open file" }
+        var shareOpened = false
+        if (query.isNotBlank()) {
+            if (!searchInAppBlocking(query)) return false to "I couldn't search Drive, sir."
+            // Drive's async results list needs time to render; do not touch the
+            // search box again after this point.
+            Thread.sleep(1800)
+            val dm = resources.displayMetrics
+            val root = rootInActiveWindow
+            val row = root?.let { findFileRowIgnoringSearch(it, query, dm.heightPixels) }
+            if (row != null && root != null) {
+                val rr = Rect()
+                row.getBoundsInScreen(rr)
+                val overflow = findInlineOverflow(
+                    root, rr, dm.widthPixels, (dm.heightPixels * 0.10f).toInt()
+                )
+                if (overflow != null && tapNode(overflow)) {
+                    Thread.sleep(700)
+                    shareOpened = clickOnTextBlocking("Manage access", maxScrolls = 1, allowRisky = true) ||
+                        clickOnTextBlocking("Share", maxScrolls = 1, allowRisky = true)
+                }
+            }
+            if (!shareOpened) {
+                if (!clickNthResult(1, allowRisky = true, browserCutoff = false)) {
+                    return false to "I couldn't find that file in Drive, sir."
+                }
+                Thread.sleep(1500)
             }
         }
-        Thread.sleep(1500)
-        val moreOpened = clickDescriptionBlocking("More actions", tries = 3) ||
-            clickDescriptionBlocking("More options", tries = 2) ||
-            clickOnTextBlocking("More", maxScrolls = 0, allowRisky = true)
-        if (!moreOpened) return false to "I couldn't open the file menu, sir."
-        Thread.sleep(600)
-        val shareOpened = clickOnTextBlocking("Manage access", maxScrolls = 0, allowRisky = true) ||
-            clickOnTextBlocking("Share", maxScrolls = 0, allowRisky = true)
+        // An already-open file/folder exposes Share in the toolbar; otherwise
+        // use the three-dot menu and then Manage access / Share.
+        if (!shareOpened) {
+            shareOpened = clickDescriptionBlocking("Share", tries = 2) ||
+                clickOnTextBlocking("Share", maxScrolls = 0, allowRisky = true)
+        }
+        if (!shareOpened) {
+            val moreOpened = clickDescriptionBlocking("More actions", tries = 3) ||
+                clickDescriptionBlocking("More options", tries = 2) ||
+                clickOnTextBlocking("More", maxScrolls = 0, allowRisky = true)
+            if (!moreOpened) return false to "I couldn't open the file menu, sir."
+            Thread.sleep(600)
+            shareOpened = clickOnTextBlocking("Manage access", maxScrolls = 1, allowRisky = true) ||
+                clickOnTextBlocking("Share", maxScrolls = 1, allowRisky = true)
+        }
         if (!shareOpened) return false to "I couldn't open the sharing settings, sir."
         Thread.sleep(1200)
         if (!makePublic) {
-            return true to "Sharing options are open for $query, sir."
+            return true to "Sharing options are open for $label, sir."
         }
-        // Restricted/Private -> Anyone with the link.
+        // Restricted/Private -> Change -> Anyone with the link.
         clickOnTextBlocking("Restricted", maxScrolls = 0, allowRisky = true) ||
-            clickOnTextBlocking("Private", maxScrolls = 0, allowRisky = true)
+            clickOnTextBlocking("Private", maxScrolls = 0, allowRisky = true) ||
+            clickOnTextBlocking("Change", maxScrolls = 1, allowRisky = true)
         Thread.sleep(700)
         val anyone = clickOnTextBlocking(
             "Anyone with the link", maxScrolls = 2, allowRisky = true
         )
         if (!anyone) return false to "I couldn't switch the link to public, sir."
-        Thread.sleep(800)
-        clickOnTextBlocking("Copy link", maxScrolls = 1, allowRisky = true)
+        // Let Drive commit the permission before copying.
+        Thread.sleep(1000)
+        val copied = clickOnTextBlocking("Copy link", maxScrolls = 1, allowRisky = true) ||
+            clickDescriptionBlocking("Copy link", tries = 2) ||
+            clickDescriptionBlocking("Link", tries = 2)
         Thread.sleep(500)
         val link = clipboardText()
-        return if (link.isNullOrBlank()) {
-            true to "$query is now public, but I couldn't copy the link, sir."
-        } else {
-            true to "I copied the public link for $query, sir."
+        return when {
+            link.isNullOrBlank() -> true to "$label is now public, but I couldn't copy the link, sir."
+            else -> true to "I copied the public link for $label, sir."
         }
+    }
+
+    /** Finds a search-result row whose text matches [query], skipping the search box. */
+    private fun findFileRowIgnoringSearch(
+        node: AccessibilityNodeInfo,
+        query: String,
+        screenHeight: Int,
+        depth: Int = 0
+    ): AccessibilityNodeInfo? {
+        if (depth > 36 || !node.isVisibleToUser) return null
+        val cls = node.className?.toString().orEmpty()
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        val looksLikeSearch = cls.contains("EditText", ignoreCase = true) ||
+            desc.contains("search", ignoreCase = true)
+        if (!looksLikeSearch && (text.contains(query, true) || desc.contains(query, true))) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0 && r.top >= (screenHeight * 0.10f).toInt()) {
+                return nearestClickable(node)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findFileRowIgnoringSearch(child, query, screenHeight, depth + 1)
+            if (found != null) return found
+        }
+        return null
     }
 
     fun clipboardText(): String? {
@@ -1164,10 +1517,351 @@ class JulyAccessibilityService : AccessibilityService() {
         cm.setPrimaryClip(ClipData.newPlainText("July", text))
     }
 
+    // ------------------------------------------------------------------ timer / image
+
+    /** Dismisses a ringing timer/stopwatch using its on-screen controls. */
+    fun dismissTimerBlocking(): Boolean {
+        for (label in listOf(
+            "Dismiss", "Dismiss timer", "Stop", "Stop timer", "Turn off", "Cancel", "Reset", "Delete"
+        )) {
+            if (clickOnText(label, allowRisky = true)) return true
+            if (clickDescriptionBlocking(label, 1)) return true
+        }
+        return clickDescriptionBlocking("Delete timer", tries = 2) ||
+            clickDescriptionBlocking("Delete", tries = 2) ||
+            clickDescriptionBlocking("Reset", tries = 2)
+    }
+
+    /**
+     * Deletes one named alarm or up to ten visible alarms. Assumes the Clock
+     * app is already on the alarm list. Returns how many were removed.
+     */
+    fun deleteAlarmsBlocking(label: String?, deleteAll: Boolean): Int {
+        val dm = resources.displayMetrics
+        val minTop = (dm.heightPixels * 0.12f).toInt()
+        var deleted = 0
+        val attempts = if (deleteAll) 10 else 1
+        repeat(attempts) {
+            val root = rootInActiveWindow ?: return deleted
+            val row = if (!deleteAll && !label.isNullOrBlank()) {
+                nodeContaining(root, label) ?: findNodeByText(root, label)
+            } else {
+                firstItemBelow(root, minTop)
+            } ?: return deleted
+            val r = Rect()
+            row.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.height() <= 0) return deleted
+            // Expand the card if it is collapsed, then tap Delete/trash.
+            tapNode(nearestClickable(row))
+            Thread.sleep(600)
+            val removed = clickOnTextBlocking("Delete", maxScrolls = 1, allowRisky = true) ||
+                clickDescriptionBlocking("Delete", tries = 2) ||
+                clickDescriptionBlocking("Delete alarm", tries = 2)
+            if (!removed) return deleted
+            deleted++
+            if (deleteAll) Thread.sleep(700)
+        }
+        return deleted
+    }
+
+    /** Closes the notification shade / Quick Settings panel 400 ms after a change. */
+    fun dismissNotificationShadeAfter(delayMs: Long = 400) {
+        if (delayMs > 0) Thread.sleep(delayMs)
+        val dismissed = if (Build.VERSION.SDK_INT >= 31) {
+            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        } else {
+            false
+        }
+        if (!dismissed) performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
+    /**
+     * Long-presses the main visible Chrome image, then taps "Download image"
+     * and confirms any duplicate-file prompt.
+     */
+    fun downloadImageBlocking(): Pair<Boolean, String> {
+        val root = rootInActiveWindow ?: return false to "I can't see the page, sir."
+        val dm = resources.displayMetrics
+        val image = findMainImage(root, dm.widthPixels, dm.heightPixels)
+            ?: return false to "I couldn't find an image to download, sir."
+        val r = Rect()
+        image.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) {
+            return false to "I couldn't find an image to download, sir."
+        }
+        if (!longPressAt(r.centerX().toFloat(), r.centerY().toFloat(), 650)) {
+            return false to "I couldn't open the image menu, sir."
+        }
+        Thread.sleep(600)
+        val tapped = clickOnTextBlocking("Download image", maxScrolls = 0, allowRisky = true) ||
+            clickDescriptionBlocking("Download image", tries = 2) ||
+            clickOnTextBlocking("Download", maxScrolls = 0, allowRisky = true)
+        if (!tapped) return false to "I couldn't find the download option, sir."
+        Thread.sleep(500)
+        // The long-press share/context sheet lingers; close it with Back.
+        runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }
+        Thread.sleep(300)
+        return true to "Image downloaded, sir."
+    }
+
+    /** Largest visible node that looks like the article/main image. */
+    private fun findMainImage(
+        root: AccessibilityNodeInfo,
+        screenWidth: Int,
+        screenHeight: Int
+    ): AccessibilityNodeInfo? {
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        collectLargeImages(root, found, 0, screenWidth, screenHeight)
+        return found.maxByOrNull {
+            val r = Rect()
+            it.getBoundsInScreen(r)
+            r.width().toLong() * r.height()
+        }
+    }
+
+    private fun collectLargeImages(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int,
+        screenWidth: Int,
+        screenHeight: Int
+    ) {
+        if (depth > 32 || !node.isVisibleToUser) return
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > screenWidth * 0.4f && r.height() > screenHeight * 0.2f) {
+            val cls = node.className?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val text = node.text?.toString().orEmpty()
+            if (cls.contains("ImageView", ignoreCase = true) ||
+                desc.contains("image", ignoreCase = true) ||
+                (text.isEmpty() && node.childCount == 0)
+            ) {
+                out.add(node)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectLargeImages(child, out, depth + 1, screenWidth, screenHeight)
+        }
+    }
+
+    /** Holds a coordinate for [durationMs] (long-press). */
+    private fun longPressAt(x: Float, y: Float, durationMs: Long): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        if (x <= 0f || y <= 0f) return false
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
     // ------------------------------------------------------------------ global actions
 
     fun pressBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    /** Opens one Android Settings screen by action string. */
+    fun openSettings(action: String): Boolean {
+        val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { startActivity(intent); true }.getOrDefault(false)
+    }
+
+    /** Takes the platform screenshot through the accessibility global action. */
+    fun takeScreenshotNow(): Boolean {
+        if (Build.VERSION.SDK_INT < 28) return false
+        return performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+    }
+
+    /** Taps the centre of a Jev-normalised box. */
+    fun tapNormalizedBox(top: Float, bottom: Float, left: Float, right: Float): Boolean {
+        val dm = resources.displayMetrics
+        val cx = ((left + right) / 2f) * dm.widthPixels
+        val cy = ((top + bottom) / 2f) * dm.heightPixels
+        return gestureAt(cx, cy)
+    }
+
+    /** Taps absolute screen pixels (used when Jev returns pixel bounds). */
+    fun tapPixelPoint(x: Float, y: Float): Boolean = gestureAt(x, y)
+
+    fun openQuickSettingsPanel(): Boolean =
+        performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+
+    /**
+     * Toggles a labelled Settings switch (Wi-Fi, Bluetooth, Location, etc.).
+     * Verifies the checked state when the node exposes it.
+     */
+    fun toggleSettingSwitchBlocking(
+        label: String,
+        targetOn: Boolean,
+        tries: Int = 6
+    ): Boolean {
+        val wanted = label.trim()
+        if (wanted.isEmpty()) return false
+        for (attempt in 0 until tries) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val node = findNodeByText(root, wanted) ?: findNodeByDescription(root, wanted)
+                if (node != null) {
+                    val checkable = checkableFor(node)
+                    if (checkable != null && checkable.isChecked == targetOn) return true
+                    if (tapNode(nearestClickable(node))) {
+                        Thread.sleep(450)
+                        if (checkable == null) return true
+                        val afterRoot = rootInActiveWindow
+                        val after = afterRoot?.let {
+                            findNodeByText(it, wanted) ?: findNodeByDescription(it, wanted)
+                        }
+                        val state = after?.let { checkableFor(it) }
+                        if (state == null || state.isChecked == targetOn) return true
+                    }
+                }
+            }
+            Thread.sleep(350)
+        }
+        return false
+    }
+
+    private fun checkableFor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var n: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (n != null && hops < 5) {
+            if (n.isCheckable) return n
+            n = n.parent
+            hops++
+        }
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        collectCheckable(node, found, 0)
+        return found.firstOrNull()
+    }
+
+    private fun collectCheckable(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int
+    ) {
+        if (depth > 6) return
+        if (node.isCheckable) out.add(node)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectCheckable(child, out, depth + 1)
+        }
+    }
+
+    /**
+     * Expands Quick Settings, finds one of the labelled tiles, toggles it to
+     * [targetOn] when asked, then closes the panel. Used as Tier B for controls
+     * modern Android blocks in the background.
+     */
+    fun quickSettingsTileBlocking(
+        labels: List<String>,
+        targetOn: Boolean? = null,
+        pages: Int = 3
+    ): Boolean {
+        if (!performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)) return false
+        Thread.sleep(900)
+        var found = false
+        for (page in 0..pages) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                for (label in labels) {
+                    val node = findNodeByText(root, label)
+                        ?: findNodeByDescription(root, label)
+                        ?: continue
+                    val checkable = checkableFor(node)
+                    if (targetOn == null || checkable == null ||
+                        checkable.isChecked == targetOn
+                    ) {
+                        if (tapNode(nearestClickable(node))) {
+                            found = true
+                            break
+                        }
+                    } else if (tapNode(nearestClickable(node))) {
+                        found = true
+                        break
+                    }
+                }
+                if (found) break
+            }
+            if (page < pages) swipeQuickSettingsPage()
+            Thread.sleep(500)
+        }
+        Thread.sleep(350)
+        pressBack()
+        return found
+    }
+
+    private fun swipeQuickSettingsPage() {
+        if (Build.VERSION.SDK_INT < 24) return
+        val dm = resources.displayMetrics
+        val y = dm.heightPixels * 0.28f
+        val path = Path().apply {
+            moveTo(dm.widthPixels * 0.82f, y)
+            lineTo(dm.widthPixels * 0.18f, y)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 260)
+        runCatching {
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }
+    }
+
+    /** Sets a visible SeekBar (brightness, volume) to [percent] via accessibility. */
+    fun setSeekBarBlocking(percent: Int, label: String? = null): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val bars = mutableListOf<AccessibilityNodeInfo>()
+        collectSeekBars(root, bars, 0)
+        if (bars.isEmpty()) return false
+        val bar = if (label.isNullOrBlank()) {
+            bars.maxByOrNull { val r = Rect(); it.getBoundsInScreen(r); r.width() }
+        } else {
+            val anchor = findNodeByText(root, label) ?: findNodeByDescription(root, label)
+            val ar = Rect()
+            anchor?.getBoundsInScreen(ar)
+            bars.minByOrNull {
+                val r = Rect(); it.getBoundsInScreen(r)
+                if (anchor == null) 0 else kotlin.math.abs(r.centerY() - ar.centerY())
+            }
+        } ?: return false
+        val args = Bundle().apply {
+            putFloat(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,
+                percent.coerceIn(0, 100).toFloat()
+            )
+        }
+        return bar.performAction(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+            args
+        )
+    }
+
+    private fun collectSeekBars(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int
+    ) {
+        if (depth > 30) return
+        val cls = node.className?.toString().orEmpty()
+        if (node.isVisibleToUser &&
+            (cls.contains("SeekBar", true) || cls.contains("Slider", true))
+        ) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectSeekBars(child, out, depth + 1)
+        }
+    }
+
+    /**
+     * Writes text into the focused Settings field after the caller has run the
+     * ActionPolicy Settings-only check. Never used for banking or login fields.
+     */
+    fun setFocusedFieldTextBlocking(text: String, allowPasswordField: Boolean = false): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val field = focusedEditable(root) ?: findFirstEditText(root) ?: return false
+        if (isPasswordNode(field) && !allowPasswordField) return false
+        return setText(field, text)
+    }
 
     fun scrollDown(): Boolean {
         val root = rootInActiveWindow ?: return false
@@ -1175,16 +1869,54 @@ class JulyAccessibilityService : AccessibilityService() {
         return list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
     }
 
+    fun scrollUp(): Boolean {
+        val root = rootInActiveWindow
+        val list = root?.let { findScrollable(it) }
+        if (list != null && list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+            return true
+        }
+        // WebViews often ignore the action; swipe down to move the page up.
+        if (Build.VERSION.SDK_INT < 24) return false
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val path = Path().apply {
+            moveTo(x, dm.heightPixels * 0.30f)
+            lineTo(x, dm.heightPixels * 0.75f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 320)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
     /**
      * Opens the recents overview, waits for it to render, then taps "Clear all"
      * (Pixel) or "Close all" (Samsung/others). Falls back to swiping cards away
      * one by one when the OEM overview has no clear-all button.
      */
-    fun clearRecentAppsBlocking(): Pair<Boolean, String> {
+    fun clearRecentAppsBlocking(appNames: List<String>? = null): Pair<Boolean, String> {
         if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
             return false to "I couldn't open the recent apps, sir."
         }
         Thread.sleep(750)
+        val names = appNames?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        if (names.isNotEmpty()) {
+            val closed = mutableListOf<String>()
+            val missed = mutableListOf<String>()
+            for (name in names) {
+                if (dismissRecentApp(name)) closed.add(name) else missed.add(name)
+                Thread.sleep(500)
+            }
+            goHome()
+            return when {
+                closed.isEmpty() ->
+                    false to "I couldn't find ${missed.joinToString(" and ")} in recent apps, sir."
+                missed.isEmpty() ->
+                    true to "Closed ${closed.joinToString(" and ")} from recent apps, sir."
+                else ->
+                    true to "Closed ${closed.joinToString(" and ")}; I couldn't find " +
+                        "${missed.joinToString(" and ")}, sir."
+            }
+        }
         for (label in CLEAR_RECENTS_WORDS) {
             if (clickOnText(label, allowRisky = true)) {
                 Thread.sleep(500)
@@ -1199,6 +1931,58 @@ class JulyAccessibilityService : AccessibilityService() {
         goHome()
         return if (swiped) true to "Recent apps dismissed, sir."
         else false to "I couldn't find anything to clear, sir."
+    }
+
+    /** Finds the overview card whose title matches [appName] and swipes it away. */
+    private fun dismissRecentApp(appName: String): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val want = appName.trim()
+        if (want.isEmpty()) return false
+        val height = resources.displayMetrics.heightPixels
+        // Look for the card, scrolling the carousel horizontally if needed.
+        for (attempt in 0..4) {
+            val root = rootInActiveWindow ?: return false
+            val node = nodeContaining(root, want)
+                ?: findNodeByText(root, want)
+                ?: findNodeByDescription(root, want)
+            if (node != null) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) {
+                    val x = r.centerX().toFloat()
+                    val path = Path().apply {
+                        moveTo(x, height * 0.55f)
+                        lineTo(x, height * 0.08f)
+                    }
+                    val stroke = GestureDescription.StrokeDescription(path, 0, 200)
+                    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                    return runCatching { dispatchGesture(gesture, null, null) }
+                        .getOrDefault(false)
+                }
+            }
+            if (attempt == 4) break
+            val list = root.let { findScrollable(it) }
+            val scrolled = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true ||
+                swipeRecentsCarousel()
+            if (!scrolled) return false
+            Thread.sleep(400)
+        }
+        return false
+    }
+
+    /** Swipes the recents carousel left to reveal older cards. */
+    private fun swipeRecentsCarousel(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        val dm = resources.displayMetrics
+        val y = dm.heightPixels * 0.5f
+        val path = Path().apply {
+            moveTo(dm.widthPixels * 0.82f, y)
+            lineTo(dm.widthPixels * 0.18f, y)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 260)
+        return runCatching {
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }.getOrDefault(false)
     }
 
     /** Swipes recent cards up one at a time, as a fallback for OEM launchers. */

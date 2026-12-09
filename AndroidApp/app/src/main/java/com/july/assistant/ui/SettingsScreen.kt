@@ -44,6 +44,7 @@ import com.july.assistant.BuildConfig
 import com.july.assistant.Byok
 import com.july.assistant.CrashLog
 import com.july.assistant.GroqStt
+import com.july.assistant.JevClient
 import com.july.assistant.VoiceOutput
 import com.july.assistant.ProtectedApps
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +91,7 @@ fun SettingsScreen(
         item { SttSlotCard() }
         item { TtsSlotCard() }
         item { SlotHealthCard() }
+        item { JevSlotCard() }
         item { MediaDefaultsCard() }
 
         // ---------------------------------------------------------------- voice
@@ -792,6 +794,87 @@ private fun HealthLine(label: String, result: String) {
         color = if (result.startsWith("Connected")) MaterialTheme.colorScheme.secondary
         else MaterialTheme.colorScheme.onSurfaceVariant
     )
+}
+
+@Composable
+private fun JevSlotCard() {
+    val settings by AppSettings.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var keyInput by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    SectionCard(
+        title = "Visual & Decision Co-Processor (TypeSafe Jev)",
+        subtitle = "Optional jev-${JevClient.VERSION} System One engine. Powers 'which one is " +
+            "best?', visual UI coordinate fallback, screen safety scoring and contact " +
+            "disambiguation. Key status: ${ApiKeys.source("jev")}"
+    ) {
+        OutlinedTextField(
+            value = keyInput,
+            onValueChange = { keyInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            label = { Text("Jev API key") },
+            placeholder = { Text("Paste your TypeSafe key", style = MaterialTheme.typography.bodySmall) }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                if (keyInput.isBlank()) {
+                    message = "Paste a key first."
+                } else {
+                    message = if (ApiKeys.save("jev", keyInput)) {
+                        keyInput = ""
+                        "Jev key saved encrypted on this phone."
+                    } else {
+                        "Could not save the key."
+                    }
+                }
+            }) { Text("Save key") }
+            OutlinedButton(
+                enabled = !testing,
+                onClick = {
+                    testing = true
+                    scope.launch {
+                        message = withContext(Dispatchers.IO) { JevClient.probe() }
+                        testing = false
+                    }
+                }
+            ) { Text(if (testing) "Testing…" else "Test Jev Key") }
+            OutlinedButton(onClick = {
+                ApiKeys.clear("jev")
+                message = "Jev key forgotten."
+            }) { Text("Forget") }
+        }
+        SettingSwitch(
+            title = "Use Jev for visual decisions",
+            subtitle = "When off, July uses local layout heuristics only.",
+            checked = settings.jevEnabled,
+            onChange = { on -> AppSettings.update { it.copy(jevEnabled = on) } }
+        )
+        SettingSwitch(
+            title = "Jev screen safety gate",
+            subtitle = "Adds a fast TypeSafe Score check before sensitive screen actions. " +
+                "ActionPolicy always remains the final authority.",
+            checked = settings.jevSafetyGate,
+            onChange = { on -> AppSettings.update { it.copy(jevSafetyGate = on) } }
+        )
+        Text(
+            "Endpoint: ${JevClient.ENDPOINT}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (message.isNotBlank()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (message.startsWith("Connected") || message.contains("saved"))
+                    MaterialTheme.colorScheme.secondary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
 @Composable

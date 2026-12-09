@@ -122,6 +122,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var lastCommand: String? = null
     private var torchOn = false
 
+    /** Two-tier Quick Settings and hardware control. */
+    private val quickSettings by lazy { QuickSettingsController(this) }
+
+    /** Winning item from the last Jev pick, for "open it" follow-ups. */
+    private var lastPickedOption: String? = null
+
     // Echo rejection while media plays on the speaker.
     private var echoCanceler: AcousticEchoCanceler? = null
 
@@ -1363,7 +1369,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 (level / 7000.0).coerceIn(0.0, 1.0).toFloat()
             val mediaOnSpeaker = speakerMusicActive()
             val threshold = if (mediaOnSpeaker) {
-                maxOf(noise * 4.0, 900.0)
+                maxOf(noise * 6.0, 1300.0)
             } else {
                 maxOf(noise * 2.5, 350.0)
             }
@@ -1455,6 +1461,13 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun handleVoiceInput(text: String) {
         if (!running) return
+        // Closing July must work immediately and must never be swallowed by the
+        // wake gate or the speaker/echo filter, even while a timer or music is
+        // playing. This is deliberately the first decision in the pipeline.
+        if (LocalCommands.isShutdown(text)) {
+            shutdownAssistant()
+            return
+        }
         val settings = AppSettings.state.value
 
         AssistantState.lastHeard.value = text
@@ -1463,13 +1476,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         // Fresh speech replaces any half-finished multi-step command.
         queuedSteps.clear()
         lastContactName = null
-
-        // Closing July is not the same as interrupting a sentence, and it must
-        // work even when the phone is locked, asleep and no confirmation is open.
-        if (LocalCommands.isShutdown(text)) {
-            shutdownAssistant()
-            return
-        }
 
         // An open "which contact?" question comes before everything else.
         if (pendingContact != null) {
@@ -1645,10 +1651,30 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             .replace(Regex("[.!?,]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+        val tool = lastExecutedTool ?: return null
+
+        // "open it" / "pick that one" right after a Jev visual recommendation.
+        if (tool == "pick_best_on_screen" && lastPickedOption != null &&
+            Regex("^\\s*(open|select|choose|go with|that one|the best one)\\b").containsMatchIn(t)
+        ) {
+            val picked = lastPickedOption!!.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
+            if (picked.isNotEmpty()) {
+                val args = JSONObject().put("text", picked)
+                val calls = JSONArray().put(
+                    JSONObject().put("name", "click_text").put("arguments", args)
+                )
+                return JSONObject()
+                    .put("type", "call")
+                    .put("success", true)
+                    .put("function_calls", calls)
+                    .put("confidence", 0.99)
+                    .toString()
+            }
+        }
+
         val match = BARE_FOLLOW_UP.find(t) ?: return null
         val state = match.groupValues[1].lowercase(Locale.US)
         val action = if (state == "on") "on" else "off"
-        val tool = lastExecutedTool ?: return null
         val target = lastExecutedTarget.orEmpty()
         if (tool != "system_control" || target.isBlank()) return null
         val args = JSONObject().put("target", target).put("action", action)
@@ -1945,7 +1971,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             else Decision(Risk.BLOCK, "Calls are turned off in settings.")
             "set_alarm", "set_timer" -> Decision(Risk.AUTO, "")
             "media_control", "play_music" -> Decision(Risk.AUTO, "")
-            "clear_recent_apps", "control_voice_recorder", "switch_google_account" ->
+            "clear_recent_apps", "control_voice_recorder", "switch_google_account",
+            "scroll_up", "download_image", "dismiss_timer", "delete_alarm" ->
                 Decision(Risk.AUTO, "")
             "drive_search_and_share" -> if (args.optBoolean("make_public", false)) {
                 Decision(
@@ -1956,6 +1983,30 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 Decision(Risk.AUTO, "")
             }
             "set_volume" -> Decision(Risk.AUTO, "")
+            "pick_best_on_screen", "wifi_control", "audio_control",
+            "brightness_control", "open_qr_scanner" -> Decision(Risk.AUTO, "")
+            "quick_tile_control" -> {
+                val tile = clean(args.optString("tile")).lowercase(Locale.US)
+                val state = clean(args.optString("state")).lowercase(Locale.US)
+                when {
+                    (tile == "airplane_mode" || tile == "airplane" || tile == "flight_mode") &&
+                        state in setOf("on", "enable", "enabled") ->
+                        Decision(Risk.CONFIRM, "Airplane mode cuts calls and mobile data.")
+                    tile == "screenshot" -> Decision(Risk.AUTO, "")
+                    else -> Decision(Risk.AUTO, "")
+                }
+            }
+            "hotspot_control" -> {
+                val action = clean(args.optString("action")).lowercase(Locale.US)
+                if (action in setOf("set_password", "set_limit", "set_max", "set_connections")) {
+                    Decision(
+                        Risk.CONFIRM,
+                        "Changing hotspot credentials or the device limit needs confirmation."
+                    )
+                } else {
+                    Decision(Risk.AUTO, "")
+                }
+            }
             "read_notifications" -> Decision(Risk.AUTO, "")
             "send_message", "send_whatsapp_message", "send_sms" -> messageDecision(args)
             "read_sms" -> if (hasPermission(Manifest.permission.READ_SMS)) {
@@ -2062,6 +2113,52 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     else "turn $target $action"
                 }
                 "read_screen" -> "read the screen"
+                "pick_best_on_screen" -> "pick the best option on screen"
+                "wifi_control" -> {
+                    val action = clean(args.optString("action")).ifBlank { "status" }
+                    when (action) {
+                        "connect" -> "connect to ${clean(args.optString("network_name"))} Wi-Fi"
+                        "status" -> "check the Wi-Fi connection"
+                        else -> "turn Wi-Fi $action"
+                    }
+                }
+                "hotspot_control" -> {
+                    val action = clean(args.optString("action")).ifBlank { "configure" }
+                    when (action) {
+                        "set_password" -> "change the hotspot password"
+                        "set_limit", "set_max", "set_connections" ->
+                            "limit the hotspot to ${args.optInt("max_connections")} devices"
+                        else -> "turn the hotspot $action"
+                    }
+                }
+                "audio_control" -> {
+                    val mode = clean(args.optString("mode"))
+                    val stream = clean(args.optString("stream")).ifBlank { "media" }
+                    when {
+                        mode.isNotBlank() -> "switch to $mode mode"
+                        args.has("level_percent") ->
+                            "set $stream volume to ${args.optInt("level_percent")} percent"
+                        else -> "change the ${clean(args.optString("delta")).ifBlank { "volume" }}"
+                    }
+                }
+                "brightness_control" -> {
+                    when {
+                        args.has("auto") ->
+                            if (args.optBoolean("auto")) "turn on adaptive brightness"
+                            else "turn off adaptive brightness"
+                        args.has("level_percent") ->
+                            "set brightness to ${args.optInt("level_percent")} percent"
+                        else -> "change the brightness ${clean(args.optString("delta"))}"
+                    }
+                }
+                "open_qr_scanner" -> "open the QR scanner"
+                "quick_tile_control" -> {
+                    val tile = SpokenLabels.tile(clean(args.optString("tile")))
+                    val state = clean(args.optString("state"))
+                    if (state.isBlank() || state == "toggle") "toggle $tile"
+                    else if (state == "open") "open $tile settings"
+                    else "turn $tile $state"
+                }
                 "look_at_screen_or_camera" -> {
                     val src = clean(args.optString("source")).ifEmpty { "screen" }
                     "look at the $src"
@@ -2073,10 +2170,37 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 }
                 "search_in_app" ->
                     "search ${clean(args.optString("app_name"))} for ${clean(args.optString("query"))}"
-                "clear_recent_apps" -> "clear all recent apps"
-                "control_voice_recorder" -> {
-                    if (clean(args.optString("action")) == "stop") "stop the voice recorder"
-                    else "open the voice recorder and start recording"
+                "clear_recent_apps" -> {
+                    val apps = args.optJSONArray("app_names")
+                    val list = if (apps != null) {
+                        (0 until apps.length()).mapNotNull {
+                            apps.optString(it).takeIf { n -> n.isNotBlank() }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val app = clean(args.optString("app_name"))
+                    when {
+                        list.isNotEmpty() -> "close ${list.joinToString(" and ")} from recent apps"
+                        app.isNotBlank() -> "close $app from recent apps"
+                        else -> "clear all recent apps"
+                    }
+                }
+                "delete_alarm" -> {
+                    val label = clean(args.optString("label"))
+                    if (args.optBoolean("delete_all", false) || label.isBlank()) "delete all alarms"
+                    else "delete the $label alarm"
+                }
+                "control_voice_recorder" -> when (clean(args.optString("action")).lowercase()) {
+                    "stop" -> "stop the voice recorder"
+                    "pause" -> "pause the voice recorder"
+                    "resume" -> "resume the voice recorder"
+                    "save" -> "save the recording"
+                    "list" -> "open your recordings"
+                    "play_recent" -> "play your most recent recording"
+                    "delete" -> "delete the recording"
+                    "favorite" -> "favorite the recording"
+                    else -> "open the voice recorder and start recording"
                 }
                 "play_music" -> {
                     val app = clean(args.optString("app"))
@@ -2089,16 +2213,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     val q = clean(args.optString("query"))
                     val contact = clean(args.optString("whatsapp_contact"))
                     if (args.optBoolean("make_public", false)) {
-                        "make \"$q\" viewable by anyone with the link" +
+                        "make ${if (q.isBlank()) "this file" else "\"$q\""} viewable by anyone with the link" +
                             (if (contact.isBlank()) "" else " and share it with $contact")
                     } else {
-                        "open sharing for \"$q\" in Google Drive"
+                        "open sharing for ${if (q.isBlank()) "the open file" else "\"$q\""} in Google Drive"
                     }
                 }
                 "get_device_status" -> "check your battery and device status"
                 "press_back" -> "go back"
                 "go_home" -> "go home"
                 "scroll_down" -> "scroll down"
+                "scroll_up" -> "scroll up"
+                "download_image" -> "download this image"
+                "dismiss_timer" -> "dismiss the timer"
                 else -> "do that"
             }
         }
@@ -2200,6 +2327,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         clearPendingContact()
         AuditLog.add("confirm", "chose ${chosen.name}")
+        completeContactChoice(pending, chosen)
+    }
+
+    private fun completeContactChoice(pending: PendingContact, chosen: ContactsHelper.Match) {
         if (pending.message.isNotEmpty()) {
             scope.launch {
                 when {
@@ -2225,10 +2356,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun askContactChoice(
         matches: List<ContactsHelper.Match>,
         message: String = "",
-        channel: String = "whatsapp"
+        channel: String = "whatsapp",
+        query: String = ""
     ): Boolean {
         val options = matches.take(MAX_CONTACT_CHOICES)
-        pendingContact = PendingContact(options, message, channel)
+        val pending = PendingContact(options, message, channel)
+        pendingContact = pending
         startContactChoiceTimeout()
         setActivity("confirm")
         val names = options.joinToString(", ") { it.name }
@@ -2237,6 +2370,30 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             channel == "sms" -> "I found $names. Who should I text?"
             else -> "I found $names. Who should I message?"
         }
+
+        val settings = AppSettings.state.value
+        if (settings.jevEnabled && JevClient.configured() && options.size >= 2) {
+            scope.launch {
+                val pick = withContext(Dispatchers.IO) {
+                    JevDisambiguator.pick(
+                        options.map { it.name },
+                        query.ifBlank { "the intended contact" },
+                        context = if (message.isBlank()) "incoming call" else "sending a message"
+                    )
+                }
+                if (pendingContact !== pending) return@launch
+                val chosen = pick?.let { options.getOrNull(it.index) }
+                if (chosen != null) {
+                    clearPendingContact()
+                    AuditLog.add("confirm", "jev chose ${chosen.name}")
+                    completeContactChoice(pending, chosen)
+                } else {
+                    speak(prompt, force = true)
+                }
+            }
+            return true
+        }
+
         speak(prompt, force = true)
         return true
     }
@@ -2300,7 +2457,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "create_calendar_event" -> createCalendarEvent(args)
             "navigate_to" -> navigateTo(args)
             "system_control" -> systemControl(args)
-            "clear_recent_apps" -> clearRecentApps()
+            "clear_recent_apps" -> clearRecentApps(args)
             "control_voice_recorder" -> controlVoiceRecorder(args)
             "play_music" -> playMusic(args)
             "switch_google_account" -> switchGoogleAccount(args)
@@ -2309,10 +2466,45 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "search_in_app" -> searchInApp(args)
             "read_screen" -> readScreen(args)
             "look_at_screen_or_camera" -> lookAt(args)
+            "pick_best_on_screen" -> pickBestOnScreen(args)
+            "wifi_control" -> runQuickControl {
+                quickSettings.wifi(
+                    clean(args.optString("action")).ifBlank { "status" },
+                    clean(args.optString("network_name")).ifBlank { null }
+                )
+            }
+            "hotspot_control" -> runQuickControl {
+                quickSettings.hotspot(
+                    clean(args.optString("action")).ifBlank { "configure" },
+                    clean(args.optString("password")).ifBlank { null },
+                    if (args.has("max_connections")) args.optInt("max_connections") else null
+                )
+            }
+            "audio_control" -> runQuickControl {
+                quickSettings.audio(
+                    clean(args.optString("mode")).ifBlank { null },
+                    clean(args.optString("stream")).ifBlank { null },
+                    if (args.has("level_percent")) args.optInt("level_percent") else null,
+                    clean(args.optString("delta")).ifBlank { null }
+                )
+            }
+            "brightness_control" -> runQuickControl {
+                quickSettings.brightness(
+                    if (args.has("level_percent")) args.optInt("level_percent") else null,
+                    clean(args.optString("delta")).ifBlank { null },
+                    if (args.has("auto")) args.optBoolean("auto") else null
+                )
+            }
+            "open_qr_scanner" -> runQuickControl { quickSettings.openQrScanner() }
+            "quick_tile_control" -> quickTileControl(args)
             "open_search_result" -> openSearchResult(args)
+            "download_image" -> downloadImage()
+            "dismiss_timer" -> dismissTimer()
+            "delete_alarm" -> deleteAlarm(args)
             "press_back" -> JulyAccessibilityService.instance?.pressBack() == true
             "go_home" -> JulyAccessibilityService.instance?.goHome() == true
             "scroll_down" -> JulyAccessibilityService.instance?.scrollDown() == true
+            "scroll_up" -> JulyAccessibilityService.instance?.scrollUp() == true
             else -> false
         }
         if (ok) rememberExecuted(name, args)
@@ -2357,32 +2549,191 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         return ok
     }
 
-    /** Opens Recents, waits for the overview, then clears every recent app. */
-    private suspend fun clearRecentApps(): Boolean {
+    /** Opens Recents, waits for the overview, then clears all or named recent apps. */
+    private suspend fun clearRecentApps(args: JSONObject): Boolean {
         val svc = JulyAccessibilityService.instance
         if (svc == null) {
             speak("Please turn on the accessibility service first.")
             return false
         }
-        val (ok, message) = withContext(Dispatchers.IO) { svc.clearRecentAppsBlocking() }
+        val names = mutableListOf<String>()
+        val array = args.optJSONArray("app_names")
+        if (array != null) {
+            for (i in 0 until array.length()) {
+                array.optString(i).trim().takeIf { it.isNotEmpty() }?.let { names.add(it) }
+            }
+        }
+        if (names.isEmpty()) {
+            clean(args.optString("app_name")).ifBlank { null }?.let { names.add(it) }
+        }
+        val (ok, message) = withContext(Dispatchers.IO) {
+            svc.clearRecentAppsBlocking(names.ifEmpty { null })
+        }
         speak(message, force = true)
         return ok
+    }
+
+    /** Long-presses the open Chrome image and picks "Download image". */
+    private suspend fun downloadImage(): Boolean {
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        val (ok, message) = withContext(Dispatchers.IO) { svc.downloadImageBlocking() }
+        speak(message, force = true)
+        return ok
+    }
+
+    /** Dismisses a ringing timer through the Clock app, then taps its UI if visible. */
+    private suspend fun dismissTimer(): Boolean {
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        val fired = runCatching {
+            startClockIntent(Intent(AlarmClock.ACTION_DISMISS_TIMER))
+        }.getOrDefault(false)
+        // Make sure the Clock UI is actually visible before looking for the button.
+        if (svc.currentPackage() !in CLOCK_PACKAGES) {
+            startClockIntent(Intent(AlarmClock.ACTION_SHOW_TIMERS))
+            withContext(Dispatchers.IO) { svc.waitForScreenSettle(2_000) }
+        }
+        val tapped = withContext(Dispatchers.IO) { svc.dismissTimerBlocking() }
+        if (tapped) {
+            speak("Timer dismissed, sir.", force = true)
+            return true
+        }
+        if (fired) {
+            speak(
+                "I sent the dismiss command, but I couldn't confirm the timer closed, sir.",
+                force = true
+            )
+            return false
+        }
+        speak("I don't see a timer to dismiss, sir.", force = true)
+        return false
+    }
+
+    /** Deletes one named alarm or every visible alarm in the Clock app. */
+    private suspend fun deleteAlarm(args: JSONObject): Boolean {
+        val label = clean(args.optString("label")).ifBlank { null }
+        val deleteAll = args.optBoolean("delete_all", false) || label == null
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        if (!startClockIntent(Intent(AlarmClock.ACTION_SHOW_ALARMS))) {
+            speak("I couldn't open the alarm list, sir.", force = true)
+            return false
+        }
+        val removed = withContext(Dispatchers.IO) {
+            if (!svc.waitForScreenSettle(2_000)) return@withContext 0
+            Thread.sleep(700)
+            svc.deleteAlarmsBlocking(label, deleteAll)
+        }
+        return when {
+            removed <= 0 -> {
+                speak(
+                    if (deleteAll) "I couldn't find any alarms to delete, sir."
+                    else "I couldn't find the $label alarm, sir.",
+                    force = true
+                )
+                false
+            }
+            deleteAll -> {
+                speak("Deleted $removed alarm${if (removed == 1) "" else "s"}, sir.", force = true)
+                true
+            }
+            else -> {
+                speak("Deleted the $label alarm, sir.", force = true)
+                true
+            }
+        }
     }
 
     // ------------------------------------------------------------------ voice recorder
 
     private suspend fun controlVoiceRecorder(args: JSONObject): Boolean {
-        val action = clean(args.optString("action")).ifBlank { "start" }
+        val action = clean(args.optString("action")).ifBlank { "start" }.lowercase()
         if (action == "stop") return stopExternalRecorder()
-        if (isPausedForExternalRecorder) {
-            speak("The recorder is already running, sir.")
-            return true
-        }
         val pkg = findRecorderPackage()
         if (pkg == null) {
             speak("I couldn't find a voice recorder app, sir.")
             return false
         }
+        if (action == "start") {
+            if (isPausedForExternalRecorder) {
+                speak("The recorder is already running, sir.")
+                return true
+            }
+            return startExternalRecorder(pkg)
+        }
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        if (!ensureRecorderForeground(pkg, svc)) {
+            speak("I couldn't open the voice recorder, sir.")
+            return false
+        }
+        val fileName = clean(args.optString("file_name"))
+        val target = clean(args.optString("target_name"))
+        val paired = withContext(Dispatchers.IO) {
+            when (action) {
+                "pause" -> svc.recorderTapLabelsBlocking(
+                    listOf("Pause", "Pause recording", "Pause record")
+                ) to "Recording paused, sir."
+                "resume" -> svc.recorderTapLabelsBlocking(
+                    listOf("Resume", "Resume recording", "Continue recording")
+                ) to "Recording resumed, sir."
+                "save" -> svc.recorderSaveBlocking(fileName) to "Saved your recording, sir."
+                "list" -> svc.recorderShowListBlocking() to "Here are your recordings, sir."
+                "play_recent" -> svc.recorderPlayRecentBlocking() to
+                    "Playing your most recent recording, sir."
+                "delete" -> svc.recorderModifyBlocking(delete = true, targetName = target) to
+                    "Recording deleted, sir."
+                "favorite" -> svc.recorderModifyBlocking(delete = false, targetName = target) to
+                    "Recording favorited, sir."
+                else -> false to "I don't know that recorder action, sir."
+            }
+        }
+        val ok = paired.first
+        if (!ok) {
+            speak("I couldn't $action the voice recorder, sir.", force = true)
+            return false
+        }
+        if (action == "save" || action == "stop") {
+            if (isPausedForExternalRecorder) {
+                finishRecorderHandoff("saved", announce = false)
+                speak(RECORDER_SAVED_LINES.random(), force = true)
+                return true
+            }
+        }
+        speak(paired.second, force = true)
+        return true
+    }
+
+    /** Opens and settles the recorder app without touching July's microphone. */
+    private suspend fun ensureRecorderForeground(
+        pkg: String,
+        svc: JulyAccessibilityService
+    ): Boolean {
+        if (svc.currentPackage() == pkg) {
+            svc.allowPackage(pkg)
+            return true
+        }
+        if (!launchPackage(pkg)) return false
+        svc.allowPackage(pkg)
+        return withContext(Dispatchers.IO) {
+            svc.waitForPackage(pkg, 8_000) && svc.waitForScreenSettle(2_500)
+        }
+    }
+
+    private suspend fun startExternalRecorder(pkg: String): Boolean {
         if (!launchPackage(pkg)) {
             speak("I couldn't open the voice recorder, sir.")
             return false
@@ -2515,7 +2866,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     }
 
     /** Resumes July's microphone after the external recording ends. */
-    private fun finishRecorderHandoff(reason: String) {
+    private fun finishRecorderHandoff(reason: String, announce: Boolean = true) {
         if (!isPausedForExternalRecorder) return
         isPausedForExternalRecorder = false
         recorderWatchJob?.cancel()
@@ -2532,7 +2883,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             updateStatus(defaultIdleStatus())
             setActivity("listening")
             startListeningSource()
-            speak(line, force = true)
+            if (announce) speak(line, force = true)
         }, 900)
     }
 
@@ -2560,6 +2911,13 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private suspend fun playMusic(args: JSONObject): Boolean {
         val query = clean(args.optString("query"))
         if (query.isBlank()) return false
+        // A recording request belongs to the Voice Recorder, never a music app.
+        val lowerQuery = query.lowercase(Locale.US)
+        if (lowerQuery.contains("recording") || lowerQuery.contains("voice note") ||
+            lowerQuery.contains("voice memo")
+        ) {
+            return controlVoiceRecorder(JSONObject().put("action", "play_recent"))
+        }
         val explicit = clean(args.optString("app"))
         val appName = MusicRouting.targetApp(
             explicit,
@@ -2652,7 +3010,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private suspend fun driveSearchAndShare(args: JSONObject): Boolean {
         val query = clean(args.optString("query"))
-        if (query.isBlank()) return false
         val makePublic = args.optBoolean("make_public", false)
         val contact = clean(args.optString("whatsapp_contact"))
         val pkg = "com.google.android.apps.docs"
@@ -2754,6 +3111,27 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return false
         }
 
+        // Optional TypeSafe Score gate on unknown web/app screens. ActionPolicy
+        // stays the primary authority; this only adds an extra check.
+        val settings = AppSettings.state.value
+        val fg = svc.currentPackage()?.lowercase(Locale.US).orEmpty()
+        val visualSurface = fg.contains("chrome") || fg.contains("browser") ||
+            fg.contains("webview") || fg.contains("firefox")
+        if (visualSurface && settings.jevEnabled && settings.jevSafetyGate &&
+            JevClient.configured()
+        ) {
+            val unsafe = withContext(Dispatchers.IO) {
+                JevSafetyGate.isUnsafe(svc.takeScreenshotJpeg())
+            }
+            if (unsafe) {
+                speak(
+                    "That screen looks like it has payment or password details, so I won't tap anything.",
+                    force = true
+                )
+                return false
+            }
+        }
+
         val ok = withContext(Dispatchers.IO) {
             val tabLike = target.lowercase(Locale.US) in FILTER_TABS
             if (tabLike && svc.tapFilterTabBlocking(target)) {
@@ -2767,7 +3145,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 } else {
                     svc.clickOnTextBlocking(target, 12, allowRisky = true)
                 }
-                first || svc.clickResultMatching(target, allowRisky = true)
+                first || svc.clickResultMatching(target, allowRisky = true) ||
+                    JevBoxLocator.locateAndTap(svc, target)
             }
         }
         if (!ok) speak("I'm afraid I couldn't find $target on the screen, sir.")
@@ -2819,7 +3198,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return false
         }
         if (ContactsHelper.isAmbiguous(matches)) {
-            return askContactChoice(matches, message)
+            return askContactChoice(matches, message, query = contact)
         }
         val best = matches.first()
         return performWhatsApp(best.name, message, contact, best.number)
@@ -2897,7 +3276,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return false
         }
         if (ContactsHelper.isAmbiguous(matches)) {
-            return askContactChoice(matches, message, channel = "app:$appName")
+            return askContactChoice(matches, message, channel = "app:$appName", query = contact)
         }
         val target = matches.first()
         return sendToChosen(appName, target, message, contact)
@@ -3220,7 +3599,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         // Several people share the name: ask instead of guessing.
         AuditLog.add("confirm", "ambiguous contact: $query (${matches.size} matches)")
-        return askContactChoice(matches)
+        return askContactChoice(matches, query = query)
     }
 
     private fun dialNumber(number: String, label: String): Boolean {
@@ -3348,11 +3727,50 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         return ok
     }
 
-    private fun searchWeb(args: JSONObject): Boolean {
+    private suspend fun searchWeb(args: JSONObject): Boolean {
         val query = clean(args.optString("query"))
         if (query.isEmpty()) return false
-        val url = "https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8")
-        return openUrl(url, "com.android.chrome")
+        val svc = JulyAccessibilityService.instance
+        val foreground = svc?.currentPackage()
+        val explicit = clean(args.optString("app")).lowercase(Locale.US)
+        val chromePkg = "com.android.chrome"
+        val googlePkg = "com.google.android.googlequicksearchbox"
+        val googleInstalled = runCatching {
+            packageManager.getPackageInfo(googlePkg, 0)
+            true
+        }.getOrDefault(false)
+        // Chrome only when explicitly asked for or already in front. Otherwise
+        // use the Google app's own search so results open in the familiar app.
+        val useGoogle = when {
+            explicit.contains("chrome") -> false
+            explicit.contains("google") -> googleInstalled
+            foreground == googlePkg -> googleInstalled
+            foreground == chromePkg -> false
+            else -> googleInstalled
+        }
+        if (!useGoogle) {
+            val url = "https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8")
+            return openUrl(url, chromePkg)
+        }
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        if (!launchPackage(googlePkg)) {
+            val url = "https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8")
+            return openUrl(url, chromePkg)
+        }
+        svc.allowPackage(googlePkg)
+        openedThisCommand = true
+        lastOpenedPkg = googlePkg
+        val ok = withContext(Dispatchers.IO) {
+            if (!svc.waitForPackage(googlePkg, 10_000)) return@withContext false
+            svc.waitForScreenSettle(3_000)
+            svc.searchInAppBlocking(query)
+        }
+        if (ok) speak("Searching Google for $query, sir.")
+        else speak("I couldn't search Google for $query, sir.", force = true)
+        return ok
     }
 
     private fun searchYouTube(args: JSONObject): Boolean {
@@ -3525,7 +3943,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         val matches = resolveContacts(contact)
         if (ContactsHelper.isAmbiguous(matches)) {
-            return askContactChoice(matches, message, channel = "sms")
+            return askContactChoice(matches, message, channel = "sms", query = contact)
         }
         if (matches.isEmpty()) {
             speak("I'm afraid I couldn't find $contact in your contacts, sir.")
@@ -3681,22 +4099,59 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         return ok
     }
 
-    private fun systemControl(args: JSONObject): Boolean {
+    private suspend fun systemControl(args: JSONObject): Boolean {
         val target = clean(args.optString("target")).lowercase(Locale.US)
         val action = clean(args.optString("action")).lowercase(Locale.US)
         return when (target) {
             "flashlight", "torch", "light" -> setTorch(action)
-            "dnd", "do not disturb", "silent" -> setDoNotDisturb(action)
-            "wifi", "wi-fi" -> openSystemPanel("wifi")
-            "bluetooth", "bt" -> openSystemPanel("bluetooth")
+            "dnd", "do not disturb" -> setDoNotDisturb(action)
+            "silent" -> runQuickControl { quickSettings.audio(mode = "silent") }
+            "vibrate" -> runQuickControl { quickSettings.audio(mode = "vibrate") }
+            "wifi", "wi-fi" ->
+                if (action == "on" || action == "off") {
+                    runQuickControl { quickSettings.wifi(action) }
+                } else {
+                    openSystemPanel("wifi")
+                }
+            "hotspot", "tethering", "tether" ->
+                if (action == "on" || action == "off") {
+                    runQuickControl { quickSettings.hotspot(action) }
+                } else {
+                    openHotspotSettingsPublic()
+                }
+            "brightness", "screen brightness" -> runQuickControl {
+                quickSettings.brightness(delta = if (action == "on" || action == "up") "up" else "down")
+            }
+            "location", "gps", "mobile_data", "mobile data", "airplane", "airplane_mode",
+            "auto_rotate", "rotation", "dark_mode", "dark mode", "battery_saver",
+            "battery saver", "night_light", "night light", "nfc", "screenshot" ->
+                quickTileControl(
+                    JSONObject()
+                        .put("tile", target.replace(' ', '_'))
+                        .put("state", if (action.isBlank()) "open" else action)
+                )
+            "qr", "qr_code", "qr scanner" -> runQuickControl { quickSettings.openQrScanner() }
+            "bluetooth", "bt" ->
+                if (action == "on" || action == "off") {
+                    quickTileControl(JSONObject().put("tile", "bluetooth").put("state", action))
+                } else {
+                    openSystemPanel("bluetooth")
+                }
             "sound", "volume", "ring" -> openSystemPanel("sound")
             "speaker", "speakerphone", "audio", "loudspeaker" -> setSpeakerphone(action)
             else -> {
-                speak("I can open Wi-Fi, Bluetooth or sound settings, switch Do Not Disturb, the torch or the speaker.", force = true)
+                speak(
+                    "I can control Wi-Fi, hotspot, Bluetooth, sound, brightness, location, " +
+                        "mobile data, airplane mode, Do Not Disturb, the torch and more, sir.",
+                    force = true
+                )
                 false
             }
         }
     }
+
+    private suspend fun openHotspotSettingsPublic(): Boolean =
+        runQuickControl { quickSettings.hotspot("configure") }
 
     private fun setTorch(action: String): Boolean {
         val cm = getSystemService(CameraManager::class.java) ?: return false
@@ -3780,7 +4235,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         return ok
     }
 
-    private fun readScreen(args: JSONObject): Boolean {
+    private suspend fun readScreen(
+        args: JSONObject,
+        allowVisionFallback: Boolean = true
+    ): Boolean {
         val svc = JulyAccessibilityService.instance
         if (svc == null) {
             speak("Please turn on the accessibility service first.")
@@ -3792,11 +4250,23 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         val max = args.optInt("max_lines", 5).coerceIn(1, 15)
         val lines = svc.readScreenTexts(max)
-        if (lines.isEmpty()) {
+        val joined = lines.joinToString(". ").take(600)
+        // Gallery/photo screens carry almost no text, and near-empty reads mean
+        // the answer lives in the pixels: use screenshot vision instead.
+        val fg = svc.currentPackage()
+        val visualScreen = fg != null && GALLERY_PACKAGES.any { fg == it }
+        if (allowVisionFallback && (visualScreen || joined.length < 15)) {
+            return lookAt(
+                JSONObject()
+                    .put("source", "screen")
+                    .put("question", "Describe what is visible on this screen.")
+            )
+        }
+        if (joined.isEmpty()) {
             speak("I cannot read anything on this screen.")
             return false
         }
-        speak(lines.joinToString(". ").take(600))
+        speak(joined)
         return true
     }
 
@@ -3832,7 +4302,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
             is VisionHelper.Result.Fail -> {
                 if (source == VisionHelper.Source.SCREEN) {
-                    readScreen(JSONObject().put("max_lines", 5))
+                    readScreen(JSONObject().put("max_lines", 5), allowVisionFallback = false)
                 } else {
                     speak(result.message, force = true)
                     false
@@ -3841,8 +4311,90 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private suspend fun openSearchResult(args: JSONObject): Boolean {
+    /**
+     * Jev Choice over the current screen: ranks visible candidates and speaks a
+     * natural recommendation. Falls back to the first candidate when no key is
+     * configured or the call fails.
+     */
+    private suspend fun pickBestOnScreen(args: JSONObject): Boolean {
         val svc = JulyAccessibilityService.instance
+        val criteria = clean(args.optString("criteria"))
+            .ifBlank { "Best visual composition, clarity and usefulness for this phone" }
+        val image = withContext(Dispatchers.IO) { svc?.takeScreenshotJpeg() }
+
+        val candidates = mutableListOf<String>()
+        val provided = args.optJSONArray("options")
+        if (provided != null) {
+            for (i in 0 until provided.length()) {
+                provided.optString(i).trim().takeIf { it.isNotEmpty() }?.let { candidates.add(it) }
+            }
+        }
+        if (candidates.size < 2 && svc != null) {
+            val visible = withContext(Dispatchers.IO) { svc.screenTexts(40) }
+                .filter { it.length in 3..60 && !it.startsWith("http", true) }
+                .distinct()
+            candidates.addAll(visible.take(8))
+        }
+        if (candidates.size < 2) {
+            candidates.clear()
+            candidates.addAll(
+                listOf(
+                    "Option 1 (top-left)", "Option 2 (top-right)",
+                    "Option 3 (bottom-left)", "Option 4 (bottom-right)"
+                )
+            )
+        }
+
+        val choice = withContext(Dispatchers.IO) {
+            JevClient.choose(
+                input = "The user asks: \"${clean(args.optString("question")).ifBlank { "Which option is best?" }}\"",
+                options = candidates,
+                criteria = criteria,
+                imageJpeg = image
+            )
+        }
+        val chosen = choice?.let { candidates.getOrNull(it.index) } ?: candidates.first()
+        lastPickedOption = chosen
+        val confidence = choice?.let { (it.confidence * 100).toInt() } ?: 0
+        val reason = choice?.reason?.take(160).orEmpty()
+        val spoken = buildString {
+            append("I'd go with $chosen, sir")
+            if (reason.isNotBlank()) {
+                append(" — ")
+                append(reason.trim().trimEnd('.'))
+            } else if (choice == null) {
+                append(" — that looks like the strongest choice")
+            }
+            if (confidence > 0) append(" ($confidence percent sure)")
+            append(". Shall I open it?")
+        }
+        speak(spoken, force = true)
+        return true
+    }
+
+    private suspend fun runQuickControl(
+        block: () -> QuickSettingsController.Outcome
+    ): Boolean {
+        val outcome = withContext(Dispatchers.IO) { block() }
+        if (outcome.message.isNotBlank()) speak(outcome.message, force = !outcome.ok)
+        return outcome.ok
+    }
+
+    private suspend fun quickTileControl(args: JSONObject): Boolean {
+        val tile = clean(args.optString("tile"))
+        if (tile.isBlank()) {
+            speak("Which toggle should I change, sir?")
+            return false
+        }
+        val state = clean(args.optString("state")).ifBlank { "toggle" }
+        if (tile.equals("torch", true) || tile.equals("flashlight", true)) {
+            return setTorch(if (state.equals("off", true)) "off" else "on")
+        }
+        val value = if (args.has("value")) args.optInt("value") else null
+        return runQuickControl { quickSettings.quickTile(tile, state, value) }
+    }
+
+    private suspend fun openSearchResult(args: JSONObject): Boolean {        val svc = JulyAccessibilityService.instance
         if (svc == null) {
             speak("Please turn on the accessibility service first.")
             return false
@@ -4004,7 +4556,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         private val PLAYBACK_COMMAND = Regex(
             "\\b(pause|stop|play|resume|next|previous|skip|volume|mute|unmute|" +
-                "set volume|turn off july|july stop)\\b",
+                "set volume|dismiss|snooze|cancel|timer|alarm|turn off july|stop july|" +
+                "july stop)\\b",
             RegexOption.IGNORE_CASE
         )
 
@@ -4024,8 +4577,22 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "Masterpiece captured, sir. At your service."
         )
 
+        private val RECORDER_SAVED_LINES = listOf(
+            "Recording saved, sir. A masterpiece, I'm sure.",
+            "Safely stored, sir. The world may now hear it.",
+            "Saved and filed away, sir. Discretion assured."
+        )
+
         private val FILTER_TABS = setOf(
             "all", "images", "videos", "news", "shopping", "maps", "books", "web"
+        )
+
+        private val GALLERY_PACKAGES = setOf(
+            "com.google.android.apps.photos",
+            "com.sec.android.gallery3d",
+            "com.miui.gallery",
+            "com.oneplus.gallery",
+            "com.coloros.gallery3d"
         )
 
         /** Messaging tools whose risk is decided per-argument by messageDecision(). */

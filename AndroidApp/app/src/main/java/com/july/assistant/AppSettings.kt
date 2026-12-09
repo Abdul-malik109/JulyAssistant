@@ -70,7 +70,13 @@ data class Settings(
     val ttsModel: String = "tts-1",
     val ttsVoice: String = "nova",
     /** App used when "play <song>" does not name an app. */
-    val defaultMusicApp: String = "Echo Music"
+    val defaultMusicApp: String = "Echo Music",
+
+    // ---- TypeSafe Jev visual / decision co-processor ----
+    /** Master switch for all Jev workflows; a missing key also disables them. */
+    val jevEnabled: Boolean = true,
+    /** Run the Jev Score safety check before sensitive screen actions. */
+    val jevSafetyGate: Boolean = true
 )
 
 object AppSettings {
@@ -158,7 +164,9 @@ object AppSettings {
             ttsModel = p.getString("tts_model", "tts-1") ?: "tts-1",
             ttsVoice = p.getString("tts_voice", "nova") ?: "nova",
             defaultMusicApp = p.getString("default_music_app", "Echo Music")
-                ?: "Echo Music"
+                ?: "Echo Music",
+            jevEnabled = p.getBoolean("jev_enabled", true),
+            jevSafetyGate = p.getBoolean("jev_safety_gate", true)
         )
     }
 
@@ -204,6 +212,8 @@ object AppSettings {
             .putString("tts_model", next.ttsModel)
             .putString("tts_voice", next.ttsVoice)
             .putString("default_music_app", next.defaultMusicApp)
+            .putBoolean("jev_enabled", next.jevEnabled)
+            .putBoolean("jev_safety_gate", next.jevSafetyGate)
             .apply()
         _state.value = next
     }

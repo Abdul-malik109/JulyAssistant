@@ -26,6 +26,7 @@ object ApiKeys {
         Spec("brain", "Brain / LLM key", "brain_api_key", "july_brain_key", "sk-…"),
         Spec("stt", "Speech-to-text key", "stt_api_key", "july_stt_key", "sk-…"),
         Spec("tts", "Text-to-speech key", "tts_api_key", "july_tts_key", "sk-…"),
+        Spec("jev", "TypeSafe Jev key", "jev_api_key", "july_jev_key", "ts_…"),
         Spec("gemini", "Google Gemini", "gemini_api_key", "july_gemini_key", "AIza…"),
         Spec("groq", "Groq", "groq_api_key", "july_groq_key", "gsk_…")
     )

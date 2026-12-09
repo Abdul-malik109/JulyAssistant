@@ -102,6 +102,54 @@ object LocalCommands {
             "\\brecord\\s+my\\s+voice\\b|\\bstart\\s+recording\\b",
         RegexOption.IGNORE_CASE
     )
+    /** "play my last recording" belongs to the recorder, never the music app. */
+    private val RECORDER_PLAY = Regex(
+        "\\b(?:play|resume|listen\\s+to|hear)\\b.*\\b(?:recent|last|latest|saved|my)\\b.*" +
+            "\\b(?:record(?:ing)?s?|voice\\s*notes?|voice\\s*memos?|dubbing)\\b|" +
+            "\\b(?:play|resume)\\b.*\\b(?:record(?:ing)?|voice\\s*notes?|voice\\s*memos?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_PAUSE = Regex(
+        "\\b(?:pause|hold)\\b.*\\b(?:record(?:ing)?|recorder|voice\\s*notes?|voice\\s*memos?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_RESUME = Regex(
+        "\\b(?:resume|continue|unpause)\\b.*\\b(?:record(?:ing)?|recorder|voice\\s*notes?|voice\\s*memos?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_SAVE = Regex(
+        "\\b(?:save|store|keep)\\b.*\\b(?:record(?:ing)?|recorder|voice\\s*notes?|voice\\s*memos?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_LIST = Regex(
+        "\\b(?:show|list|open|view|see)\\b.*\\b(?:recordings?|saved\\s+recordings?|voice\\s*notes?)\\b|" +
+            "\\b(?:my|saved)\\s+recordings?\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_DELETE = Regex(
+        "\\b(?:delete|remove|erase|trash)\\b.*\\b(?:record(?:ing)?|recordings?|voice\\s*notes?|voice\\s*memos?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_FAVORITE = Regex(
+        "\\b(?:favorite|favourite|star|bookmark)\\b.*\\b(?:record(?:ing)?|recordings?|voice\\s*notes?|voice\\s*memos?)\\b|" +
+            "\\b(?:favorite|favourite|star)\\s+(?:the\\s+)?recording\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val DISMISS_TIMER = Regex(
+        "\\b(?:dismiss|cancel|stop|turn\\s+off|kill|end|silence)\\b.*\\btimer\\b|" +
+            "\\btimer\\b.*\\b(?:dismiss|cancel|stop|off|snooze)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val SCROLL_UP = Regex(
+        "^\\s*(?:scroll\\s+up|go\\s+up|page\\s+up|scroll\\s+back\\s+up)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    /** "delete the alarm named July alarm" / "delete all alarms". */
+    private val DELETE_ALARM = Regex(
+        "\\b(?:delete|remove|erase|clear|trash|drop)\\b.*\\balarms?\\b",
+        RegexOption.IGNORE_CASE
+    )
 
     private val MUSIC_APPS = Regex(
         "\\b(youtube\\s*music|youtube|spotify|echo\\s*music|echo|" +
@@ -113,6 +161,72 @@ object LocalCommands {
 
     private val VOLUME_NUMBER = Regex(
         "(?:volume|sound)\\s*(?:to|at|=)?\\s*(\\d{1,3})\\s*%?",
+        RegexOption.IGNORE_CASE
+    )
+
+    // ---- Quick Settings / hardware phrases (deterministic, 0 tokens) ----
+    private val SCREENSHOT = Regex(
+        "\\b(?:take|capture|grab|snap|save)\\b.*\\bscreenshot\\b|^\\s*screenshot\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val QR_SCAN = Regex(
+        "\\b(?:scan|open|launch|show|start)\\b.*\\bqr\\b|\\bqr\\s*(?:code|scanner)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val BRIGHTNESS = Regex(
+        "\\b(?:screen\\s+)?brightness\\b|\\bdim\\s+(?:the\\s+)?screen\\b|" +
+            "\\b(?:screen|display)\\s+brighter\\b|\\bbrighter\\s+screen\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val AUDIO_MODE = Regex(
+        "\\b(?:put|switch|set|turn|go|phone)\\b[^.]*\\b(?:on\\s+)?(?:vibrate|vibration|silent|mute|muted)\\b|" +
+            "\\b(?:put|switch|set|turn|go|phone)\\b[^.]*\\b(?:on\\s+)?ring(?:er)?\\b|" +
+            "\\b(?:vibrate|vibration|silent|mute|ring|ringer|normal)\\s+mode\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val WIFI_CONNECT = Regex(
+        "\\b(?:connect|join)\\b(?:\\s+(?:me|us))?\\s+(?:to\\s+)?(?:my\\s+|the\\s+|our\\s+)?" +
+            "(.+?)\\s+(?:wi-?fi|network)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val WIFI_TOGGLE = Regex(
+        "\\b(?:turn\\s+on|turn\\s+off|switch\\s+on|switch\\s+off|enable|disable)\\b.*\\bwi-?fi\\b|" +
+            "\\bwi-?fi\\b.*\\b(?:on|off)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val WIFI_DISCONNECT = Regex(
+        "\\b(?:disconnect|leave|drop|forget)\\b.*\\bwi-?fi\\b|" +
+            "\\bwi-?fi\\b.*\\b(?:disconnect|disconnected)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val HOTSPOT = Regex("\\b(hotspot|tethering|tether)\\b", RegexOption.IGNORE_CASE)
+    private val LOCATION_CMD = Regex(
+        "\\b(?:turn\\s+on|turn\\s+off|switch\\s+on|switch\\s+off|enable|disable|toggle)\\b" +
+            ".*\\b(?:location|gps)\\b|\\b(?:location|gps)\\b.*\\b(?:on|off)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val DARK_MODE = Regex(
+        "\\b(dark\\s*(?:mode|theme)|night\\s*mode)\\b", RegexOption.IGNORE_CASE
+    )
+    private val BATTERY_SAVER = Regex(
+        "\\b(battery\\s*saver|power\\s*sav(?:er|ing)(?:\\s*mode)?)\\b", RegexOption.IGNORE_CASE
+    )
+    private val AIRPLANE = Regex(
+        "\\b(airplane|flight)\\s*mode\\b", RegexOption.IGNORE_CASE
+    )
+    private val MOBILE_DATA = Regex(
+        "\\b(mobile\\s*data|cellular\\s*data)\\b", RegexOption.IGNORE_CASE
+    )
+    private val AUTO_ROTATE = Regex(
+        "\\b(auto\\s*[- ]?rotate|rotation\\s*lock|portrait\\s*lock|auto\\s*rotation)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val NFC = Regex("\\bnfc\\b", RegexOption.IGNORE_CASE)
+    private val NIGHT_LIGHT = Regex(
+        "\\b(night\\s*light|eye\\s*comfort|blue\\s*light\\s*filter)\\b", RegexOption.IGNORE_CASE
+    )
+    private val SCREEN_TIMEOUT = Regex(
+        "\\b(screen|display)\\s*timeout\\b|\\bscreen\\s*off\\s*(?:after|timeout)\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -166,20 +280,37 @@ object LocalCommands {
         val clean = text.lowercase().trim()
         if (clean.isEmpty()) return null
         return when {
+            DISMISS_TIMER.containsMatchIn(clean) -> response("dismiss_timer", JSONObject())
+            DELETE_ALARM.containsMatchIn(clean) && !SET_ALARM.containsMatchIn(clean) ->
+                deleteAlarm(clean)
             SET_ALARM.containsMatchIn(clean) -> alarm(clean)
             SET_TIMER.containsMatchIn(clean) -> timer(clean)
+            RECORDER_RESUME.containsMatchIn(clean) -> response(
+                "control_voice_recorder", JSONObject().put("action", "resume")
+            )
+            RECORDER_PLAY.containsMatchIn(clean) -> recorder("play_recent", clean)
+            RECORDER_SAVE.containsMatchIn(clean) -> recorder("save", clean)
+            RECORDER_LIST.containsMatchIn(clean) -> recorder("list", clean)
+            RECORDER_DELETE.containsMatchIn(clean) -> recorder("delete", clean)
+            RECORDER_FAVORITE.containsMatchIn(clean) -> recorder("favorite", clean)
+            RECORDER_PAUSE.containsMatchIn(clean) -> response(
+                "control_voice_recorder", JSONObject().put("action", "pause")
+            )
             RECORDER_STOP.containsMatchIn(clean) -> response(
                 "control_voice_recorder", JSONObject().put("action", "stop")
             )
             RECORDER_START.containsMatchIn(clean) -> response(
                 "control_voice_recorder", JSONObject().put("action", "start")
             )
+            clearRecentApp(clean) != null -> clearRecentApp(clean)!!
+            quickControl(clean) != null -> quickControl(clean)!!
             volume(clean) != null -> volume(clean)
             playMusic(clean) != null -> playMusic(clean)
             media(clean) != null -> media(clean)
             GO_HOME.matches(clean) -> response("go_home", JSONObject())
             PRESS_BACK.matches(clean) -> response("press_back", JSONObject())
             SCROLL_DOWN.matches(clean) -> response("scroll_down", JSONObject())
+            SCROLL_UP.matches(clean) -> response("scroll_up", JSONObject())
             status(clean) != null -> status(clean)
             NOTIFICATIONS.containsMatchIn(clean) -> response(
                 "read_notifications", JSONObject().put("count", 3)
@@ -190,6 +321,60 @@ object LocalCommands {
             openApp(clean) != null -> openApp(clean)
             else -> null
         }
+    }
+
+    /** Builds a recorder action, carrying an optional save name or target title. */
+    private fun recorder(action: String, text: String): JSONObject {
+        val args = JSONObject().put("action", action)
+        if (action == "save") {
+            Regex("\\bas\\s+(.+?)\\s*$", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)?.trim()?.trim('"', '\'', '.', ',')
+                ?.takeIf { it.isNotEmpty() && it.length <= 60 }
+                ?.let { args.put("file_name", it) }
+        } else if (action == "delete" || action == "favorite") {
+            Regex(
+                "\\b(?:delete|remove|erase|trash|favorite|favourite|star|bookmark)\\s+" +
+                    "(?:the\\s+)?(?:recording\\s+)?(?:called\\s+|named\\s+)?(.+?)\\s*$",
+                RegexOption.IGNORE_CASE
+            ).find(text)?.groupValues?.get(1)?.trim()?.trim('"', '\'', '.', ',')
+                ?.takeIf { it.isNotEmpty() && it.length <= 60 && !it.contains("recording") }
+                ?.let { args.put("target_name", it) }
+        }
+        return response("control_voice_recorder", args)
+    }
+
+    /** Builds a multi-app recents close, or a clear-all when no app is named. */
+    private fun clearRecentApp(text: String): JSONObject? {
+        val names = RecentApps.parse(text) ?: return null
+        val args = JSONObject()
+        if (names.isNotEmpty()) {
+            val arr = JSONArray()
+            names.forEach { arr.put(it) }
+            args.put("app_names", arr)
+            if (names.size == 1) args.put("app_name", names.first())
+        }
+        return response("clear_recent_apps", args)
+    }
+
+    /** Builds a delete-alarm request from a label or "all alarms". */
+    private fun deleteAlarm(text: String): JSONObject {
+        val args = JSONObject()
+        if (Regex("\\b(all|every)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+            args.put("delete_all", true)
+        }
+        val named = Regex(
+            "\\b(?:named|called)\\s+(.+?)\\s*$",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)?.trim()?.trim('"', '\'', '.', ',')
+        val label = named?.takeIf { it.isNotEmpty() }
+            ?: Regex(
+                "\\b(?:delete|remove|erase|clear|trash|drop)\\s+(?:the\\s+)?(.+?)\\s+alarms?\\b",
+                RegexOption.IGNORE_CASE
+            ).find(text)?.groupValues?.get(1)?.trim()
+                ?.takeIf { it.isNotEmpty() && it.lowercase() !in setOf("all", "every") }
+        if (!label.isNullOrBlank()) args.put("label", label)
+        if (!args.has("delete_all") && label.isNullOrBlank()) args.put("delete_all", true)
+        return response("delete_alarm", args)
     }
 
     /** "volume 40" / "mute" / "full volume". Relative changes stay with the model. */
@@ -204,9 +389,16 @@ object LocalCommands {
             else -> VOLUME_NUMBER.find(text)?.groupValues?.get(1)?.toIntOrNull()
         } ?: return null
         if (level !in 0..100) return null
+        val stream = when {
+            Regex("\\b(ring|ringtone|ringer)\\b").containsMatchIn(text) -> "ring"
+            Regex("\\balarm\\b").containsMatchIn(text) -> "alarm"
+            Regex("\\bnotification\\b").containsMatchIn(text) -> "notification"
+            Regex("\\b(call|in[- ]call)\\b").containsMatchIn(text) -> "call"
+            else -> "music"
+        }
         return response(
             "set_volume",
-            JSONObject().put("level", level).put("stream", "music")
+            JSONObject().put("level", level).put("stream", stream)
         )
     }
 
@@ -253,9 +445,147 @@ object LocalCommands {
         return response("media_control", JSONObject().put("action", action))
     }
 
+    private fun quickControl(text: String): JSONObject? {
+        if (SCREENSHOT.containsMatchIn(text)) {
+            return response(
+                "quick_tile_control",
+                JSONObject().put("tile", "screenshot").put("state", "toggle")
+            )
+        }
+        if (QR_SCAN.containsMatchIn(text)) return response("open_qr_scanner", JSONObject())
+
+        if (!text.contains("hotspot") && !text.contains("tether")) {
+            val connect = WIFI_CONNECT.find(text)?.groupValues?.get(1)
+                ?.trim()?.trim('"', '\'', '.', ',', ' ')
+            if (!connect.isNullOrBlank()) {
+                return response(
+                    "wifi_control",
+                    JSONObject().put("action", "connect").put("network_name", connect)
+                )
+            }
+            if (WIFI_DISCONNECT.containsMatchIn(text)) {
+                return response("wifi_control", JSONObject().put("action", "disconnect"))
+            }
+            if (WIFI_TOGGLE.containsMatchIn(text)) {
+                val action = desiredAction(text) ?: "status"
+                return response("wifi_control", JSONObject().put("action", action))
+            }
+        }
+
+        if (HOTSPOT.containsMatchIn(text)) return hotspotCommand(text)
+        if (BRIGHTNESS.containsMatchIn(text)) return brightnessCommand(text)
+
+        if (AUDIO_MODE.containsMatchIn(text) && !text.contains("volume")) {
+            val mode = when {
+                Regex("\\b(silent|mute|muted)\\b").containsMatchIn(text) -> "silent"
+                Regex("\\bvibrat").containsMatchIn(text) -> "vibrate"
+                Regex("\\b(ring|ringer|normal|sound)\\b").containsMatchIn(text) -> "ring"
+                else -> return null
+            }
+            return response("audio_control", JSONObject().put("mode", mode))
+        }
+
+        if (LOCATION_CMD.containsMatchIn(text)) return tileCommand("location", text)
+        if (SCREEN_TIMEOUT.containsMatchIn(text)) return screenTimeoutCommand(text)
+        if (DARK_MODE.containsMatchIn(text)) return tileCommand("dark_mode", text)
+        if (BATTERY_SAVER.containsMatchIn(text)) return tileCommand("battery_saver", text)
+        if (AIRPLANE.containsMatchIn(text)) return tileCommand("airplane_mode", text)
+        if (MOBILE_DATA.containsMatchIn(text)) return tileCommand("mobile_data", text)
+        if (AUTO_ROTATE.containsMatchIn(text)) return tileCommand("auto_rotate", text)
+        if (NIGHT_LIGHT.containsMatchIn(text)) return tileCommand("night_light", text)
+        if (NFC.containsMatchIn(text)) return tileCommand("nfc", text)
+        return null
+    }
+
+    private fun hotspotCommand(text: String): JSONObject {
+        val password = Regex(
+            "password\\s*(?:to|is|as|:)?\\s*([A-Za-z0-9!@#$%^&*._-]{8,63})",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)
+        if (password != null) {
+            return response(
+                "hotspot_control",
+                JSONObject().put("action", "set_password").put("password", password)
+            )
+        }
+        val limit = Regex(
+            "(?:only|allow|limit|max(?:imum)?)\\D{0,14}(\\d{1,2})\\s*" +
+                "(?:people|persons?|devices?|phones?|users?)?",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)?.toIntOrNull()
+        if (limit != null && (text.contains("limit") || text.contains("only") ||
+                text.contains("allow") || text.contains("max"))
+        ) {
+            return response(
+                "hotspot_control",
+                JSONObject().put("action", "set_limit").put("max_connections", limit)
+            )
+        }
+        val action = desiredAction(text)
+        return when (action) {
+            "on", "off" -> response("hotspot_control", JSONObject().put("action", action))
+            else -> response("hotspot_control", JSONObject().put("action", "configure"))
+        }
+    }
+
+    private fun brightnessCommand(text: String): JSONObject {
+        val args = JSONObject()
+        val level = Regex("(\\d{1,3})\\s*%").find(text)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("brightness\\D{0,10}(\\d{1,3})\\b")
+                .find(text)?.groupValues?.get(1)?.toIntOrNull()
+        when {
+            Regex("\\b(auto|adaptive|automatic)\\b").containsMatchIn(text) -> {
+                args.put("auto", !OFF_WORD.containsMatchIn(text))
+            }
+            level != null && level in 0..100 -> args.put("level_percent", level)
+            Regex("\\b(max|maximum|full|brightest)\\b").containsMatchIn(text) ->
+                args.put("delta", "max")
+            Regex("\\b(min|minimum|dimmest)\\b").containsMatchIn(text) ->
+                args.put("delta", "min")
+            Regex("\\b(down|decrease|lower|dim|dimmer)\\b").containsMatchIn(text) ->
+                args.put("delta", "down")
+            else -> args.put("delta", "up")
+        }
+        return response("brightness_control", args)
+    }
+
+    private fun screenTimeoutCommand(text: String): JSONObject {
+        val match = Regex(
+            "(\\d{1,3})\\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\\b",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        val args = JSONObject().put("tile", "screen_timeout")
+        if (match != null) {
+            val value = match.groupValues[1].toIntOrNull()
+            val unit = match.groupValues[2].lowercase()
+            if (value != null) {
+                val ms = when {
+                    unit.startsWith("h") -> value * 60 * 60_000
+                    unit.startsWith("m") -> value * 60_000
+                    else -> value * 1_000
+                }
+                args.put("state", "on").put("value", ms)
+                return response("quick_tile_control", args)
+            }
+        }
+        args.put("state", "open")
+        return response("quick_tile_control", args)
+    }
+
+    private fun tileCommand(tile: String, text: String): JSONObject {
+        val state = when (desiredAction(text)) {
+            "on" -> "on"
+            "off" -> "off"
+            else -> "open"
+        }
+        return response(
+            "quick_tile_control",
+            JSONObject().put("tile", tile).put("state", state)
+        )
+    }
+
     /** Torch, Do Not Disturb, speakerphone and quick-settings panels. */
-    private fun system(text: String): JSONObject? {
-        val target = when {
+    private fun system(text: String): JSONObject? {        val target = when {
             TORCH.containsMatchIn(text) -> "flashlight"
             DND.containsMatchIn(text) -> "dnd"
             SPEAKER.containsMatchIn(text) -> "speaker"

@@ -28,6 +28,23 @@
     <!-- one-shot camera frames for the look_at_screen_or_camera vision tool -->
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Quick Settings / hardware control suite -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_CONNECT"
+        tools:ignore="ProtectedPermissions" />
+    <!-- write brightness, rotation and screen timeout directly when granted -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -52,6 +69,18 @@
         <intent>
             <action android:name="android.intent.action.SET_TIMER" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="googleapp" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="google" />
+        </intent>
+        <package android:name="com.miui.scanner" />
+        <package android:name="com.coloros.ocrscanner" />
+        <package android:name="com.oppo.ocrscanner" />
+        <package android:name="com.google.android.apps.lens" />
         <package android:name="com.google.android.tts" />
         <package android:name="com.google.android.googlequicksearchbox" />
         <package android:name="com.samsung.SMT" />

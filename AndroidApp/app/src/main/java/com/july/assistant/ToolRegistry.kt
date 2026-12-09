@@ -90,9 +90,14 @@ object ToolRegistry {
         ),
         tool(
             "web_search",
-            "Open a Google search for a query.",
+            "Search the web for a query. Searches inside the Google app by default (or when " +
+                "the Google app is already open); only uses Chrome when it is already open or " +
+                "an app is explicitly named.",
             required = listOf("query"),
-            properties = arrayOf("query" to prop("string", "What to search for"))
+            properties = arrayOf(
+                "query" to prop("string", "What to search for"),
+                "app" to prop("string", "Optional: Google or Chrome")
+            )
         ),
         tool(
             "search_in_app",
@@ -238,9 +243,19 @@ object ToolRegistry {
         ),
         tool(
             "clear_recent_apps",
-            "Open the recent-apps overview and clear or close every recent app. Runs immediately.",
+            "Open the recent-apps overview and clear or close every recent app, or dismiss one " +
+                "or more named apps when app_names/app_name is provided. Runs immediately.",
             risk = Risk.AUTO,
-            properties = emptyArray()
+            properties = arrayOf(
+                "app_names" to prop(
+                    "array",
+                    "Optional app names to close, e.g. [\"Settings\", \"Drive\"]."
+                ),
+                "app_name" to prop(
+                    "string",
+                    "Optional single app to close, e.g. YouTube. Empty clears every recent app."
+                )
+            )
         ),
         tool(
             "get_device_status",
@@ -300,13 +315,44 @@ object ToolRegistry {
             properties = emptyArray()
         ),
         tool(
+            "scroll_up",
+            "Scroll the current screen up one page.",
+            properties = emptyArray()
+        ),
+        tool(
+            "download_image",
+            "Download or save the main image currently open in Chrome by long-pressing it " +
+                "and choosing Download image.",
+            properties = emptyArray()
+        ),
+        tool(
+            "dismiss_timer",
+            "Dismiss, cancel or stop the currently ringing timer or alarm.",
+            properties = emptyArray()
+        ),
+        tool(
+            "delete_alarm",
+            "Delete one named alarm or every alarm from the Clock app. Provide label for a " +
+                "specific alarm, or delete_all true to remove all visible alarms.",
+            properties = arrayOf(
+                "label" to prop("string", "Alarm label to delete, e.g. July alarm"),
+                "delete_all" to prop("boolean", "True to delete every visible alarm")
+            )
+        ),
+        tool(
             "control_voice_recorder",
-            "Start or stop the phone's Voice Recorder app. July pauses its own microphone " +
-                "while an external recording runs and resumes afterwards. Use for 'start voice " +
-                "recording', 'record my voice' or 'stop recording'.",
+            "Control the phone's Voice Recorder app. July pauses its own microphone while an " +
+                "external recording runs and resumes afterwards. Actions: start, pause, resume, " +
+                "stop, save, list, play_recent, delete, favorite. Use play_recent for 'play my " +
+                "last recording' (never a music app).",
             required = listOf("action"),
             properties = arrayOf(
-                "action" to prop("string", "Either start or stop")
+                "action" to prop(
+                    "string",
+                    "start, pause, resume, stop, save, list, play_recent, delete or favorite"
+                ),
+                "file_name" to prop("string", "Optional name to save the recording as"),
+                "target_name" to prop("string", "Optional recording title for delete or favorite")
             )
         ),
         tool(
@@ -330,15 +376,91 @@ object ToolRegistry {
         ),
         tool(
             "drive_search_and_share",
-            "Search Google Drive for a file and open its share sheet. Can make the file viewable " +
-                "by anyone with the link and send the copied link to a WhatsApp contact. Making a " +
-                "file public always needs the user's spoken confirmation first.",
+            "Open the share sheet for a Google Drive file. With a query it searches first; with " +
+                "no query it shares the file or folder currently open in Drive. Can make the file " +
+                "viewable by anyone with the link and send the copied link to a WhatsApp contact. " +
+                "Making a file public always needs the user's spoken confirmation first.",
             risk = Risk.AUTO,
-            required = listOf("query"),
             properties = arrayOf(
-                "query" to prop("string", "File name or search phrase"),
+                "query" to prop(
+                    "string",
+                    "File name or search phrase, or empty to share the currently open file"
+                ),
                 "make_public" to prop("boolean", "True to allow anyone with the link"),
                 "whatsapp_contact" to prop("string", "Optional WhatsApp contact to send the link to")
+            )
+        ),
+        tool(
+            "pick_best_on_screen",
+            "Pick the best option currently visible on screen when the user asks 'which one is " +
+                "best?', 'suggest the best wallpaper' or 'pick the best one'. Uses the optional " +
+                "TypeSafe Jev visual co-processor with a screenshot, then recommends one option.",
+            properties = arrayOf(
+                "criteria" to prop("string", "What makes an option best for this request"),
+                "question" to prop("string", "The user's original question, for context"),
+                "options" to prop("string", "Optional | separated candidate labels")
+            )
+        ),
+        tool(
+            "wifi_control",
+            "Turn Wi-Fi on or off, report the connected network, or connect to a named Wi-Fi " +
+                "network. Never types a Wi-Fi password.",
+            required = listOf("action"),
+            properties = arrayOf(
+                "action" to prop("string", "on, off, connect, disconnect or status"),
+                "network_name" to prop("string", "Network name when action is connect")
+            )
+        ),
+        tool(
+            "hotspot_control",
+            "Control the personal hotspot: turn it on or off, change the password, set the device " +
+                "limit, or open its settings. Password and limit changes always ask first.",
+            required = listOf("action"),
+            properties = arrayOf(
+                "action" to prop("string", "on, off, set_password, set_limit or configure"),
+                "password" to prop("string", "New hotspot password, at least 8 characters"),
+                "max_connections" to prop("integer", "Maximum device count for set_limit")
+            )
+        ),
+        tool(
+            "audio_control",
+            "Switch the sound profile (ring, vibrate, silent) or set one volume stream by percent " +
+                "or step. Streams: media, ring, alarm, notification, call.",
+            properties = arrayOf(
+                "mode" to prop("string", "ring, vibrate, silent or status"),
+                "stream" to prop("string", "media, ring, alarm, notification or call"),
+                "level_percent" to prop("integer", "Volume 0-100"),
+                "delta" to prop("string", "up, down, mute or max")
+            )
+        ),
+        tool(
+            "brightness_control",
+            "Set screen brightness by percent, dim or brighten it, or toggle adaptive brightness.",
+            properties = arrayOf(
+                "level_percent" to prop("integer", "Brightness 0-100"),
+                "delta" to prop("string", "up, down, min or max"),
+                "auto" to prop("boolean", "True for adaptive brightness, false for manual")
+            )
+        ),
+        tool(
+            "open_qr_scanner",
+            "Open the phone's built-in QR / barcode scanner.",
+            properties = emptyArray()
+        ),
+        tool(
+            "quick_tile_control",
+            "Control any Quick Settings tile from voice: location, bluetooth, mobile_data, " +
+                "airplane_mode, dnd, auto_rotate, battery_saver, dark_mode, night_light, nfc, " +
+                "screen_timeout, screenshot or torch.",
+            required = listOf("tile"),
+            properties = arrayOf(
+                "tile" to prop(
+                    "string",
+                    "location, bluetooth, mobile_data, airplane_mode, dnd, auto_rotate, " +
+                        "battery_saver, dark_mode, night_light, nfc, screen_timeout, screenshot, torch"
+                ),
+                "state" to prop("string", "on, off, toggle or open"),
+                "value" to prop("integer", "Optional value such as screen timeout in milliseconds")
             )
         )
     )
@@ -355,7 +477,7 @@ object ToolRegistry {
      */
     private val BASE = listOf(
         "ask_user", "open_app", "click_text", "type_text",
-        "press_back", "go_home", "scroll_down", "read_screen",
+        "press_back", "go_home", "scroll_down", "scroll_up", "read_screen",
         "look_at_screen_or_camera"
     )
 
@@ -387,9 +509,9 @@ object ToolRegistry {
             RegexOption.IGNORE_CASE
         ) to listOf("switch_google_account", "drive_search_and_share"),
         Regex(
-            "\\b(alarm|timer|remind|wake|snooze|minutes?|seconds?|மணி)\\b",
+            "\\b(alarm|timer|remind|wake|snooze|dismiss|minutes?|seconds?|மணி)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("set_alarm", "set_timer"),
+        ) to listOf("set_alarm", "set_timer", "dismiss_timer"),
         Regex(
             "\\b(calendar|event|meeting|appointment|schedule|reminder)\\b",
             RegexOption.IGNORE_CASE
@@ -420,9 +542,14 @@ object ToolRegistry {
         ) to listOf("read_sms"),
         Regex(
             "\\b(torch|flashlight|wifi|wi-fi|bluetooth|dnd|do not disturb|" +
-                "airplane|brightness|turn on|turn off|switch)\\b",
+                "airplane|brightness|turn on|turn off|switch|hotspot|tether|" +
+                "location|gps|mobile data|nfc|dark mode|battery saver|night light|" +
+                "auto.?rotate|screenshot|qr|vibrate|silent|ring)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("system_control"),
+        ) to listOf(
+            "system_control", "wifi_control", "hotspot_control", "audio_control",
+            "brightness_control", "quick_tile_control", "open_qr_scanner"
+        ),
         Regex(
             "\\b(recent apps|recents|recent tasks|clear all|close all|clear apps)\\b",
             RegexOption.IGNORE_CASE
@@ -433,14 +560,14 @@ object ToolRegistry {
             RegexOption.IGNORE_CASE
         ) to listOf("get_device_status"),
         Regex(
-            "\\b(best|suggest|recommend|which one|which is better)\\b",
+            "\\b(best|suggest|recommend|which one|which is better|choose|pick)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("read_screen", "open_search_result"),
+        ) to listOf("pick_best_on_screen", "read_screen", "open_search_result"),
         Regex(
             "\\b(look|see|watch|view|show|camera|photo|picture|screen|visible|" +
-                "holding|describe|recognize|recognise|பார்|படம்)\\b",
+                "holding|describe|recognize|recognise|பார்|படம்|download|save)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("look_at_screen_or_camera", "read_screen"),
+        ) to listOf("look_at_screen_or_camera", "read_screen", "download_image"),
         Regex(
             "\\b(open|launch|start|app)\\b",
             RegexOption.IGNORE_CASE

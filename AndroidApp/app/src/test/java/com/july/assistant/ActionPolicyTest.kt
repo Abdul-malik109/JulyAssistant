@@ -192,4 +192,71 @@ class ActionPolicyTest {
         assertEquals("com.hdfcbank", prefixes.single())
         assertFalse(prefixes.single().endsWith("*"))
     }
+
+    // ---------------------------------------------------------------- settings credentials
+
+    @Test
+    fun hotspotPasswordTypingIsAllowedOnlyInConfirmedHotspotSettings() {
+        val decision = ActionPolicy.classifySettingsCredentialTyping(
+            packageName = "com.android.settings",
+            screenTexts = listOf("Wi-Fi hotspot", "Hotspot password", "Save"),
+            isHotspot = true
+        )
+        assertEquals(Risk.AUTO, decision.risk)
+    }
+
+    @Test
+    fun wifiPasswordTypingNeverBecomesAutomatic() {
+        val decision = ActionPolicy.classifySettingsCredentialTyping(
+            packageName = "com.android.settings",
+            screenTexts = listOf("Enter password for Home_5G", "Connect"),
+            isHotspot = false
+        )
+        assertEquals(Risk.CONFIRM, decision.risk)
+        assertTrue(decision.reason.contains("Wi-Fi password", ignoreCase = true))
+    }
+
+    @Test
+    fun hotspotSettingsWithBankingWordsIsStillBlocked() {
+        val decision = ActionPolicy.classifySettingsCredentialTyping(
+            packageName = "com.android.settings",
+            screenTexts = listOf("Hotspot password", "Enter OTP", "CVV"),
+            isHotspot = true
+        )
+        assertEquals(Risk.BLOCK, decision.risk)
+    }
+
+    @Test
+    fun credentialTypingOutsideSettingsIsBlocked() {
+        assertEquals(
+            Risk.BLOCK,
+            ActionPolicy.classifySettingsCredentialTyping(
+                "com.example.app",
+                listOf("Hotspot password"),
+                isHotspot = true
+            ).risk
+        )
+    }
+
+    @Test
+    fun hotspotScreenDetectionRequiresSettingsAndHotspotWords() {
+        assertTrue(
+            ActionPolicy.isHotspotSettingsScreen(
+                "com.android.settings",
+                listOf("Portable hotspot", "Configure")
+            )
+        )
+        assertFalse(
+            ActionPolicy.isHotspotSettingsScreen(
+                "com.android.settings",
+                listOf("Wi-Fi preferences")
+            )
+        )
+        assertFalse(
+            ActionPolicy.isHotspotSettingsScreen(
+                "com.whatsapp",
+                listOf("hotspot")
+            )
+        )
+    }
 }

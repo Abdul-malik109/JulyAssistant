@@ -238,6 +238,64 @@ object ActionPolicy {
         return Decision(Risk.AUTO, "")
     }
 
+    // ---------------------------------------------------------------- settings credentials
+
+    private val SETTINGS_PACKAGES = setOf(
+        "com.android.settings",
+        "com.google.android.settings",
+        "com.samsung.android.settings",
+        "com.miui.securitycenter",
+        "com.android.settings.intelligence"
+    )
+
+    private fun isSettingsPackage(pkg: String?): Boolean {
+        val p = pkg?.lowercase() ?: return false
+        return p in SETTINGS_PACKAGES || p.contains(".settings")
+    }
+
+    /**
+     * July may type a WPA2 hotspot password only after the user explicitly
+     * confirmed it. Wi-Fi passwords are never auto-typed; banking/UPI/card
+     * fields are always blocked, even inside Settings.
+     */
+    fun classifySettingsCredentialTyping(
+        packageName: String?,
+        screenTexts: List<String>,
+        isHotspot: Boolean
+    ): Decision {
+        if (!isSettingsPackage(packageName)) {
+            return Decision(Risk.BLOCK, "I only edit credentials inside Android Settings.")
+        }
+        if (isSensitivePackage(packageName)) {
+            return Decision(Risk.BLOCK, "This looks like a payment or banking app.")
+        }
+        val hay = screenTexts.joinToString(" ").lowercase()
+        if (listOf(
+                "upi pin", "enter otp", "card number", "cvv", "bank", "net banking",
+                "payment", "transaction password", "aadhaar", "pan number"
+            ).any { hay.contains(it) }
+        ) {
+            return Decision(Risk.BLOCK, "This screen is asking for financial credentials.")
+        }
+        if (isHotspot && listOf(
+                "hotspot", "tether", "portable hotspot", "wi-fi hotspot", "wifi hotspot"
+            ).any { hay.contains(it) }
+        ) {
+            return Decision(Risk.AUTO, "")
+        }
+        // A Wi-Fi network password must be entered by the user on screen.
+        return Decision(Risk.CONFIRM, "Please enter the Wi-Fi password on screen, sir.")
+    }
+
+    /** True only for a Settings package with a clear hotspot context. */
+    fun isHotspotSettingsScreen(packageName: String?, screenTexts: List<String>): Boolean {
+        if (!isSettingsPackage(packageName)) return false
+        val hay = screenTexts.joinToString(" ").lowercase()
+        return listOf(
+            "hotspot", "tether", "portable hotspot", "wi-fi hotspot", "wifi hotspot"
+        ).any { hay.contains(it) }
+    }
+
     // ---------------------------------------------------------------- typing
 
     fun classifyType(

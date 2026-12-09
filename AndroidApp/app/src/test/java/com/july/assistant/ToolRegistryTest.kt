@@ -111,7 +111,8 @@ class ToolRegistryTest {
     fun newAutomationToolsAreRegistered() {
         listOf(
             "control_voice_recorder", "play_music",
-            "switch_google_account", "drive_search_and_share"
+            "switch_google_account", "drive_search_and_share",
+            "scroll_up", "download_image", "dismiss_timer"
         ).forEach { name ->
             assertTrue("missing $name", ToolRegistry.exists(name))
         }
@@ -119,6 +120,13 @@ class ToolRegistryTest {
         assertEquals(Risk.AUTO, ToolRegistry.get("play_music")!!.baseRisk)
         assertEquals(Risk.AUTO, ToolRegistry.get("clear_recent_apps")!!.baseRisk)
         assertEquals(Risk.AUTO, ToolRegistry.get("drive_search_and_share")!!.baseRisk)
+        assertEquals(Risk.AUTO, ToolRegistry.get("scroll_up")!!.baseRisk)
+        assertEquals(Risk.AUTO, ToolRegistry.get("download_image")!!.baseRisk)
+        assertEquals(Risk.AUTO, ToolRegistry.get("dismiss_timer")!!.baseRisk)
+        // query is no longer required for sharing a file already open in Drive.
+        val required = ToolRegistry.get("drive_search_and_share")!!
+            .parameters.getJSONArray("required")
+        assertTrue((0 until required.length()).none { required.getString(it) == "query" })
     }
 
     @Test
