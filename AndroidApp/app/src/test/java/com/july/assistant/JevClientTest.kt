@@ -151,11 +151,143 @@ class JevClientTest {
     }
 
     @Test
+    fun parsesSystemOneChoiceAnswer() {
+        val root = JSONObject(
+            """{"model":"jev-1.14.0","answers":{"answer":{"type":"choice",""" +
+                """"choice":"Second","confidence":0.94,""" +
+                """"probabilities":{"First":0.06,"Second":0.94}}}}"""
+        )
+        val result = JevClient.parseChoice(root, listOf("First", "Second"))
+        assertNotNull(result)
+        assertEquals(1, result!!.index)
+        assertEquals("Second", result.label)
+        assertEquals(0.94, result.confidence, 0.001)
+    }
+
+    @Test
+    fun parsesSystemOneChoiceFromProbabilitiesWhenLabelIsAmbiguous() {
+        val root = JSONObject(
+            """{"answers":{"answer":{"type":"choice","confidence":0.8,""" +
+                """"probabilities":{"A":0.1,"B":0.7,"C":0.2}}}}"""
+        )
+        val result = JevClient.parseChoice(root, listOf("A", "B", "C"))!!
+        assertEquals(1, result.index)
+        assertEquals("B", result.label)
+    }
+
+    @Test
+    fun parsesSystemOneNoulProbability() {
+        val root = JSONObject("""{"answers":{"answer":{"type":"noul","noul":0.93}}}""")
+        assertEquals(true, JevClient.parseNoul(root))
+        val low = JSONObject("""{"answers":{"answer":{"type":"noul","noul":0.07}}}""")
+        assertEquals(false, JevClient.parseNoul(low))
+    }
+
+    @Test
+    fun convertsRubricScoreToFraction() {
+        val root = JSONObject(
+            """{"answers":{"answer":{"type":"score","score":2.9,""" +
+                """"probabilities":{"0":0.0,"1":0.1,"2":0.2,"3":0.4,"4":0.3}}}}"""
+        )
+        assertEquals(0.725, JevClient.parseScoreFromAnswer(root, 5)!!, 0.001)
+    }
+
+    @Test
+    fun parsesSystemOneBoxAnswer() {
+        val root = JSONObject(
+            """{"answers":{"answer":{"type":"box",""" +
+                """"box":{"top":0.2,"bottom":0.7,"left":0.1,"right":0.5},"confidence":0.9}}}"""
+        )
+        val box = JevClient.parseBox(root)!!
+        assertTrue(box.normalized)
+        assertEquals(0.2f, box.top, 0.001f)
+        assertEquals(0.5f, box.right, 0.001f)
+    }
+
+    @Test
     fun hasNoKeyConfiguredInUnitTests() {
         // ApiKeys is not initialised with a Context here, so Jev must degrade.
         assertFalse(JevClient.configured())
         assertNull(JevClient.choose("q", listOf("a", "b"), "c"))
         assertNull(JevClient.locate("Locate", ByteArray(0)))
         assertNotNull(JevClient.parseBox(JSONObject("""{"box":[0,1,0,1]}""")))
+    }
+
+    // ------------------------------------------------------- intent router
+
+    @Test
+    fun intentRouterThresholdIsInclusiveAtThreshold() {
+        assertFalse(JevIntentRouter.accepts(0.81))
+        assertFalse(JevIntentRouter.accepts(0.0))
+        assertTrue(JevIntentRouter.accepts(0.82))
+        assertTrue(JevIntentRouter.accepts(0.99))
+        assertEquals(0.82, JevIntentRouter.ROUTE_THRESHOLD, 0.0001)
+    }
+
+    @Test
+    fun intentRouterDegradesWhenNoKeyIsConfigured() {
+        assertNull(JevIntentRouter.route("play something nice"))
+    }
+
+    @Test
+    fun intentRouterExtractsPlayQueryLocally() {
+        val call = JevIntentRouter.focusedCall("play_music", "play god mode on spotify")
+        assertNotNull(call)
+        assertEquals("play_music", call!!.first)
+        assertEquals("god mode", call.second.getString("query"))
+    }
+
+    @Test
+    fun intentRouterExtractsWifiAndBrightnessArguments() {
+        val wifi = JevIntentRouter.focusedCall("wifi_control", "turn off wifi")!!
+        assertEquals("wifi_control", wifi.first)
+        assertEquals("off", wifi.second.getString("action"))
+
+        val brightness = JevIntentRouter.focusedCall("brightness_control", "set brightness to 40 percent")!!
+        assertEquals("brightness_control", brightness.first)
+        assertEquals(40, brightness.second.getInt("level_percent"))
+    }
+
+    @Test
+    fun intentRouterRejectsGeneralChatAndUnknownCategories() {
+        assertNull(JevIntentRouter.focusedCall("general_chat", "how are you"))
+        assertNull(JevIntentRouter.focusedCall("something_else", "play music"))
+    }
+
+    // ------------------------------------------------------- touch abort
+
+    @Test
+    fun touchAbortOnlyAppliesWhileAutomating() {
+        AutomationGuard.end()
+        assertFalse(AutomationGuard.isAutomating)
+        AutomationGuard.onUserTouch()
+        assertFalse("touch outside automation must be ignored", AutomationGuard.automationAbortedByUser)
+        assertTrue(AutomationGuard.shouldContinue())
+
+        AutomationGuard.begin()
+        assertTrue(AutomationGuard.isAutomating)
+        assertTrue(AutomationGuard.shouldContinue())
+        AutomationGuard.onUserTouch()
+        assertTrue(AutomationGuard.automationAbortedByUser)
+        assertFalse("loop must stop after the user touches", AutomationGuard.shouldContinue())
+
+        AutomationGuard.end()
+        assertFalse(AutomationGuard.isAutomating)
+        assertFalse(AutomationGuard.automationAbortedByUser)
+        assertTrue(AutomationGuard.shouldContinue())
+    }
+
+    @Test
+    fun nestedAutomationKeepsAbortStateUntilOuterEnd() {
+        AutomationGuard.begin()
+        AutomationGuard.begin()
+        AutomationGuard.onUserTouch()
+        assertFalse(AutomationGuard.shouldContinue())
+        AutomationGuard.end()
+        assertTrue("inner end must not clear a multi-step abort", AutomationGuard.isAutomating)
+        assertFalse(AutomationGuard.shouldContinue())
+        AutomationGuard.end()
+        assertFalse(AutomationGuard.isAutomating)
+        assertTrue(AutomationGuard.shouldContinue())
     }
 }

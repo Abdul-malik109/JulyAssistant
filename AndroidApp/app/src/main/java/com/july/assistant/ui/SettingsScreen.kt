@@ -43,6 +43,8 @@ import com.july.assistant.BrainState
 import com.july.assistant.BuildConfig
 import com.july.assistant.Byok
 import com.july.assistant.CrashLog
+import com.july.assistant.DiagnosticLogger
+import com.july.assistant.JulyAccessibilityService
 import com.july.assistant.GroqStt
 import com.july.assistant.JevClient
 import com.july.assistant.VoiceOutput
@@ -345,6 +347,22 @@ fun SettingsScreen(
                     TextButton(onClick = { com.july.assistant.AuditLog.clear() }) {
                         Text("Clear history")
                     }
+                }
+                OutlinedButton(onClick = {
+                    val svc = JulyAccessibilityService.instance
+                    val nodes = svc?.diagnosticTree().orEmpty()
+                    DiagnosticLogger.writeManualSnapshot(
+                        context,
+                        nodes,
+                        svc?.currentPackage(),
+                        note = "Settings → Export Debug Report"
+                    )
+                    onShare(
+                        DiagnosticLogger.readManualSnapshot(context)
+                            .ifBlank { "No debug snapshot could be captured." }
+                    )
+                }) {
+                    Text("Copy / Export Debug Report")
                 }
             }
         }

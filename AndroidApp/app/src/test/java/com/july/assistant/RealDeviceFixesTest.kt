@@ -81,4 +81,88 @@ class RealDeviceFixesTest {
         assertTrue(props.has("app_names"))
         assertTrue(props.has("app_name"))
     }
+
+    @Test
+    fun driveAccountsNormalizesHyphensAndEmail() {
+        assertTrue(
+            DriveAccounts.matches("d-r-e-w-m-a-x-i-n-e-7-2", "drewmaxine72@gmail.com")
+        )
+        assertTrue(DriveAccounts.matches("drewmaxine72@gmail.com", "Maxine Drew"))
+        assertTrue(DriveAccounts.matches("Maxine Drew", "drew.maxine72@gmail.com"))
+        assertFalse(DriveAccounts.matches("drewmaxine72", "someoneelse@gmail.com"))
+        assertEquals("drewmaxine72", DriveAccounts.normalize("d-r-e-w-m-a-x-i-n-e-7-2"))
+        assertEquals("drewmaxine72", DriveAccounts.normalize("Drew Maxine72@gmail.com"))
+    }
+
+    @Test
+    fun brightnessCurveIsMonotonicAndPerceptual() {
+        assertEquals(BrightnessCurve.toSystem(1), BrightnessCurve.toSystem(0))
+        assertEquals(255, BrightnessCurve.toSystem(100))
+        // A 32 % request must not fall to 29 % of the 1..255 scale.
+        val v32 = BrightnessCurve.toSystem(32)
+        assertTrue(v32 in 90..105)
+        assertTrue(BrightnessCurve.toSystem(50) > BrightnessCurve.toSystem(40))
+        assertTrue(BrightnessCurve.toSystem(80) > BrightnessCurve.toSystem(70))
+        for (p in 1..100) assertTrue(BrightnessCurve.toSystem(p) in 1..255)
+    }
+
+    @Test
+    fun routesLocalFileShareToWhatsApp() {
+        val c = call("share resume.pdf to Krishna on WhatsApp")!!
+        assertEquals("share_local_file", c.getString("name"))
+        val a = c.getJSONObject("arguments")
+        assertEquals("resume.pdf", a.getString("file_name"))
+        assertEquals("krishna", a.getString("whatsapp_contact"))
+    }
+
+    @Test
+    fun registryExposesShareLocalFile() {
+        assertNotNull(ToolRegistry.get("share_local_file"))
+    }
+
+    @Test
+    fun brightnessPercentRoundTripsPerceptualCurve() {
+        for (pct in listOf(10, 30, 32, 35, 50, 75, 100)) {
+            val sys = BrightnessCurve.toSystem(pct)
+            assertEquals(pct, BrightnessCurve.toPercent(sys))
+        }
+    }
+
+    @Test
+    fun recorderCategoryStripsAppSuffix() {
+        val c = call("Create category Work in voice recorder")!!
+        assertEquals("control_voice_recorder", c.getString("name"))
+        val a = c.getJSONObject("arguments")
+        assertEquals("create_category", a.getString("action"))
+        assertEquals("work", a.getString("category_name"))
+    }
+
+    @Test
+    fun recorderDeleteExtractsNamedRecording() {
+        val c = call("delete meeting recording in voice recorder")!!
+        assertEquals("control_voice_recorder", c.getString("name"))
+        val a = c.getJSONObject("arguments")
+        assertEquals("delete", a.getString("action"))
+        assertEquals("meeting", a.getString("target_name"))
+    }
+
+    @Test
+    fun filterTabSwitchRoutesToClickText() {
+        val c = call("switch to images")!!
+        assertEquals("click_text", c.getString("name"))
+        assertEquals("Images", c.getJSONObject("arguments").getString("text"))
+    }
+
+    @Test
+    fun driveAccountsFuzzyMatchesSpeechVariants() {
+        assertTrue(DriveAccounts.matches("drew maxin 72", "drewmaxine72@gmail.com"))
+        assertTrue(DriveAccounts.matches("true maxine 72", "drewmaxine72@gmail.com"))
+        assertFalse(DriveAccounts.matches("drewmaxine99", "drewmaxine72@gmail.com"))
+    }
+
+    @Test
+    fun emailSwitchSubsetIncludesAccountTool() {
+        val names = ToolRegistry.subsetFor("switch to drewmaxine72@gmail.com").map { it.name }
+        assertTrue("switch_google_account missing", "switch_google_account" in names)
+    }
 }

@@ -1,0 +1,9 @@
+# Pulled diagnostic logs (may contain screen text; keep local only)
+debug_logs/
+
+# Python virtual environment used for offline tooling
+.venv/
+
+# Local notes and scratch output
+logs/
+*.log

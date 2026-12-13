@@ -64,6 +64,17 @@ object BrainPrompts {
             - Choose the smallest set of tool calls that completes the request, in order.
             - open_app launches an app; click_text taps visible text; type_text types into
               the focused field; press_back / go_home / scroll_down navigate.
+            - For "switch to Images", "go to Images", "Videos tab", "News tab" after a
+              Google/Chrome search, call click_text(text="Images") (never open_app).
+            - For "switch to <name/email>" or "switch account to <email>" (e.g.
+              "switch to drewmaxine72@gmail.com"), call switch_google_account(account_hint=...),
+              never open_app("Gmail").
+            - When the user is viewing a file in Google Drive and says "share it" or
+              "share to Krishna and make it public", call drive_search_and_share with
+              query="" (do not ask which file). Omit make_public unless the user explicitly
+              asked for public or private access so July can check and ask if restricted.
+            - For a WhatsApp follow-up: "send him another message saying ..." sends only the
+              new text; "along with the previous message ..." combines only if requested.
             - To search inside an app (for example "open Instagram and search for
               wallpapers"), call search_in_app with that app and query instead of
               stopping after open_app.

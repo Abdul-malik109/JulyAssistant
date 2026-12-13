@@ -56,6 +56,13 @@ object LocalCommands {
         RegexOption.IGNORE_CASE
     )
 
+    /** "save debug log" / "dump screen log" — 0-token diagnostic export. */
+    private val SAVE_DEBUG = Regex(
+        "\\b(?:save|dump|export|capture|copy)\\b.*\\b(?:debug|diagnostic|screen)\\s*(?:log|report)\\b|" +
+            "\\b(?:debug|diagnostic|screen)\\s*(?:log|report)\\b.*\\b(?:save|dump|export|capture|copy)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Short phrases that stop the current reply but keep July listening. */
     private val INTERRUPT = Regex(
         "^\\s*(?:stop|stop talking|stop speaking|be quiet|quiet|silence|cancel|" +
@@ -88,6 +95,12 @@ object LocalCommands {
     /** Explicit "play <something>" requests that should reach a music app. */
     private val PLAY_QUERY = Regex(
         "^\\s*(?:please\\s+)?(?:play|put on|start playing)\\s+(.+?)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "play my playlist", "play the gym playlist", "play songs from Road Trip". */
+    private val PLAY_PLAYLIST = Regex(
+        "\\bplay\\b.*\\bplaylists?\\b|\\bplay\\b.*\\bfrom\\b.*\\bplaylist\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -126,8 +139,23 @@ object LocalCommands {
             "\\b(?:my|saved)\\s+recordings?\\b",
         RegexOption.IGNORE_CASE
     )
+    private val SHARE_LOCAL_FILE = Regex(
+        "\\b(?:share|forward)\\b.+\\b(?:to|with)\\b.+\\b(?:on|via|through)?\\s*whatsapp\\b",
+        RegexOption.IGNORE_CASE
+    )
     private val RECORDER_DELETE = Regex(
         "\\b(?:delete|remove|erase|trash)\\b.*\\b(?:record(?:ing)?|recordings?|voice\\s*notes?|voice\\s*memos?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_DELETE_ALL = Regex(
+        "\\b(?:delete|remove|erase|clear|trash)\\b\\s+(?:all|every)\\b.*" +
+            "\\b(?:record(?:ing)?|recordings?|voice\\s*notes?|voice\\s*memos?)\\b|" +
+            "\\b(?:delete|clear|remove)\\s+(?:all|every)\\s+recordings?\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_CATEGORY = Regex(
+        "\\b(?:create|make|add|new|select|show|open|switch\\s+to)\\b.*\\bcategor(?:y|ies)\\b|" +
+            "\\bcategor(?:y|ies)\\b.*\\b(?:create|make|add|new|select|show|open)\\b",
         RegexOption.IGNORE_CASE
     )
     private val RECORDER_FAVORITE = Regex(
@@ -155,6 +183,14 @@ object LocalCommands {
         "\\b(youtube\\s*music|youtube|spotify|echo\\s*music|echo|" +
             "jio\\s*saavn|jiosaavn|gaana|wynk|amazon\\s*music|apple\\s*music|" +
             "google\\s*play\\s*music|music)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "show me where the share button is", "point to settings". */
+    private val HIGHLIGHT_TARGET = Regex(
+        "^\\s*(?:please\\s+)?(?:show\\s+me\\s+where|point\\s+(?:me\\s+)?to|" +
+            "where\\s+is|highlight|circle)\\s+(?:the\\s+)?(.+?)" +
+            "(?:\\s+(?:is|on\\s+the\\s+screen|here))?\\s*[.!?]?\\s*$",
         RegexOption.IGNORE_CASE
     )
 
@@ -252,6 +288,12 @@ object LocalCommands {
         "\\b(read\\s+(?:the\\s+|this\\s+)?screen|what(?:'s| is)\\s+on\\s+(?:my|the)\\s+screen)\\b",
         RegexOption.IGNORE_CASE
     )
+    private val FILTER_TAB_SWITCH = Regex(
+        "^\\s*(?:please\\s+)?(?:switch\\s+to|go\\s+to|show(?:\\s+me)?|open\\s+the)\\s+" +
+            "(images|videos|news|shopping|books|maps)\\s*(?:tab|section|results|page)?\\s*[.!]?$|" +
+            "^\\s*(images|videos|news|shopping)\\s+(?:tab|section|results)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
 
     private val OPEN_APP = Regex(
         "^\\s*(?:please\\s+)?(?:open|launch|start|run)\\s+(.+?)\\s*[.!]?$",
@@ -280,6 +322,7 @@ object LocalCommands {
         val clean = text.lowercase().trim()
         if (clean.isEmpty()) return null
         return when {
+            SAVE_DEBUG.containsMatchIn(clean) -> response("save_debug_log", JSONObject())
             DISMISS_TIMER.containsMatchIn(clean) -> response("dismiss_timer", JSONObject())
             DELETE_ALARM.containsMatchIn(clean) && !SET_ALARM.containsMatchIn(clean) ->
                 deleteAlarm(clean)
@@ -291,6 +334,11 @@ object LocalCommands {
             RECORDER_PLAY.containsMatchIn(clean) -> recorder("play_recent", clean)
             RECORDER_SAVE.containsMatchIn(clean) -> recorder("save", clean)
             RECORDER_LIST.containsMatchIn(clean) -> recorder("list", clean)
+            RECORDER_DELETE_ALL.containsMatchIn(clean) -> response(
+                "control_voice_recorder",
+                JSONObject().put("action", "delete_all").put("delete_all", true)
+            )
+            RECORDER_CATEGORY.containsMatchIn(clean) -> recorderCategory(clean)
             RECORDER_DELETE.containsMatchIn(clean) -> recorder("delete", clean)
             RECORDER_FAVORITE.containsMatchIn(clean) -> recorder("favorite", clean)
             RECORDER_PAUSE.containsMatchIn(clean) -> response(
@@ -303,8 +351,10 @@ object LocalCommands {
                 "control_voice_recorder", JSONObject().put("action", "start")
             )
             clearRecentApp(clean) != null -> clearRecentApp(clean)!!
+            shareLocalFile(clean) != null -> shareLocalFile(clean)!!
             quickControl(clean) != null -> quickControl(clean)!!
             volume(clean) != null -> volume(clean)
+            playlist(clean) != null -> playlist(clean)!!
             playMusic(clean) != null -> playMusic(clean)
             media(clean) != null -> media(clean)
             GO_HOME.matches(clean) -> response("go_home", JSONObject())
@@ -316,6 +366,8 @@ object LocalCommands {
                 "read_notifications", JSONObject().put("count", 3)
             )
             READ_SCREEN.containsMatchIn(clean) -> response("read_screen", JSONObject())
+            highlight(clean) != null -> highlight(clean)!!
+            filterTab(clean) != null -> filterTab(clean)
             call(clean) != null -> call(clean)
             system(clean) != null -> system(clean)
             openApp(clean) != null -> openApp(clean)
@@ -326,24 +378,99 @@ object LocalCommands {
     /** Builds a recorder action, carrying an optional save name or target title. */
     private fun recorder(action: String, text: String): JSONObject {
         val args = JSONObject().put("action", action)
+        val appTail = Regex(
+            "\\s+(?:in|on|from|inside)\\s+(?:the\\s+)?(?:voice\\s+)?recorder\\b.*$",
+            RegexOption.IGNORE_CASE
+        )
         if (action == "save") {
             Regex("\\bas\\s+(.+?)\\s*$", RegexOption.IGNORE_CASE)
-                .find(text)?.groupValues?.get(1)?.trim()?.trim('"', '\'', '.', ',')
+                .find(text)?.groupValues?.get(1)
+                ?.replace(appTail, "")
+                ?.trim()?.trim('"', '\'', '.', ',')
                 ?.takeIf { it.isNotEmpty() && it.length <= 60 }
                 ?.let { args.put("file_name", it) }
         } else if (action == "delete" || action == "favorite") {
-            Regex(
+            val raw = Regex(
                 "\\b(?:delete|remove|erase|trash|favorite|favourite|star|bookmark)\\s+" +
                     "(?:the\\s+)?(?:recording\\s+)?(?:called\\s+|named\\s+)?(.+?)\\s*$",
                 RegexOption.IGNORE_CASE
-            ).find(text)?.groupValues?.get(1)?.trim()?.trim('"', '\'', '.', ',')
-                ?.takeIf { it.isNotEmpty() && it.length <= 60 && !it.contains("recording") }
-                ?.let { args.put("target_name", it) }
+            ).find(text)?.groupValues?.get(1).orEmpty()
+                .replace(appTail, "")
+                .replace(Regex("\\b(?:the\\s+)?(?:recordings?|voice\\s*notes?|voice\\s*memos?)\\b", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', '"', '\'', '.', ',')
+            if (raw.isNotEmpty() && raw.length <= 60 && raw.lowercase() !in setOf("this", "it", "the", "my", "last", "latest", "recent")) {
+                args.put("target_name", raw)
+            }
         }
         return response("control_voice_recorder", args)
     }
 
-    /** Builds a multi-app recents close, or a clear-all when no app is named. */
+    /** "show me where the share button is" → highlight without clicking. */
+    private fun highlight(text: String): JSONObject? {
+        val target = HIGHLIGHT_TARGET.find(text)?.groupValues?.get(1)
+            ?.trim()?.trim('"', '\'', '.', ',', ' ')
+            ?.takeIf { it.isNotEmpty() && it.length <= 60 }
+            ?: return null
+        return response("highlight_on_screen", JSONObject().put("target", target))
+    }
+
+    private fun filterTab(text: String): JSONObject? {
+        val m = FILTER_TAB_SWITCH.find(text) ?: return null
+        val tab = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
+        if (tab.isEmpty()) return null
+        val label = tab.replaceFirstChar { it.uppercase() }
+        return response("click_text", JSONObject().put("text", label))
+    }
+
+    /** Builds a share-local-file request for the File Manager -> WhatsApp flow. */
+    private fun shareLocalFile(text: String): JSONObject? {
+        if (!SHARE_LOCAL_FILE.containsMatchIn(text)) return null
+        val file = Regex(
+            "\\b(?:share|forward)\\s+(?:the\\s+)?(?:file\\s+)?(.+?)\\s+(?:to|with)\\b",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)?.trim()?.trim('"', '\'', ',', '.')
+        val contact = Regex(
+            "\\b(?:to|with)\\s+(.+?)\\s+(?:on|via|through)\\s+whatsapp\\b",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)?.trim()?.trim('"', '\'', ',', '.')
+        if (file.isNullOrBlank() || contact.isNullOrBlank()) return null
+        // Only treat it as a local file when the name looks like a filename.
+        if (!file.contains('.') && !file.contains("file", ignoreCase = true)) return null
+        return response(
+            "share_local_file",
+            JSONObject().put("file_name", file).put("whatsapp_contact", contact)
+        )
+    }
+
+    /** Builds a create/select recorder-category request. */
+    private fun recorderCategory(text: String): JSONObject {
+        val create = Regex("\\b(?:create|make|add|new)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(text)
+        val appTail = Regex(
+            "\\s+(?:in|on|for|inside)\\s+(?:the\\s+)?(?:voice\\s+)?recorder\\b.*$",
+            RegexOption.IGNORE_CASE
+        )
+        val rawName = Regex(
+            "\\bcategor(?:y|ies)\\s+(?:called\\s+|named\\s+)?(.+?)\\s*$",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)
+            ?: Regex(
+                "\\b(?:create|make|add|new|select|show|open|switch\\s+to)\\s+(?:a\\s+|the\\s+)?" +
+                    "(.+?)\\s+categor(?:y|ies)\\b",
+                RegexOption.IGNORE_CASE
+            ).find(text)?.groupValues?.get(1)
+        val name = rawName
+            ?.replace(appTail, "")
+            ?.trim()
+            ?.trim('"', '\'', '.', ',')
+        val args = JSONObject().put(
+            "action",
+            if (create) "create_category" else "select_category"
+        )
+        if (!name.isNullOrBlank()) args.put("category_name", name)
+        return response("control_voice_recorder", args)
+    }
     private fun clearRecentApp(text: String): JSONObject? {
         val names = RecentApps.parse(text) ?: return null
         val args = JSONObject()
@@ -400,6 +527,67 @@ object LocalCommands {
             "set_volume",
             JSONObject().put("level", level).put("stream", stream)
         )
+    }
+
+    private fun playlist(text: String): JSONObject? {
+        if (!PLAY_PLAYLIST.containsMatchIn(text)) return null
+        var app: String? = null
+        var body = text
+        val appMatch = Regex(
+            "\\s+(?:in|on)\\s+([a-z0-9 .]+)$",
+            RegexOption.IGNORE_CASE
+        ).find(body)
+        if (appMatch != null) {
+            val candidate = appMatch.groupValues[1].trim()
+            if (MUSIC_APPS.containsMatchIn(candidate) && candidate.length <= 30) {
+                app = candidate
+                body = body.substring(0, appMatch.range.first).trim()
+            }
+        }
+        val name = Regex(
+            "\\bplaylist\\s+(?:called\\s+|named\\s+)?(.+?)\\s*$",
+            RegexOption.IGNORE_CASE
+        ).find(body)?.groupValues?.get(1)?.trim()
+            ?.trim('"', '\'', '.', ',', ' ')
+            ?: Regex(
+                "\\b(?:play|put\\s+on)\\s+(?:my\\s+|the\\s+)?(.+?)\\s+playlist\\b",
+                RegexOption.IGNORE_CASE
+            ).find(body)?.groupValues?.get(1)?.trim()
+                ?.trim('"', '\'', '.', ',', ' ')
+            ?: Regex(
+                "\\bfrom\\s+(?:my\\s+|the\\s+)?(.+?)\\s+playlist\\b",
+                RegexOption.IGNORE_CASE
+            ).find(body)?.groupValues?.get(1)?.trim()
+                ?.trim('"', '\'', '.', ',', ' ')
+        val cleaned = cleanPlaylistName(name)
+        val args = JSONObject().put("playlist", true).put("query", "playlist")
+        if (!cleaned.isNullOrBlank()) args.put("playlist_name", cleaned)
+        if (!app.isNullOrBlank()) args.put("app", app)
+        return response("play_music", args)
+    }
+
+    /**
+     * "songs from my playlist" carries no real name; "songs from Road Trip
+     * playlist" does. Strip filler so July asks instead of demanding a
+     * playlist literally called "songs from my".
+     */
+    private fun cleanPlaylistName(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var name = raw.trim().trim('"', '\'', ',', '.', ' ')
+        name = name.replace(
+            Regex("^(?:songs?|music|tracks?|audio|all|some)\\s+(?:from\\s+)?", RegexOption.IGNORE_CASE),
+            ""
+        )
+        name = name.replace(
+            Regex("\\s+(?:from\\s+)?(?:my|the|songs|music)$", RegexOption.IGNORE_CASE),
+            ""
+        )
+        name = name.trim().trim('"', '\'', ',', '.', ' ')
+        val generic = setOf(
+            "my", "the", "songs", "song", "music", "all", "playlist", "playlists",
+            "songs from my", "songs from the", "songs from"
+        )
+        return name.takeIf { it.length >= 2 && it.lowercase() !in generic }
     }
 
     private fun playMusic(text: String): JSONObject? {

@@ -72,6 +72,10 @@ data class Settings(
     /** App used when "play <song>" does not name an app. */
     val defaultMusicApp: String = "Echo Music",
 
+    /** Saved floating status pill position (-1 means use the default corner). */
+    val pillX: Int = -1,
+    val pillY: Int = -1,
+
     // ---- TypeSafe Jev visual / decision co-processor ----
     /** Master switch for all Jev workflows; a missing key also disables them. */
     val jevEnabled: Boolean = true,
@@ -165,6 +169,8 @@ object AppSettings {
             ttsVoice = p.getString("tts_voice", "nova") ?: "nova",
             defaultMusicApp = p.getString("default_music_app", "Echo Music")
                 ?: "Echo Music",
+            pillX = p.getInt("pill_x", -1),
+            pillY = p.getInt("pill_y", -1),
             jevEnabled = p.getBoolean("jev_enabled", true),
             jevSafetyGate = p.getBoolean("jev_safety_gate", true)
         )
@@ -212,6 +218,8 @@ object AppSettings {
             .putString("tts_model", next.ttsModel)
             .putString("tts_voice", next.ttsVoice)
             .putString("default_music_app", next.defaultMusicApp)
+            .putInt("pill_x", next.pillX)
+            .putInt("pill_y", next.pillY)
             .putBoolean("jev_enabled", next.jevEnabled)
             .putBoolean("jev_safety_gate", next.jevSafetyGate)
             .apply()

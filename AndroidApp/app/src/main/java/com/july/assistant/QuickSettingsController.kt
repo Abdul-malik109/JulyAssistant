@@ -3,6 +3,7 @@ package com.july.assistant
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.LocationManager
@@ -12,6 +13,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import java.util.Locale
 
@@ -43,7 +45,7 @@ class QuickSettingsController(private val context: Context) {
     // ------------------------------------------------------------------ Wi-Fi
 
     fun wifi(action: String, networkName: String? = null): Outcome {
-        return when (action.lowercase(Locale.US)) {
+        val out = when (action.lowercase(Locale.US)) {
             "status" -> wifiStatus()
             "on", "enable" -> setWifi(true)
             "off", "disable" -> setWifi(false)
@@ -51,6 +53,11 @@ class QuickSettingsController(private val context: Context) {
             "disconnect" -> disconnectWifi()
             else -> Outcome(false, "I can turn Wi-Fi on or off, check it, connect or disconnect, sir.")
         }
+        DiagnosticLogger.action(
+            DiagnosticLogger.current, "wifi_control",
+            target = "wifi $action", matched = out.ok, reason = out.message
+        )
+        return out
     }
 
     private fun wifiStatus(): Outcome {
@@ -80,9 +87,7 @@ class QuickSettingsController(private val context: Context) {
         }
         Thread.sleep(800)
         service.waitForScreenSettle(2_500)
-        val flipped = listOf("Wi-Fi", "Use Wi-Fi", "Wi‑Fi").any {
-            service.toggleSettingSwitchBlocking(it, on, tries = 4)
-        }
+        val flipped = service.toggleSettingsSwitch(listOf("Use Wi-Fi", "Wi-Fi", "Wi‑Fi"), on)
         Thread.sleep(800)
         // Only claim success when WifiManager agrees (or the switch is gone but
         // the switch itself verified the new state).
@@ -127,9 +132,7 @@ class QuickSettingsController(private val context: Context) {
 
         // Make sure Wi-Fi is on before scanning the list.
         if (wifi?.isWifiEnabled != true) {
-            listOf("Wi-Fi", "Use Wi-Fi", "Wi‑Fi").any {
-                service.toggleSettingSwitchBlocking(it, true, tries = 4)
-            }
+            service.toggleSettingsSwitch(listOf("Use Wi-Fi", "Wi-Fi", "Wi‑Fi"), true)
             Thread.sleep(2_500)
         }
 
@@ -173,7 +176,7 @@ class QuickSettingsController(private val context: Context) {
         password: String? = null,
         maxConnections: Int? = null
     ): Outcome {
-        return when (action.lowercase(Locale.US)) {
+        val out = when (action.lowercase(Locale.US)) {
             "on", "enable" -> setHotspot(true)
             "off", "disable" -> setHotspot(false)
             "set_password" -> setHotspotPassword(password.orEmpty())
@@ -181,6 +184,11 @@ class QuickSettingsController(private val context: Context) {
             "configure", "open", "status" -> openHotspotSettings()
             else -> Outcome(false, "I can turn the hotspot on or off, change its password or set a device limit, sir.")
         }
+        DiagnosticLogger.action(
+            DiagnosticLogger.current, "hotspot_control",
+            target = "hotspot $action", matched = out.ok, reason = out.message
+        )
+        return out
     }
 
     private fun openHotspotSettings(): Outcome {
@@ -207,9 +215,7 @@ class QuickSettingsController(private val context: Context) {
         val service = svc ?: return Outcome(false, "Turn on the accessibility service first, sir.")
         val open = openHotspotSettings()
         if (!open.ok) return open
-        val tweaked = HOTSPOT_LABELS.any {
-            service.toggleSettingSwitchBlocking(it, on, tries = 4)
-        }
+        val tweaked = service.toggleSettingsSwitch(HOTSPOT_LABELS, on)
         return if (tweaked) Outcome(true, "Hotspot ${if (on) "on" else "off"}, sir.")
         else Outcome(false, "I couldn't reach the hotspot switch, sir.")
     }
@@ -224,7 +230,8 @@ class QuickSettingsController(private val context: Context) {
         if (!open.ok) return open
 
         val openedEditor = listOf(
-            "Hotspot password", "Password", "Configure hotspot", "Hotspot configuration", "Configure"
+            "Hotspot password", "Set up portable hotspot", "Configure hotspot",
+            "Hotspot configuration", "Password", "Configure"
         ).any { service.clickOnTextBlocking(it, maxScrolls = 2, allowRisky = true) }
         if (!openedEditor) return Outcome(false, "I couldn't open the hotspot configuration, sir.")
         Thread.sleep(900)
@@ -239,14 +246,9 @@ class QuickSettingsController(private val context: Context) {
         if (decision.risk != Risk.AUTO) {
             return Outcome(false, decision.reason.ifBlank { "Please set the hotspot password on screen, sir." })
         }
-        if (!service.setFocusedFieldTextBlocking(pwd, allowPasswordField = true)) {
-            return Outcome(false, "I couldn't type the new hotspot password, sir.")
+        if (!service.setHotspotPasswordBlocking(pwd)) {
+            return Outcome(false, "I couldn't save the new hotspot password, sir.")
         }
-        for (label in listOf("Save", "SAVE", "OK", "Done")) {
-            if (service.clickOnTextBlocking(label, maxScrolls = 0, allowRisky = true)) break
-        }
-        service.clickDescriptionBlocking("Save", tries = 2)
-        service.clickDescriptionBlocking("check", tries = 2)
         return Outcome(true, "Hotspot password changed, sir.")
     }
 
@@ -396,6 +398,19 @@ class QuickSettingsController(private val context: Context) {
     // ------------------------------------------------------------------ brightness
 
     fun brightness(levelPercent: Int? = null, delta: String? = null, auto: Boolean? = null): Outcome {
+        val out = brightnessInternal(levelPercent, delta, auto)
+        DiagnosticLogger.action(
+            DiagnosticLogger.current, "brightness_control",
+            target = "brightness", matched = out.ok, reason = out.message
+        )
+        return out
+    }
+
+    private fun brightnessInternal(
+        levelPercent: Int? = null,
+        delta: String? = null,
+        auto: Boolean? = null
+    ): Outcome {
         val canWrite = AndroidSettings.System.canWrite(context)
         if (auto != null) {
             if (!canWrite) return brightnessTierB(null, null, auto)
@@ -438,7 +453,7 @@ class QuickSettingsController(private val context: Context) {
                 "max", "full" -> 255
                 else -> return Outcome(false, "Say up, down, min or max, sir.")
             }
-            levelPercent != null -> (255 * levelPercent / 100f).toInt()
+            levelPercent != null -> BrightnessCurve.toSystem(levelPercent)
             else -> current
         }.coerceIn(0, 255)
 
@@ -466,7 +481,8 @@ class QuickSettingsController(private val context: Context) {
             ) <= 5
         }.getOrDefault(false)
         return if (ok && applied) {
-            Outcome(true, "Brightness set to ${target * 100 / 255} percent, sir.")
+            val reported = levelPercent?.coerceIn(0, 100) ?: BrightnessCurve.toPercent(target)
+            Outcome(true, "Brightness set to $reported percent, sir.")
         } else {
             brightnessTierB(target, levelPercent, null)
         }
@@ -500,33 +516,45 @@ class QuickSettingsController(private val context: Context) {
 
     fun openQrScanner(): Outcome {
         val direct = listOf(
-            Intent("com.google.android.gms.mlkit.docscan.ui.DocumentScanningActivity"),
-            Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")),
-            Intent(Intent.ACTION_VIEW, Uri.parse("google://lens"))
+            Intent("com.google.android.gms.mlkit.docscan.ui.DocumentScanningActivity")
         )
         for (intent in direct) {
             if (launch(intent)) return Outcome(true, "Opening the QR scanner, sir.")
         }
 
         val scannerPackages = listOf(
-            "com.miui.scanner", "com.coloros.ocrscanner", "com.oppo.ocrscanner",
-            "com.sec.android.app.camera", "com.google.android.apps.lens",
-            "com.google.android.googlequicksearchbox"
+            "com.miui.scanner", "com.xiaomi.scanner",
+            "com.coloros.ocrscanner", "com.oppo.ocrscanner"
         )
         for (pkg in scannerPackages) {
             val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: continue
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (launch(intent)) return Outcome(true, "Opening the scanner, sir.")
+            if (launch(intent)) return Outcome(true, "Opening the QR scanner, sir.")
         }
 
-        val service = svc ?: return Outcome(false, "I couldn't find a QR scanner on this phone, sir.")
-        val ok = service.quickSettingsTileBlocking(
-            listOf("Scan QR", "QR scanner", "QR code", "Scan QR code"),
-            targetOn = null,
-            pages = 3
+        val service = svc
+        if (service != null && service.quickSettingsTileBlocking(
+                listOf("Scan QR code", "QR code scanner", "Scan QR", "QR scanner", "QR code"),
+                targetOn = null,
+                pages = 3,
+                dismissAfter = false
+            )
+        ) {
+            return Outcome(true, "Opening the QR scanner, sir.")
+        }
+
+        val fallbackIntents = listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")),
+            Intent(Intent.ACTION_VIEW, Uri.parse("google://lens"))
         )
-        return if (ok) Outcome(true, "Opening the QR scanner, sir.")
-        else Outcome(false, "I couldn't find a QR scanner on this phone, sir.")
+        for (intent in fallbackIntents) {
+            if (launch(intent)) return Outcome(true, "Opening the QR scanner, sir.")
+        }
+        val lens = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.lens")
+        if (lens != null && launch(lens)) {
+            return Outcome(true, "Opening the QR scanner, sir.")
+        }
+        return Outcome(false, "I couldn't find a QR scanner on this phone, sir.")
     }
 
     // ------------------------------------------------------------------ tiles
@@ -546,9 +574,10 @@ class QuickSettingsController(private val context: Context) {
             "screen_timeout", "timeout" -> screenTimeout(value)
             "location", "gps" -> settingsTile(
                 AndroidSettings.ACTION_LOCATION_SOURCE_SETTINGS,
-                listOf("Use location", "Location"),
-                listOf("Location"),
-                targetOn, state, key
+                listOf("Use location", "Location access", "Access my location", "Location"),
+                listOf("Location", "GPS"),
+                targetOn, state, key,
+                readState = { isLocationEnabled() }
             )
             "bluetooth" -> settingsTile(
                 AndroidSettings.ACTION_BLUETOOTH_SETTINGS,
@@ -566,20 +595,17 @@ class QuickSettingsController(private val context: Context) {
                 AndroidSettings.ACTION_AIRPLANE_MODE_SETTINGS,
                 listOf("Airplane mode", "Airplane Mode"),
                 listOf("Airplane mode", "Airplane"),
-                targetOn, state, key
+                targetOn, state, key,
+                readState = { isAirplaneModeEnabled() }
             )
             "battery_saver", "power_saving", "battery" -> settingsTile(
                 AndroidSettings.ACTION_BATTERY_SAVER_SETTINGS,
-                listOf("Battery Saver", "Battery saver", "Power saving", "Power saving mode"),
-                listOf("Battery Saver", "Battery saver"),
-                targetOn, state, key
+                listOf("Use Battery Saver", "Battery Saver", "Battery saver", "Power saving", "Power saving mode"),
+                listOf("Battery Saver", "Battery saver", "Power saving"),
+                targetOn, state, key,
+                readState = { isBatterySaverEnabled() }
             )
-            "dark_mode", "dark_theme", "dark" -> settingsTile(
-                AndroidSettings.ACTION_DISPLAY_SETTINGS,
-                listOf("Dark theme", "Dark mode", "Dark Theme"),
-                listOf("Dark theme", "Dark mode"),
-                targetOn, state, key
-            )
+            "dark_mode", "dark_theme", "dark" -> toggleDarkMode(targetOn, state)
             "night_light", "eye_comfort", "blue_light" -> settingsTile(
                 AndroidSettings.ACTION_NIGHT_DISPLAY_SETTINGS,
                 listOf("Night Light", "Night light", "Eye comfort shield", "Eye comfort"),
@@ -598,13 +624,99 @@ class QuickSettingsController(private val context: Context) {
         }
     }
 
+    private fun isLocationEnabled(): Boolean? {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        return if (Build.VERSION.SDK_INT >= 28) {
+            runCatching { lm.isLocationEnabled }.getOrNull()
+        } else {
+            runCatching {
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }.getOrNull()
+        }
+    }
+
+    private fun isBatterySaverEnabled(): Boolean? {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return null
+        return runCatching { pm.isPowerSaveMode }.getOrNull()
+    }
+
+    private fun isDarkModeEnabled(): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun isAirplaneModeEnabled(): Boolean = runCatching {
+        AndroidSettings.Global.getInt(
+            context.contentResolver,
+            AndroidSettings.Global.AIRPLANE_MODE_ON,
+            0
+        ) != 0
+    }.getOrDefault(false)
+
+    private fun toggleDarkMode(targetOn: Boolean?, rawState: String): Outcome {
+        val readable = SpokenLabels.tile("dark_mode")
+        val service = svc ?: return Outcome(false, "Turn on the accessibility service first, sir.")
+        if (rawState.equals("open", true)) {
+            return if (service.openSettings(AndroidSettings.ACTION_DISPLAY_SETTINGS)) {
+                Outcome(true, "Opening $readable settings, sir.")
+            } else {
+                Outcome(false, "I couldn't open $readable settings, sir.")
+            }
+        }
+        val desired = targetOn ?: !isDarkModeEnabled()
+        if (targetOn != null && isDarkModeEnabled() == desired) {
+            return Outcome(true, "$readable is already ${if (desired) "on" else "off"}, sir.")
+        }
+        if (service.openSettings(AndroidSettings.ACTION_DISPLAY_SETTINGS)) {
+            Thread.sleep(800)
+            service.waitForScreenSettle(2_500)
+            var switched = service.toggleSettingsSwitch(
+                listOf("Dark theme", "Dark mode", "Dark Theme", "Dark Mode"),
+                desired
+            )
+            if (!switched) {
+                // Many OEM Display Settings show side-by-side "Light mode" / "Dark mode" cards.
+                val modeLabels = if (desired) {
+                    listOf("Dark mode", "Dark theme", "Dark")
+                } else {
+                    listOf("Light mode", "Light theme", "Light")
+                }
+                switched = modeLabels.any {
+                    service.clickOnTextBlocking(it, maxScrolls = 1, allowRisky = true)
+                }
+            }
+            if (switched) {
+                Thread.sleep(600)
+                if (isDarkModeEnabled() == desired) {
+                    service.pressBack()
+                    return Outcome(true, "$readable ${if (desired) "on" else "off"}, sir.")
+                }
+            }
+        }
+        val qsOk = service.quickSettingsTileBlocking(
+            listOf("Dark theme", "Dark mode", "Dark Theme"),
+            targetOn = desired,
+            pages = 3
+        )
+        Thread.sleep(500)
+        if (isDarkModeEnabled() == desired) {
+            return Outcome(true, "$readable ${if (desired) "on" else "off"}, sir.")
+        }
+        return if (qsOk && targetOn == null) {
+            Outcome(true, "Toggled $readable, sir.")
+        } else {
+            Outcome(false, "I couldn't switch $readable ${if (desired) "on" else "off"}, sir.")
+        }
+    }
+
     private fun settingsTile(
         action: String,
         settingLabels: List<String>,
         qsLabels: List<String>,
         targetOn: Boolean?,
         rawState: String,
-        tile: String
+        tile: String,
+        readState: (() -> Boolean?)? = null
     ): Outcome {
         val readable = SpokenLabels.tile(tile)
         val service = svc ?: return Outcome(false, "Turn on the accessibility service first, sir.")
@@ -612,32 +724,46 @@ class QuickSettingsController(private val context: Context) {
             return if (service.openSettings(action)) Outcome(true, "Opening $readable settings, sir.")
             else Outcome(false, "I couldn't open $readable settings, sir.")
         }
+        if (targetOn != null && readState != null && readState() == targetOn) {
+            return Outcome(true, "$readable is already ${if (targetOn) "on" else "off"}, sir.")
+        }
         if (service.openSettings(action)) {
             Thread.sleep(800)
             service.waitForScreenSettle(2_500)
             if (targetOn == null) {
                 // "toggle" has no known target: use the Quick Settings tile.
-                return qsToggle(service, qsLabels, tile)
+                return qsToggle(service, qsLabels, tile, null, readState)
             }
-            val flipped = settingLabels.any {
-                service.toggleSettingSwitchBlocking(it, targetOn, tries = 3)
-            }
-            if (flipped) {
-                // Display settings toggle, then leave so the home screen returns.
-                if (action == AndroidSettings.ACTION_DISPLAY_SETTINGS) service.pressBack()
+            val flipped = service.toggleSettingsSwitch(settingLabels, targetOn)
+            Thread.sleep(500)
+            val actual = readState?.invoke()
+            if (actual == targetOn || (actual == null && flipped)) {
                 return Outcome(true, "$readable ${if (targetOn) "on" else "off"}, sir.")
             }
         }
-        return qsToggle(service, qsLabels, tile)
+        return qsToggle(service, qsLabels, tile, targetOn, readState)
     }
 
     private fun qsToggle(
         service: JulyAccessibilityService,
         labels: List<String>,
-        tile: String
+        tile: String,
+        targetOn: Boolean? = null,
+        readState: (() -> Boolean?)? = null
     ): Outcome {
         val readable = SpokenLabels.tile(tile)
-        val ok = service.quickSettingsTileBlocking(labels, targetOn = null, pages = 3)
+        val ok = service.quickSettingsTileBlocking(labels, targetOn = targetOn, pages = 3)
+        Thread.sleep(450)
+        val actual = readState?.invoke()
+        if (targetOn != null) {
+            if (actual == targetOn) {
+                return Outcome(true, "$readable ${if (targetOn) "on" else "off"}, sir.")
+            }
+            if (actual == null && ok) {
+                return Outcome(true, "$readable ${if (targetOn) "on" else "off"}, sir.")
+            }
+            return Outcome(false, "I couldn't turn $readable ${if (targetOn) "on" else "off"}, sir.")
+        }
         return if (ok) Outcome(true, "Toggled $readable, sir.")
         else Outcome(false, "I couldn't find the $readable tile, sir.")
     }

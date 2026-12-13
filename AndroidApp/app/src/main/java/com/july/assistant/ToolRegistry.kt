@@ -54,6 +54,13 @@ object ToolRegistry {
             properties = arrayOf("text" to prop("string", "Exact text to tap"))
         ),
         tool(
+            "highlight_on_screen",
+            "Show the user where an element is on screen without tapping it. " +
+                "Use for \"where is X\" or \"show me X\".",
+            required = listOf("target"),
+            properties = arrayOf("target" to prop("string", "Text/description of the element to circle"))
+        ),
+        tool(
             "type_text",
             "Type text into the currently focused text field on the current screen.",
             required = listOf("text"),
@@ -326,6 +333,12 @@ object ToolRegistry {
             properties = emptyArray()
         ),
         tool(
+            "save_debug_log",
+            "Save a manual diagnostic snapshot of the current screen (interactive UI tree, " +
+                "foreground app, and recent command trace) to the local logs folder for debugging.",
+            properties = emptyArray()
+        ),
+        tool(
             "dismiss_timer",
             "Dismiss, cancel or stop the currently ringing timer or alarm.",
             properties = emptyArray()
@@ -343,26 +356,40 @@ object ToolRegistry {
             "control_voice_recorder",
             "Control the phone's Voice Recorder app. July pauses its own microphone while an " +
                 "external recording runs and resumes afterwards. Actions: start, pause, resume, " +
-                "stop, save, list, play_recent, delete, favorite. Use play_recent for 'play my " +
-                "last recording' (never a music app).",
+                "stop, save, list, play_recent, delete, delete_all, favorite, create_category, " +
+                "select_category. Use play_recent for 'play my last recording' (never a music app).",
             required = listOf("action"),
             properties = arrayOf(
                 "action" to prop(
                     "string",
-                    "start, pause, resume, stop, save, list, play_recent, delete or favorite"
+                    "start, pause, resume, stop, save, list, play_recent, delete, delete_all, " +
+                        "favorite, create_category or select_category"
                 ),
                 "file_name" to prop("string", "Optional name to save the recording as"),
-                "target_name" to prop("string", "Optional recording title for delete or favorite")
+                "target_name" to prop(
+                    "string",
+                    "Optional recording title for delete or favorite"
+                ),
+                "category_name" to prop(
+                    "string",
+                    "Category name for create_category or select_category"
+                ),
+                "delete_all" to prop(
+                    "boolean",
+                    "True to delete every recording in the list"
+                )
             )
         ),
         tool(
             "play_music",
-            "Play a song, album or artist. When no app is named, uses the configured default " +
-                "music app (Echo Music by default). When an app is named, plays there instead.",
-            required = listOf("query"),
+            "Play a song, album or artist, or a saved playlist. When no app is named, uses the " +
+                "configured default music app (Echo Music by default). For playlists set " +
+                "playlist=true and optionally playlist_name; July never plays an unmatched track.",
             properties = arrayOf(
-                "query" to prop("string", "Song, artist or playlist to play"),
-                "app" to prop("string", "Optional app name, e.g. YouTube, Spotify or Echo Music")
+                "query" to prop("string", "Song, artist or album to play"),
+                "app" to prop("string", "Optional app name, e.g. YouTube, Spotify or Echo Music"),
+                "playlist" to prop("boolean", "True to open the user's playlists"),
+                "playlist_name" to prop("string", "Optional playlist name to open and play")
             )
         ),
         tool(
@@ -376,18 +403,36 @@ object ToolRegistry {
         ),
         tool(
             "drive_search_and_share",
-            "Open the share sheet for a Google Drive file. With a query it searches first; with " +
-                "no query it shares the file or folder currently open in Drive. Can make the file " +
-                "viewable by anyone with the link and send the copied link to a WhatsApp contact. " +
-                "Making a file public always needs the user's spoken confirmation first.",
+            "Share a Google Drive file. With a query it searches Drive first; with an empty " +
+                "query it shares the file or folder currently open in Drive. Omit make_public unless " +
+                "the user explicitly asks for public or private access — when omitted, July checks " +
+                "whether the file is already public and asks if it is still restricted. Can send " +
+                "the copied link to a WhatsApp contact.",
             risk = Risk.AUTO,
             properties = arrayOf(
                 "query" to prop(
                     "string",
                     "File name or search phrase, or empty to share the currently open file"
                 ),
-                "make_public" to prop("boolean", "True to allow anyone with the link"),
+                "make_public" to prop(
+                    "boolean",
+                    "Set only when the user explicitly asks to make public (true) or keep private (false)"
+                ),
                 "whatsapp_contact" to prop("string", "Optional WhatsApp contact to send the link to")
+            )
+        ),
+        tool(
+            "share_local_file",
+            "Share a file stored on the phone (Downloads, Documents, etc.) to a WhatsApp contact. " +
+                "Searches the File Manager for the filename, taps Share, chooses WhatsApp and sends " +
+                "it to the named contact.",
+            required = listOf("file_name", "whatsapp_contact"),
+            properties = arrayOf(
+                "file_name" to prop(
+                    "string",
+                    "Name of the local file to share, e.g. resume.pdf"
+                ),
+                "whatsapp_contact" to prop("string", "WhatsApp contact to send the file to")
             )
         ),
         tool(
@@ -476,7 +521,7 @@ object ToolRegistry {
      * has a safe general-purpose fallback. `ask_user` is always present.
      */
     private val BASE = listOf(
-        "ask_user", "open_app", "click_text", "type_text",
+        "ask_user", "open_app", "click_text", "highlight_on_screen", "type_text",
         "press_back", "go_home", "scroll_down", "scroll_up", "read_screen",
         "look_at_screen_or_camera"
     )
@@ -505,9 +550,9 @@ object ToolRegistry {
             RegexOption.IGNORE_CASE
         ) to listOf("control_voice_recorder"),
         Regex(
-            "\\b(drive|google drive|account|share|link|public|upload|document|file)\\b",
+            "\\b(drive|google drive|account|share|link|public|upload|document|file|gmail|email|switch to)\\b|@",
             RegexOption.IGNORE_CASE
-        ) to listOf("switch_google_account", "drive_search_and_share"),
+        ) to listOf("switch_google_account", "drive_search_and_share", "share_local_file"),
         Regex(
             "\\b(alarm|timer|remind|wake|snooze|dismiss|minutes?|seconds?|மணி)\\b",
             RegexOption.IGNORE_CASE

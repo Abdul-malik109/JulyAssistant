@@ -6,9 +6,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
 /**
- * Client for the optional TypeSafe Jev (jev-1.14.0) System One co-processor.
+ * Client for the optional TypeSafe Jev (System One) co-processor.
  *
  * July uses four primitives:
  *  - [Primitive.CHOICE]  pick the best option among candidates (visual or text)
@@ -16,17 +17,33 @@ import java.net.URL
  *  - [Primitive.NOUL]    a binary allow/deny decision
  *  - [Primitive.BOX]     a normalised bounding box for a target control
  *
- * The parser is deliberately tolerant: TypeSafe may wrap the answer in
- * `result`, `data`, `output` or `response`, and may return a label, an index or
- * a confidence under several common key names. Every network call returns null
- * on failure, so July always falls back to local logic when Jev is absent.
+ * The wire format follows the TypeSafe System One API: one request carries a
+ * `state` (text and/or images) plus a `questions` map, and the reply carries an
+ * `answers` map keyed by the same question ids. The 2026 API replaced the
+ * older flat `primitive`/`input` body, which the endpoint rejects with HTTP 400.
+ *
+ * Every network call returns null on failure, so July always falls back to
+ * local logic when Jev is absent or the network is unavailable.
  */
 object JevClient {
 
     const val ENDPOINT = "https://api.typesafe.ai/v1/systemone"
     const val VERSION = "jev-1.14.0"
+    const val MODEL = "jev-latest"
     private const val TAG = "JulyJev"
-    private const val EXP_HEADER = "X-TypeSafe-Experimental"
+    private const val IMAGE_HEADER = "TypeSafe-Danger-Zone-Images"
+
+    /** Jev answers every question under this id in a one-question request. */
+    private const val QUESTION_ID = "answer"
+
+    /** Rubric used to turn a yes/no-ish judgement into a 0..1 score. */
+    private val SCORE_LEVELS = listOf(
+        "Definitely no",
+        "Probably no",
+        "Unclear",
+        "Probably yes",
+        "Definitely yes"
+    )
 
     enum class Primitive(val wire: String) {
         CHOICE("choice"), SCORE("score"), NOUL("noul"), BOX("box")
@@ -70,63 +87,72 @@ object JevClient {
         imageJpeg: ByteArray? = null
     ): ChoiceResult? {
         if (options.isEmpty()) return null
-        val body = JSONObject()
-            .put("primitive", Primitive.CHOICE.wire)
-            .put("input", JSONObject().put("text", input))
-            .put(
-                "options",
-                JSONArray().also { arr -> options.forEach { arr.put(JSONObject().put("label", it)) } }
-            )
-            .put("criteria", criteria)
-        attachImage(body, imageJpeg)
-        val root = post(body, imageJpeg != null) ?: return null
-        return parseChoice(root, options)
+        val optionMap = JSONObject()
+        options.distinct().forEach { option -> optionMap.put(option, option) }
+        val instructions = buildString {
+            append(input)
+            if (criteria.isNotBlank()) append(' ').append(criteria)
+            if (hasImage(imageJpeg)) append(" The image is in `image`.")
+        }
+        val question = JSONObject()
+            .put("type", Primitive.CHOICE.wire)
+            .put("instructions", instructions)
+            .put("criteria", optionMap)
+        val root = ask(question, input.ifBlank { "Choose the best option." }, imageJpeg) ?: return null
+        return parseChoice(answerObject(root), options)
     }
 
     /** Jev Score (0..1) for a yes/no question, optionally about a screenshot. */
     fun score(question: String, imageJpeg: ByteArray? = null): Double? {
-        val body = JSONObject()
-            .put("primitive", Primitive.SCORE.wire)
-            .put("input", JSONObject().put("text", question))
-            .put("criteria", question)
-        attachImage(body, imageJpeg)
-        val root = post(body, imageJpeg != null) ?: return null
-        return parseScore(root)
+        val instructions = buildString {
+            append(question)
+            if (hasImage(imageJpeg)) append(" The image is in `image`.")
+        }
+        val q = JSONObject()
+            .put("type", Primitive.SCORE.wire)
+            .put("instructions", instructions)
+            .put("criteria", JSONArray().also { arr -> SCORE_LEVELS.forEach { arr.put(it) } })
+        val root = ask(q, question.ifBlank { "Score this." }, imageJpeg) ?: return null
+        return parseScoreFromAnswer(answerObject(root), SCORE_LEVELS.size)
     }
 
     /** Jev Noul binary decision. Null means no usable answer. */
     fun noul(question: String, imageJpeg: ByteArray? = null): Boolean? {
-        val body = JSONObject()
-            .put("primitive", Primitive.NOUL.wire)
-            .put("input", JSONObject().put("text", question))
-            .put("question", question)
-        attachImage(body, imageJpeg)
-        val root = post(body, imageJpeg != null) ?: return null
-        return parseNoul(root)
+        val instructions = buildString {
+            append(question)
+            if (hasImage(imageJpeg)) append(" The image is in `image`.")
+        }
+        val q = JSONObject()
+            .put("type", Primitive.NOUL.wire)
+            .put("instructions", instructions)
+        val root = ask(q, question.ifBlank { "Is this true?" }, imageJpeg) ?: return null
+        return parseNoul(answerObject(root))
     }
 
     /** Jev Box locator for stubborn WebView / icon-only controls. */
     fun locate(target: String, imageJpeg: ByteArray?): BoxResult? {
-        if (imageJpeg == null || imageJpeg.isEmpty()) return null
-        val body = JSONObject()
-            .put("primitive", Primitive.BOX.wire)
-            .put("input", JSONObject().put("text", target))
-            .put("target", target)
-        attachImage(body, imageJpeg)
-        val root = post(body, jpeg = true) ?: return null
-        return parseBox(root)
+        if (!hasImage(imageJpeg)) return null
+        val q = JSONObject()
+            .put("type", Primitive.BOX.wire)
+            .put("instructions", "the $target in `image`")
+        val root = ask(q, target.ifBlank { "the target control" }, imageJpeg) ?: return null
+        return parseBox(answerObject(root))
     }
 
     /** One-off health check for the Settings card. */
     fun probe(): String {
         if (!configured()) return "No key saved"
         val started = System.currentTimeMillis()
+        val q = JSONObject()
+            .put("type", Primitive.NOUL.wire)
+            .put("instructions", "Is this a connection test?")
         val body = JSONObject()
-            .put("primitive", Primitive.NOUL.wire)
-            .put("input", JSONObject().put("text", "Is this a connection test?"))
+            .put("model", MODEL)
+            .put("state", "This is a connection test.")
+            .put("questions", JSONObject().put(QUESTION_ID, q))
         var conn: HttpURLConnection? = null
         return try {
-            conn = open(body, jpeg = false)
+            conn = open(body, images = false)
             val code = conn.responseCode
             val raw = runCatching {
                 (if (code in 200..299) conn.inputStream else conn.errorStream)
@@ -145,21 +171,45 @@ object JevClient {
 
     // ------------------------------------------------------------------ HTTP
 
-    private fun attachImage(body: JSONObject, jpeg: ByteArray?) {
-        if (jpeg == null || jpeg.isEmpty()) return
-        body.put(
-            "image",
-            JSONObject()
-                .put("mime_type", "image/jpeg")
-                .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
-        )
+    private fun hasImage(jpeg: ByteArray?): Boolean = jpeg != null && jpeg.isNotEmpty()
+
+    /**
+     * Builds and sends one System One request:
+     * `{ model, state, assets?, questions: { answer: {…} } }`.
+     * Images travel as a base64 asset referenced from the state, with the
+     * experimental images header that the API requires for Box/image calls.
+     */
+    private fun ask(question: JSONObject, stateText: String, imageJpeg: ByteArray?): JSONObject? {
+        val body = JSONObject()
+            .put("model", MODEL)
+        val ref = UUID.randomUUID().toString()
+        if (hasImage(imageJpeg)) {
+            body.put("state", JSONObject().put("text", stateText).put("image", ref))
+            body.put(
+                "assets",
+                JSONObject().put(
+                    ref,
+                    JSONObject()
+                        .put("type", "image")
+                        .put("format", "jpeg")
+                        .put(
+                            "data_base64",
+                            Base64.encodeToString(imageJpeg, Base64.NO_WRAP)
+                        )
+                )
+            )
+        } else {
+            body.put("state", stateText)
+        }
+        body.put("questions", JSONObject().put(QUESTION_ID, question))
+        return post(body, images = hasImage(imageJpeg))
     }
 
-    private fun post(body: JSONObject, jpeg: Boolean): JSONObject? {
+    private fun post(body: JSONObject, images: Boolean): JSONObject? {
         if (!configured()) return null
         var conn: HttpURLConnection? = null
         return try {
-            conn = open(body, jpeg)
+            conn = open(body, images)
             val code = conn.responseCode
             val raw = runCatching {
                 (if (code in 200..299) conn.inputStream else conn.errorStream)
@@ -178,7 +228,7 @@ object JevClient {
         }
     }
 
-    private fun open(body: JSONObject, jpeg: Boolean): HttpURLConnection {
+    private fun open(body: JSONObject, images: Boolean): HttpURLConnection {
         val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 1_500
@@ -187,7 +237,7 @@ object JevClient {
         conn.setRequestProperty("Authorization", "Bearer ${ApiKeys.get("jev")}")
         conn.setRequestProperty("Content-Type", "application/json")
         conn.setRequestProperty("Accept", "application/json")
-        if (jpeg) conn.setRequestProperty(EXP_HEADER, "true")
+        if (images) conn.setRequestProperty(IMAGE_HEADER, "true")
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         return conn
     }
@@ -196,19 +246,34 @@ object JevClient {
         val message = runCatching {
             val root = JSONObject(raw)
             root.optJSONObject("error")?.optString("message")
+                ?: root.optJSONObject("error")?.optString("detail")
                 ?: root.optString("message")
+                ?: root.optString("detail")
         }.getOrNull()?.takeIf { it.isNotBlank() }
         return message?.take(140) ?: "Jev error"
     }
 
     // ------------------------------------------------------------------ parsing
 
+    /** The per-question answer object from a System One `answers` map. */
+    private fun answerObject(root: JSONObject?): JSONObject? {
+        if (root == null) return null
+        root.optJSONObject("answers")
+            ?.optJSONObject(QUESTION_ID)
+            ?.let { if (it.length() > 0) return it }
+        // Tolerate older/plain envelopes as well, so cached fixtures still parse.
+        return unwrap(root)
+    }
+
     /** Pulls the useful object out of `{ "result": { ... } }` style envelopes. */
     private fun unwrap(root: JSONObject?): JSONObject? {
         if (root == null) return null
-        for (key in listOf("result", "data", "output", "response", "answer")) {
+        for (key in listOf("answers", "result", "data", "output", "response", "answer")) {
             val inner = root.optJSONObject(key)
-            if (inner != null && inner.length() > 0) return inner
+            if (inner != null && inner.length() > 0) {
+                inner.optJSONObject(QUESTION_ID)?.let { if (it.length() > 0) return it }
+                return inner
+            }
         }
         return root
     }
@@ -274,6 +339,22 @@ object JevClient {
                 if (digits != null && digits in 1..options.size) index = digits - 1
             }
         }
+        // New API shape: pick the option with the highest probability.
+        if (index < 0) {
+            val probabilities = obj.optJSONObject("probabilities")
+            if (probabilities != null) {
+                var best = -1
+                var bestValue = -1.0
+                options.forEachIndexed { i, option ->
+                    val p = probabilities.optDouble(option, -1.0)
+                    if (p > bestValue) {
+                        bestValue = p
+                        best = i
+                    }
+                }
+                if (best >= 0) index = best
+            }
+        }
         val label = when {
             index in options.indices -> options[index]
             rawLabel.isNotEmpty() -> rawLabel
@@ -288,6 +369,10 @@ object JevClient {
         return ChoiceResult(index, label, confidence, reason)
     }
 
+    /**
+     * Score as a plain 0..1 fraction. Kept for the tolerant legacy parser and
+     * unit tests; [parseScoreFromAnswer] handles the rubric-index form.
+     */
     fun parseScore(root: JSONObject?): Double? {
         val obj = unwrap(root) ?: return null
         numberAt(obj, "score", "value", "probability", "confidence", "result", "answer")
@@ -300,13 +385,47 @@ object JevClient {
         return null
     }
 
+    /**
+     * A Score answer returns the expected rubric position (0..levels-1) plus a
+     * probability for each level. Convert that to 0..1 for July's thresholds.
+     */
+    fun parseScoreFromAnswer(root: JSONObject?, levels: Int): Double? {
+        val obj = answerObject(root) ?: return null
+        val count = maxOf(levels, 2)
+        val probabilities = obj.optJSONObject("probabilities")
+        if (probabilities != null && probabilities.length() > 0) {
+            var weighted = 0.0
+            var total = 0.0
+            var maxIndex = 0
+            for (i in 0 until count) {
+                val p = probabilities.optDouble(i.toString(), 0.0)
+                if (p > 0.0) {
+                    weighted += i * p
+                    total += p
+                    maxIndex = maxOf(maxIndex, i)
+                }
+            }
+            if (total > 0.0 && maxIndex > 0) {
+                return (weighted / total / maxIndex).coerceIn(0.0, 1.0)
+            }
+        }
+        val raw = numberAt(obj, "score", "value", "probability", "confidence")
+            ?: return parseScore(obj)
+        val maxIndex = maxOf(count - 1, 1)
+        return when {
+            raw < 0.0 -> 0.0
+            raw <= 1.0 -> raw
+            else -> (raw / maxIndex).coerceIn(0.0, 1.0)
+        }
+    }
+
     fun parseNoul(root: JSONObject?): Boolean? {
         val obj = unwrap(root) ?: return null
-        for (key in listOf("result", "answer", "value", "decision", "allow", "safe", "pass")) {
+        for (key in listOf("noul", "result", "answer", "value", "decision", "allow", "safe", "pass")) {
             if (!obj.has(key)) continue
             when (val raw = obj.opt(key)) {
                 is Boolean -> return raw
-                is Number -> return raw.toInt() != 0
+                is Number -> return raw.toDouble() >= 0.5
                 is String -> {
                     val v = raw.trim().lowercase()
                     if (v in setOf("true", "yes", "allow", "safe", "pass", "ok")) return true

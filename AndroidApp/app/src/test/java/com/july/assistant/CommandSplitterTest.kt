@@ -25,6 +25,16 @@ class CommandSplitterTest {
     }
 
     @Test
+    fun splitsSearchThenSwitchToImages() {
+        val steps = CommandSplitter.split(
+            "search xyz in google and switch to images section"
+        )
+        assertEquals(2, steps.size)
+        assertEquals("search xyz in google", steps[0])
+        assertEquals("switch to images section", steps[1])
+    }
+
+    @Test
     fun keepsMessageBodyTogether() {
         val steps = CommandSplitter.split(
             "message krishna saying i will be late and tired"

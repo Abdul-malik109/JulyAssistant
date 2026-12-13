@@ -110,6 +110,32 @@ class ByokTest {
     }
 
     @Test
+    fun uninstalledDefaultFallsBackToAnInstalledMusicApp() {
+        val installed = setOf("Spotify", "YouTube Music")
+        assertEquals(
+            "Spotify",
+            MusicRouting.resolveMusicApp(null, "Echo Music") { it in installed }
+        )
+        assertEquals(
+            "Spotify",
+            MusicRouting.resolveMusicApp(null, "") { it in installed }
+        )
+        assertEquals(
+            "YouTube Music",
+            MusicRouting.resolveMusicApp(null, "") { it == "YouTube Music" }
+        )
+        // An explicit app is never silently replaced.
+        assertEquals(
+            "Echo Music",
+            MusicRouting.resolveMusicApp("Echo Music", "Spotify") { it in installed }
+        )
+        assertEquals(
+            "Echo Music",
+            MusicRouting.resolveMusicApp(null, "Echo Music") { false }
+        )
+    }
+
+    @Test
     fun recorderGateHonoursTheGracePeriod() {
         assertFalse(
             RecorderGate.shouldResumeAfterLeave(

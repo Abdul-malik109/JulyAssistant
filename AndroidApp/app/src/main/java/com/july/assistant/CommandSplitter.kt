@@ -22,7 +22,7 @@ object CommandSplitter {
         "^\\s*(?:please\\s+|can\\s+you\\s+|could\\s+you\\s+)?" +
             "(open|launch|start|go\\s+to|click|tap|type|send|message|text|call|dial|" +
             "search|play|read|answer|decline|set|scroll|pause|resume|next|previous|" +
-            "stop|turn|show|find)\\b",
+            "stop|turn|show|find|switch|filter)\\b",
         RegexOption.IGNORE_CASE
     )
 
