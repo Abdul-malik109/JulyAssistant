@@ -1231,6 +1231,88 @@ class RealDeviceFixesTest {
     }
 
     @Test
+    fun youtubeVideosTabPickerUsesRealTabRowAndIgnoresOldSubscribeBand() {
+        // Exact tree from the channel page log (720x1600): Videos Button
+        // [112,152][246,236] with TabLayout siblings Home/Playlists/Posts,
+        // directly below Subscribe [28,68][692,138].
+        val currentTree = listOf(
+            YouTubeChannelPage.VideosTabCandidate(
+                text = "",
+                contentDescription = "Videos",
+                className = "android.widget.Button",
+                viewId = "com.google.android.youtube:id/tabs_bar_text_tab_view",
+                left = 112, top = 152, right = 246, bottom = 236,
+                clickable = true,
+                inTabContainer = true,
+                siblingLabels = listOf("Home", "Videos", "Playlists", "Posts")
+            ),
+            YouTubeChannelPage.VideosTabCandidate(
+                text = "Videos",
+                contentDescription = "",
+                className = "android.widget.TextView",
+                viewId = "com.google.android.youtube:id/text",
+                left = 154, top = 173, right = 246, bottom = 215,
+                clickable = false,
+                inTabContainer = true,
+                siblingLabels = listOf("Home", "Videos", "Playlists", "Posts")
+            ),
+            // Stray home-feed chip with the same word must not beat the tab row.
+            YouTubeChannelPage.VideosTabCandidate(
+                text = "Videos",
+                contentDescription = "",
+                className = "android.widget.TextView",
+                viewId = "",
+                left = 20, top = 900, right = 120, bottom = 948,
+                clickable = false
+            )
+        )
+        val picked = YouTubeChannelPage.pickVideosTab(currentTree, subscribeBottom = 138)
+        assertNotNull(picked)
+        assertEquals("Videos", picked!!.contentDescription)
+        assertEquals(112, picked.left)
+        assertEquals(236, picked.bottom)
+        assertTrue(picked.clickable)
+        assertTrue(picked.inTabContainer)
+        assertTrue(picked.hasTabSiblings)
+
+        // Videos tab far outside the old subscribeBottom-20..+240 band still
+        // resolves because it is an exact tab-row node.
+        val outsideOldBand = YouTubeChannelPage.VideosTabCandidate(
+            text = "",
+            contentDescription = "Videos",
+            className = "android.widget.Button",
+            viewId = "com.google.android.youtube:id/tabs_bar_text_tab_view",
+            left = 112, top = 600, right = 246, bottom = 684,
+            clickable = true,
+            inTabContainer = true,
+            siblingLabels = listOf("Home", "Videos", "Shorts", "Live")
+        )
+        val pickedOutside = YouTubeChannelPage.pickVideosTab(
+            listOf(outsideOldBand),
+            subscribeBottom = 100
+        )
+        assertNotNull(pickedOutside)
+        assertEquals(600, pickedOutside!!.top)
+        assertTrue(600 !in YouTubeChannelPage.videosTabBand(100))
+
+        // Only exact normalized "Videos" matches are accepted.
+        assertNull(
+            YouTubeChannelPage.pickVideosTab(
+                listOf(
+                    YouTubeChannelPage.VideosTabCandidate(
+                        text = "Videos and more",
+                        contentDescription = "More videos",
+                        className = "android.widget.TextView",
+                        viewId = "",
+                        top = 100, bottom = 150
+                    )
+                ),
+                subscribeBottom = null
+            )
+        )
+    }
+
+    @Test
     fun youtubeChannelCompoundLatestVideoStaysOneRecentCommand() {
         val utterance = "go to vj sidhu vlogs on youtube and play the latest video."
         assertEquals(listOf(utterance), CommandSplitter.split(utterance))

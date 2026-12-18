@@ -3601,44 +3601,100 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Taps the channel's Videos tab strictly inside the band directly below the
-     * Subscribe/Subscribed button. Never scans the whole screen and never
-     * scrolls the Home feed. Accessibility first, then Jev Box fallback.
+     * Finds and activates the channel's Videos tab. Scans the whole fresh tree
+     * for an exact normalized "Videos" text/contentDescription, preferring the
+     * real tab row (tabs_bar_text_tab_view / TabLayout / siblings Home, Shorts,
+     * Playlists, Live or Posts) instead of restricting to a Subscribe-relative
+     * pixel band. Clicks the tab node/clickable ancestor, falls back to a center
+     * gesture tap, then verifies the tab is actually selected.
      */
     private fun ensureYouTubeVideosTab(): Boolean {
-        // Always read a fresh tree after the channel page has painted.
-        Thread.sleep(300)
-        val root = rootInActiveWindow
-        val subscribeBottom = root?.let { findYouTubeSubscribeBottom(it) }
-        val tab = if (root != null && subscribeBottom != null) {
-            findYouTubeVideosTab(root, subscribeBottom)
-        } else {
-            null
+        var hits: List<YouTubeVideosTabHit> = emptyList()
+        var subscribeBottom: Int? = null
+        var hit: YouTubeVideosTabHit? = null
+        // Wait briefly for the channel tab row to render after arrival.
+        for (attempt in 0..4) {
+            Thread.sleep(if (attempt == 0) 300 else 450)
+            val root = rootInActiveWindow
+            subscribeBottom = root?.let { findYouTubeSubscribeBottom(it) }
+            hits = root?.let { collectYouTubeVideosTabHits(it) } ?: emptyList()
+            val chosen = YouTubeChannelPage.pickVideosTab(hits.map { it.candidate }, subscribeBottom)
+            hit = chosen?.let { c -> hits.firstOrNull { it.candidate == c } }
+            if (hit != null) break
         }
         DiagnosticLogger.action(
             DiagnosticLogger.current,
             "youtube_videos_tab_scan",
             if (subscribeBottom != null) "subscribeBottom=$subscribeBottom" else "no_subscribe",
-            tab != null,
-            if (subscribeBottom != null) {
-                "band=${YouTubeChannelPage.videosTabBand(subscribeBottom)}"
+            hit != null,
+            if (hit != null) {
+                "candidates=${hits.size} picked=${describeYouTubeVideosTab(hit.candidate)}"
             } else {
-                "Subscribe button not found; using Jev fallback only"
+                "candidates=${hits.size} no exact Videos tab; oldBand=" +
+                    (subscribeBottom?.let { YouTubeChannelPage.videosTabBand(it) }?.toString() ?: "n/a")
             }
         )
-        if (tab != null) {
-            val bounds = Rect()
-            tab.getBoundsInScreen(bounds)
+        if (hit != null) {
+            val cand = hit.candidate
+            val bounds = Rect(cand.left, cand.top, cand.right, cand.bottom)
             if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
-            val tapped = tapNode(tab) || (bounds.width() > 0 && gestureAt(
-                bounds.centerX().toFloat(), bounds.centerY().toFloat()
-            ))
-            if (tapped) {
-                // Wait 800 ms for the Videos list to load below the tab bar.
-                if (bounds.height() > 0) lastYouTubeVideosTabBottom = bounds.bottom
-                Thread.sleep(800)
-                if (youtubeVideosTabSelected()) return true
+            if (cand.selected) {
+                lastYouTubeVideosTabBottom = cand.bottom
+                DiagnosticLogger.action(
+                    DiagnosticLogger.current,
+                    "youtube_videos_tab_check",
+                    describeYouTubeVideosTab(cand),
+                    true,
+                    "selectedBefore=true selectedAfter=true clickResult=already_selected verified=true"
+                )
+                return true
             }
+            val target = nearestClickable(hit.node)
+            val actionClick = runCatching {
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            Thread.sleep(700)
+            var afterRoot = rootInActiveWindow
+            var selectedNow = afterRoot?.let { youtubeVideosTabSelected(it) } ?: false
+            var gestureTap = false
+            var clickResult = if (actionClick) "action_click" else "action_click_failed"
+            if (!selectedNow) {
+                gestureTap = bounds.width() > 0 && bounds.height() > 0 &&
+                    gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+                clickResult += if (gestureTap) "+gesture_tap" else "+gesture_tap_failed"
+                Thread.sleep(700)
+                afterRoot = rootInActiveWindow
+                selectedNow = afterRoot?.let { youtubeVideosTabSelected(it) } ?: false
+            }
+            if (selectedNow) {
+                val freshTab = afterRoot?.let { freshRoot ->
+                    val freshHits = collectYouTubeVideosTabHits(freshRoot)
+                    val freshChosen = YouTubeChannelPage.pickVideosTab(
+                        freshHits.map { it.candidate },
+                        findYouTubeSubscribeBottom(freshRoot)
+                    )
+                    freshHits.firstOrNull { it.candidate == freshChosen }?.candidate
+                }
+                lastYouTubeVideosTabBottom = freshTab?.bottom ?: cand.bottom
+            }
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "youtube_videos_tab_check",
+                describeYouTubeVideosTab(cand),
+                selectedNow,
+                "selectedBefore=${cand.selected} selectedAfter=$selectedNow " +
+                    "clickResult=$clickResult verified=$selectedNow"
+            )
+            if (selectedNow) return true
+        } else {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "youtube_videos_tab_check",
+                "candidate=none",
+                false,
+                "text='' desc='' bounds=[] selectedBefore=false selectedAfter=false " +
+                    "clickResult=none verified=false"
+            )
         }
         lastYouTubeVideosTabBottom = 0
         val jev = JevBoxLocator.locateIfPresent(
@@ -3652,8 +3708,22 @@ class JulyAccessibilityService : AccessibilityService() {
             jev
         )
         Thread.sleep(800)
-        return jev || youtubeVideosTabSelected()
+        // Only report success once Accessibility confirms the Videos tab is active.
+        return youtubeVideosTabSelected()
     }
+
+    private fun describeYouTubeVideosTab(
+        cand: YouTubeChannelPage.VideosTabCandidate
+    ): String =
+        "text='${cand.text}' desc='${cand.contentDescription}' " +
+            "bounds=[${cand.left},${cand.top}][${cand.right},${cand.bottom}] " +
+            "id=${cand.viewId} cls=${cand.className} clickable=${cand.clickable} " +
+            "selected=${cand.selected} tabRow=${cand.inTabContainer || cand.hasTabSiblings}"
+
+    private data class YouTubeVideosTabHit(
+        val candidate: YouTubeChannelPage.VideosTabCandidate,
+        val node: AccessibilityNodeInfo
+    )
 
     /** Bottom y of the visible Subscribe/Subscribed button on a channel page. */
     private fun findYouTubeSubscribeBottom(root: AccessibilityNodeInfo): Int? {
@@ -3683,41 +3753,126 @@ class JulyAccessibilityService : AccessibilityService() {
         return bottom
     }
 
-    private fun findYouTubeVideosTab(
-        root: AccessibilityNodeInfo,
-        subscribeBottom: Int
-    ): AccessibilityNodeInfo? {
-        val found = mutableListOf<Pair<AccessibilityNodeInfo, Boolean>>()
-        collectYouTubeVideosTabs(root, subscribeBottom, found, 0)
-        // Prefer an exact "Videos" match in the band, then a containing match.
-        return found.firstOrNull { it.second }?.first ?: found.firstOrNull()?.first
+    /** Collects every visible exact "Videos" label anywhere in the fresh tree. */
+    private fun collectYouTubeVideosTabHits(
+        root: AccessibilityNodeInfo
+    ): List<YouTubeVideosTabHit> {
+        val out = mutableListOf<YouTubeVideosTabHit>()
+        collectYouTubeVideosTabHits(root, out, 0, inTabContainer = false)
+        return out
     }
 
-    private fun collectYouTubeVideosTabs(
+    private fun collectYouTubeVideosTabHits(
         node: AccessibilityNodeInfo,
-        subscribeBottom: Int,
-        out: MutableList<Pair<AccessibilityNodeInfo, Boolean>>,
-        depth: Int
+        out: MutableList<YouTubeVideosTabHit>,
+        depth: Int,
+        inTabContainer: Boolean
     ) {
-        if (depth > 40 || out.size > 40 || !node.isVisibleToUser) return
-        val r = Rect()
-        node.getBoundsInScreen(r)
-        val band = YouTubeChannelPage.videosTabBand(subscribeBottom)
-        if (r.width() > 0 && r.height() > 0 && r.centerY() in band) {
-            val text = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val exact = text.equals("Videos", ignoreCase = true) ||
-                desc.equals("Videos", ignoreCase = true)
-            val contains = text.contains("Videos", ignoreCase = true) ||
-                (desc.contains("Videos", ignoreCase = true) &&
-                    (node.isClickable || node.isFocusable ||
-                        node.className?.toString()?.contains("Tab") == true))
-            if (exact || contains) out.add(node to exact)
+        if (depth > 40 || out.size >= 40 || !node.isVisibleToUser) return
+        val cls = node.className?.toString().orEmpty()
+        val id = node.viewIdResourceName.orEmpty()
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val container = inTabContainer ||
+            cls.contains("TabLayout", ignoreCase = true) ||
+            cls.contains("HorizontalScrollView", ignoreCase = true) ||
+            id.contains("tabs_bar", ignoreCase = true)
+        if (YouTubeChannelPage.isExactVideosTabLabel(text) ||
+            YouTubeChannelPage.isExactVideosTabLabel(desc)
+        ) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0) {
+                val selected = isNodeSelectionActive(node) ||
+                    hasSelectedTabAncestor(node)
+                out.add(
+                    YouTubeVideosTabHit(
+                        YouTubeChannelPage.VideosTabCandidate(
+                            text = text,
+                            contentDescription = desc,
+                            className = cls,
+                            viewId = id,
+                            top = r.top,
+                            bottom = r.bottom,
+                            left = r.left,
+                            right = r.right,
+                            clickable = node.isClickable,
+                            selected = selected,
+                            inTabContainer = container,
+                            siblingLabels = siblingLabels(node)
+                        ),
+                        node
+                    )
+                )
+            }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            collectYouTubeVideosTabs(child, subscribeBottom, out, depth + 1)
+            collectYouTubeVideosTabHits(child, out, depth + 1, container)
         }
+    }
+
+    private fun siblingLabels(node: AccessibilityNodeInfo): List<String> {
+        val parent = node.parent ?: return emptyList()
+        val labels = mutableListOf<String>()
+        val count = minOf(parent.childCount, 16)
+        for (i in 0 until count) {
+            val sib = parent.getChild(i) ?: continue
+            val t = sib.text?.toString()?.trim().orEmpty()
+            val d = sib.contentDescription?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty()) labels.add(t)
+            if (d.isNotEmpty()) labels.add(d)
+        }
+        return labels
+    }
+
+    /** True when this node or any visible descendant exposes selected/checked. */
+    private fun isNodeSelectionActive(
+        node: AccessibilityNodeInfo,
+        depth: Int = 0
+    ): Boolean {
+        if (depth > 12 || !node.isVisibleToUser) return false
+        if (node.isSelected || node.isChecked) return true
+        val state = if (Build.VERSION.SDK_INT >= 30) {
+            node.stateDescription?.toString().orEmpty()
+        } else {
+            ""
+        }
+        val label = "${node.text?.toString().orEmpty()} " +
+            "${node.contentDescription?.toString().orEmpty()}"
+        if (state.contains("selected", ignoreCase = true) ||
+            state.contains("checked", ignoreCase = true) ||
+            label.contains("selected", ignoreCase = true)
+        ) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (isNodeSelectionActive(child, depth + 1)) return true
+        }
+        return false
+    }
+
+    /** Selection may live on the clickable tab ancestor of the text label. */
+    private fun hasSelectedTabAncestor(node: AccessibilityNodeInfo): Boolean {
+        var p = node.parent
+        var hops = 0
+        while (p != null && hops < 4) {
+            if (p.isSelected || p.isChecked) return true
+            val state = if (Build.VERSION.SDK_INT >= 30) {
+                p.stateDescription?.toString().orEmpty()
+            } else {
+                ""
+            }
+            if (state.contains("selected", ignoreCase = true) ||
+                state.contains("checked", ignoreCase = true)
+            ) {
+                return true
+            }
+            p = p.parent
+            hops++
+        }
+        return false
     }
 
     private fun youtubeVideosTabSelected(): Boolean {
@@ -3725,22 +3880,8 @@ class JulyAccessibilityService : AccessibilityService() {
         return youtubeVideosTabSelected(root)
     }
 
-    private fun youtubeVideosTabSelected(node: AccessibilityNodeInfo): Boolean {
-        if (node.isVisibleToUser) {
-            val text = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val label = "$text $desc"
-            if (label.contains("Videos", ignoreCase = true)) {
-                val state = label.lowercase(Locale.US)
-                if (node.isSelected || state.contains("selected")) return true
-            }
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            if (youtubeVideosTabSelected(child)) return true
-        }
-        return false
-    }
+    private fun youtubeVideosTabSelected(root: AccessibilityNodeInfo): Boolean =
+        collectYouTubeVideosTabHits(root).any { it.candidate.selected }
 
     private fun findYouTubeChannelCard(channel: String): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
@@ -3809,6 +3950,21 @@ class JulyAccessibilityService : AccessibilityService() {
     fun openYouTubeChannelRecentBlocking(channel: String): Boolean {
         // Promo dismissal, channel search/card tap and Videos tab navigation.
         if (!openYouTubeChannelBlocking(channel)) return false
+        // Never scroll/play the Home feed blindly: verify the Videos tab is
+        // actually active first, retrying the tab switch once if needed.
+        if (!youtubeVideosTabSelected()) {
+            val switched = ensureYouTubeVideosTab()
+            val active = switched || youtubeVideosTabSelected()
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "youtube_videos_tab_check",
+                if (active) "verified_before_recent" else "not_verified_before_recent",
+                active,
+                "selectedBefore=false selectedAfter=$active " +
+                    "clickResult=retry_ensure verified=$active"
+            )
+            if (!active) return false
+        }
         Thread.sleep(800)
         var row = firstYouTubeVideoRow()
         var attempts = 0

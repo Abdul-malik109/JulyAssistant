@@ -537,4 +537,83 @@ object YouTubeChannelPage {
             it.label.contains("Videos", ignoreCase = true)
         }
     }
+
+    /** Normalized label used to recognize the exact "Videos" tab. */
+    fun normalizeTabLabel(raw: String?): String =
+        raw.orEmpty()
+            .trim()
+            .lowercase(Locale.US)
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '.', ',', ':', '!', '?')
+
+    fun isExactVideosTabLabel(raw: String?): Boolean = normalizeTabLabel(raw) == "videos"
+
+    private val CHANNEL_TAB_SIBLINGS = setOf(
+        "home", "videos", "shorts", "playlists", "live", "posts", "about",
+        "community", "channels", "store", "releases"
+    )
+
+    /**
+     * A visible accessibility candidate for a channel's Videos tab. Unlike
+     * [TabCandidate], it carries the full node context so the real tab row can
+     * be preferred without restricting the search to a Subscribe-relative band.
+     */
+    data class VideosTabCandidate(
+        val text: String,
+        val contentDescription: String,
+        val className: String,
+        val viewId: String,
+        val top: Int,
+        val bottom: Int,
+        val left: Int = 0,
+        val right: Int = 0,
+        val clickable: Boolean = false,
+        val selected: Boolean = false,
+        val inTabContainer: Boolean = false,
+        val siblingLabels: List<String> = emptyList()
+    ) {
+        val exactText: Boolean
+            get() = isExactVideosTabLabel(text)
+        val exactDescription: Boolean
+            get() = isExactVideosTabLabel(contentDescription)
+        val exactLabel: Boolean
+            get() = exactText || exactDescription
+        val hasTabSiblings: Boolean
+            get() = siblingLabels.any { normalizeTabLabel(it) in CHANNEL_TAB_SIBLINGS }
+
+        /** Higher is a better real channel tab; non-exact labels never qualify. */
+        fun score(subscribeBottom: Int?): Int {
+            if (!exactLabel) return Int.MIN_VALUE
+            var score = 100
+            val id = viewId.lowercase(Locale.US)
+            val cls = className.lowercase(Locale.US)
+            if (id.contains("tabs_bar_text_tab_view") || id.contains("tabs_bar")) score += 80
+            if (inTabContainer) score += 40
+            if (hasTabSiblings) score += 45
+            if (cls.contains("tab")) score += 35
+            if (clickable) score += 25
+            if (bottom > top && bottom - top in 20..180) score += 10
+            if (subscribeBottom != null && top >= subscribeBottom - 20) score += 5
+            return score
+        }
+    }
+
+    /**
+     * Picks the best exact "Videos" tab across the whole tree. Prefers a
+     * clickable tab-row node (tabs_bar_text_tab_view / TabLayout / sibling row
+     * with Home, Shorts, Playlists, Live or Posts) instead of rejecting nodes
+     * outside the old Subscribe band.
+     */
+    fun pickVideosTab(
+        candidates: List<VideosTabCandidate>,
+        subscribeBottom: Int?
+    ): VideosTabCandidate? {
+        val scored = candidates.filter { it.exactLabel }
+        if (scored.isEmpty()) return null
+        return scored.maxWithOrNull(
+            compareBy<VideosTabCandidate> { it.score(subscribeBottom) }
+                .thenBy { if (it.clickable) 1 else 0 }
+                .thenBy { -kotlin.math.abs(it.top - (subscribeBottom ?: it.top)) }
+        )
+    }
 }
