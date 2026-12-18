@@ -38,6 +38,15 @@ object CommandSplitter {
         RegexOption.IGNORE_CASE
     )
 
+    /** "go to <channel> on youtube and play the latest video" is one command. */
+    private val YOUTUBE_CHANNEL_RECENT = Regex(
+        "^(?:please\\s+)?(?:open|go\\s+to|show(?:\\s+me)?|take\\s+me\\s+to)\\s+.+?" +
+            "(?:\\s+channel)?\\s+(?:in|on)\\s+youtube\\s+(?:and\\s+then\\s+|and\\s+)?" +
+            "(?:play|watch|open|start)\\s+(?:the\\s+)?(?:most\\s+)?" +
+            "(?:recent|latest|newest|last|new)\\s+video\\b.*$",
+        RegexOption.IGNORE_CASE
+    )
+
     fun split(text: String): List<String> {
         val raw = text.trim()
         if (raw.isEmpty()) return listOf(raw)
@@ -45,6 +54,10 @@ object CommandSplitter {
         // recording" must stay one camera_control command. Splitting would run
         // control_voice_recorder(choose_source) on top of the camera.
         if (LocalCommands.keepCameraUtteranceWhole(raw)) return listOf(raw)
+        // "go to <channel> on youtube and play the latest video" must stay one
+        // youtube_channel request; splitting turns the tail into a bogus
+        // channel named "the".
+        if (YOUTUBE_CHANNEL_RECENT.matches(raw)) return listOf(raw)
         val parts = raw.split(SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.size < 2) return listOf(raw)
 

@@ -977,16 +977,44 @@ class JulyAccessibilityService : AccessibilityService() {
         // The expanded Compose box can retain the collapsed EditText id while
         // gaining assistant_robin_chat_input_box; accept that as proof.
         val expandedMarker = findNodeByViewId(root, "assistant_robin_chat_input_box") != null
-        focusedEditable(root)?.takeIf { expandedMarker || !isCollapsedAiInput(it) }
-            ?.let { return it }
+        // The half-sheet also moves from the very bottom up above the keyboard
+        // after the collapsed input is tapped. Accept that lift as expansion
+        // even when the EditText keeps its collapsed ViewId and placeholder
+        // label (as seen in the flight log: [35,778][685,918] after Stage 1).
+        val screenHeight = resources.displayMetrics.heightPixels
+        val halfSheet = findNodeByViewId(
+            root,
+            "assistant_robin_chat_input_half_sheet",
+            exactSuffix = true
+        ) ?: findNodeByViewId(root, "assistant_robin_chat_input_half_sheet")
+        val sheetBounds = Rect()
+        halfSheet?.getBoundsInScreen(sheetBounds)
+        val halfSheetLifted = GeminiExpandedInput.isLiftedHalfSheet(
+            sheetBounds.top,
+            sheetBounds.bottom,
+            screenHeight
+        )
+        fun expanded(node: AccessibilityNodeInfo): Boolean {
+            if (expandedMarker || halfSheetLifted) return true
+            if (!isCollapsedAiInput(node)) return true
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val aboveKeyboard = GeminiExpandedInput.isAboveKeyboard(
+                r.top,
+                r.bottom,
+                screenHeight
+            )
+            return aboveKeyboard && (node.isEditable || node.isFocused)
+        }
+        focusedEditable(root)?.takeIf { expanded(it) }?.let { return it }
         val edits = mutableListOf<AccessibilityNodeInfo>()
         collectEditable(root, edits)
         edits.firstOrNull {
-            (expandedMarker || !isCollapsedAiInput(it)) &&
+            expanded(it) &&
                 it.viewIdResourceName?.toString()?.contains("assistant_robin_input") == true
         }?.let { return it }
-        edits.firstOrNull { expandedMarker || !isCollapsedAiInput(it) }?.let { return it }
-        return aiPromptField(root, appName)?.takeIf { expandedMarker || !isCollapsedAiInput(it) }
+        edits.firstOrNull { expanded(it) }?.let { return it }
+        return aiPromptField(root, appName)?.takeIf { expanded(it) }
     }
 
     private fun describeAiNode(node: AccessibilityNodeInfo): String {
@@ -8289,5 +8317,33 @@ class JulyAccessibilityService : AccessibilityService() {
         /** Called on the accessibility thread when the foreground app changes. */
         @Volatile
         var onForegroundPackage: ((String?) -> Unit)? = null
+    }
+}
+
+/**
+ * Geometry checks for Gemini's collapsed bottom input bar versus the expanded
+ * half-sheet that rises above the keyboard once the input is tapped.
+ */
+object GeminiExpandedInput {
+
+    /** An expanded half-sheet's bottom stays above this fraction of screen height. */
+    private const val ABOVE_KEYBOARD_BOTTOM_FRACTION = 0.72f
+
+    /** True when a node's vertical bounds sit above the keyboard region. */
+    fun isAboveKeyboard(top: Int, bottom: Int, screenHeight: Int): Boolean {
+        if (screenHeight <= 0 || top < 0 || bottom <= top) return false
+        return bottom <= screenHeight * ABOVE_KEYBOARD_BOTTOM_FRACTION
+    }
+
+    /**
+     * True when the half-sheet container has moved up from the bottom edge
+     * into the expanded position (flight log: [35,778][685,918] on 720x1600)
+     * rather than hugging the bottom of the screen.
+     */
+    fun isLiftedHalfSheet(top: Int, bottom: Int, screenHeight: Int): Boolean {
+        if (screenHeight <= 0 || top < 0 || bottom <= top) return false
+        val centerY = (top + bottom) / 2f
+        return centerY <= screenHeight * 0.65f ||
+            bottom <= screenHeight * ABOVE_KEYBOARD_BOTTOM_FRACTION
     }
 }

@@ -1670,14 +1670,27 @@ object YouTubeChannelCommand {
         RegexOption.IGNORE_CASE
     )
 
+    /** "go to <channel> on youtube and play the latest/recent/newest video". */
+    private val CHANNEL_THEN_RECENT = Regex(
+        "^(?:please\\s+)?(?:open|go\\s+to|show(?:\\s+me)?|take\\s+me\\s+to)\\s+(.+?)" +
+            "(?:\\s+channel)?\\s+(?:in|on)\\s+youtube\\s+(?:and\\s+then\\s+|and\\s+)?" +
+            "(?:play|watch|open|start)\\s+(?:the\\s+)?(?:most\\s+)?" +
+            "(?:recent|latest|newest|last|new)\\s+video(?:\\s+(?:on|in)\\s+youtube)?\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
     /** "play the recent video from VJ Siddhu Vlogs" / "play latest video of X". */
     private val RECENT = Regex(
         "^(?:please\\s+)?(?:play|watch|open)\\s+(?:the\\s+)?(?:most\\s+)?" +
             "(?:recent|latest|newest|last)\\s+video\\s+(?:from|of|on|by)\\s+(.+?)" +
             "(?:\\s+(?:on|in)\\s+youtube)?\\s*[.!]?$|" +
-            "^(?:please\\s+)?(?:play|watch|open)\\s+(.+?)'?s?\\s+" +
+            "^(?:please\\s+)?(?:play|watch|open)\\s+(?:the\\s+)?(.+?)'?s?\\s+" +
             "(?:recent|latest|newest|last)\\s+video(?:\\s+(?:on|in)\\s+youtube)?\\s*[.!]?$",
         RegexOption.IGNORE_CASE
+    )
+
+    private val NOT_A_CHANNEL = setOf(
+        "the", "my", "a", "an", "this", "that", "video", "latest", "recent", "newest"
     )
 
     fun parse(raw: String?): String? {
@@ -1700,13 +1713,20 @@ object YouTubeChannelCommand {
     fun parseRecent(raw: String?): String? {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return null
-        val match = RECENT.find(text) ?: return null
-        val channel = match.groupValues[1].ifEmpty { match.groupValues[2] }
+        val compound = CHANNEL_THEN_RECENT.find(text)
+        val match = RECENT.find(text)
+        val rawChannel = when {
+            compound != null -> compound.groupValues[1]
+            match != null -> match.groupValues[1].ifEmpty { match.groupValues[2] }
+            else -> return null
+        }
+        val channel = rawChannel
             .trim()
             .replace(Regex("^(?:the|my)\\s+", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s+channel$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s+"), " ")
             .trim(' ', ',', '.', '"', '\'', '?', '!')
+        if (channel.lowercase(Locale.US) in NOT_A_CHANNEL) return null
         return channel.takeIf { it.isNotBlank() && it.length <= 60 }
     }
 }

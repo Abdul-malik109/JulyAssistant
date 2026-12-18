@@ -1231,6 +1231,33 @@ class RealDeviceFixesTest {
     }
 
     @Test
+    fun youtubeChannelCompoundLatestVideoStaysOneRecentCommand() {
+        val utterance = "go to vj sidhu vlogs on youtube and play the latest video."
+        assertEquals(listOf(utterance), CommandSplitter.split(utterance))
+        val routed = call(utterance)!!
+        assertEquals("youtube_channel", routed.getString("name"))
+        val args = routed.getJSONObject("arguments")
+        assertEquals("vj sidhu vlogs", args.getString("channel"))
+        assertTrue(args.getBoolean("recent"))
+        // The tail alone must never become a channel named "the".
+        assertNull(YouTubeChannelCommand.parseRecent("play the latest video."))
+    }
+
+    @Test
+    fun geminiExpandedHalfSheetGeometryRecognizesLiftedInput() {
+        val screenHeight = 1600
+        // Collapsed bottom bar from the flight log.
+        assertFalse(GeminiExpandedInput.isAboveKeyboard(1441, 1525, screenHeight))
+        assertFalse(GeminiExpandedInput.isLiftedHalfSheet(1441, 1525, screenHeight))
+        // Expanded half-sheet after Stage 1 ([35,778][685,918]).
+        assertTrue(GeminiExpandedInput.isAboveKeyboard(778, 918, screenHeight))
+        assertTrue(GeminiExpandedInput.isLiftedHalfSheet(778, 918, screenHeight))
+        // Invalid/empty bounds never count as expanded.
+        assertFalse(GeminiExpandedInput.isAboveKeyboard(0, 0, screenHeight))
+        assertFalse(GeminiExpandedInput.isLiftedHalfSheet(0, 0, screenHeight))
+    }
+
+    @Test
     fun playMusicRejectsRecentVideoRequestsEvenWithoutYoutubeWord() {
         val routed = call("play the recent video from vjc dublox")!!
         assertEquals("youtube_channel", routed.getString("name"))
