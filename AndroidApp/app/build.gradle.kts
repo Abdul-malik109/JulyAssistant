@@ -39,16 +39,6 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "GROQ_API_KEY", "\"${localProps.getProperty("groqApiKey") ?: ""}\"")
     }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-    androidResources {
-        noCompress += "cact"
-    }
-
     signingConfigs {
         if (keystoreProps.isNotEmpty()) {
             create("release") {

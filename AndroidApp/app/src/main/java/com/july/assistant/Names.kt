@@ -82,7 +82,12 @@ object Names {
         if (x.isEmpty() || y.isEmpty()) return 0.0
         if (x == y) return 1.0
         val shortest = minOf(x.length, y.length)
+        val longest = maxOf(x.length, y.length)
         if (shortest < 2) return 0.0
+        // A consonant skeleton must cover a real share of the name. Otherwise
+        // a short unrelated key hides inside a longer one ("ansari" -> nsr is
+        // only 3/7 of "krishna srm" -> krsnsrm, so it must not match).
+        if (shortest.toDouble() / longest < 0.5) return 0.0
         if (x.contains(y) || y.contains(x)) return 0.88
         if (isSubsequence(x, y) || isSubsequence(y, x)) return 0.80
         val max = maxOf(x.length, y.length)

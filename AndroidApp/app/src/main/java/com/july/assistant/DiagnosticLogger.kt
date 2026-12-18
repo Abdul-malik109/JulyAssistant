@@ -155,7 +155,7 @@ object DiagnosticLogger {
     }
 
     fun routeOnDevice(ctx: CommandContext?, toolName: String, args: JSONObject?) {
-        route(ctx, "on-device", "On-device Needle", "needle3.cact", toolName, args)
+        route(ctx, "fallback", "Cloud Brain unavailable", "no model", toolName, args)
     }
 
     private fun route(

@@ -26,11 +26,33 @@ object CommandSplitter {
         RegexOption.IGNORE_CASE
     )
 
+    private val AI_APP_OPEN = Regex(
+        "^(?:please\\s+)?(?:open|launch|start|go\\s+to)\\s+" +
+            "(?:the\\s+)?(?:chatgpt|chat\\s*gpt|gemini|google\\s+bard|claude|perplexity|" +
+            "copilot|deepseek)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val AI_ASK = Regex(
+        "^(?:please\\s+)?(?:and\\s+)?(?:search|ask|find|look\\s+up|query|prompt|type)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     fun split(text: String): List<String> {
         val raw = text.trim()
         if (raw.isEmpty()) return listOf(raw)
+        // "open camera and start recording" / "open front camera and start
+        // recording" must stay one camera_control command. Splitting would run
+        // control_voice_recorder(choose_source) on top of the camera.
+        if (LocalCommands.keepCameraUtteranceWhole(raw)) return listOf(raw)
         val parts = raw.split(SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.size < 2) return listOf(raw)
+
+        // "open ChatGPT and search algorithms" must stay one request so it can
+        // route to search_in_app instead of a Google web search.
+        if (AI_APP_OPEN.containsMatchIn(parts.first()) &&
+            parts.drop(1).any { AI_ASK.containsMatchIn(it) }
+        ) return listOf(raw)
 
         // Only split when every extra part starts with a command verb. This
         // keeps message bodies intact ("late and tired" stays one message).

@@ -24,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.Display
@@ -495,6 +496,1059 @@ class JulyAccessibilityService : AccessibilityService() {
         return true
     }
 
+    // ------------------------------------------------------------------ AI apps
+
+    enum class AiAskResult { ASKED, NEED_CONVERSATION_CHOICE, FAILED }
+
+    /**
+     * Types [query] into ChatGPT/Gemini/Claude and explicitly submits it.
+     * Standalone and reliable: launch, locate/prompt input (Accessibility then
+     * Jev bottom bar), SET_TEXT with clipboard-paste fallback, then Send arrow
+     * with IME Enter only as the last resort.
+     */
+    fun aiAskBlocking(appName: String, query: String, forceNewChat: Boolean): AiAskResult {
+        if (query.isBlank()) return AiAskResult.FAILED
+        val diag = DiagnosticLogger.current
+        val pkg = aiPackageFor(appName)
+        val foregroundPkgs = aiForegroundPackages(appName)
+        val isGemini = appName.contains("gemini", ignoreCase = true) ||
+            appName.contains("bard", ignoreCase = true) ||
+            pkg == "com.google.android.apps.bard" ||
+            "com.google.android.googlequicksearchbox" in foregroundPkgs
+        if (!waitForAiForeground(appName, 300L) && pkg != null) {
+            val launched = runCatching {
+                val intent = packageManager.getLaunchIntentForPackage(pkg)
+                if (intent == null) {
+                    false
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                    true
+                }
+            }.getOrDefault(false)
+            DiagnosticLogger.action(
+                diag, "ai_launch", appName, launched, "pkg=${pkg ?: "unknown"}"
+            )
+        }
+        val foreground = waitForAiForeground(appName, 5_000)
+        DiagnosticLogger.action(
+            diag,
+            "ai_foreground",
+            appName,
+            foreground,
+            "pkg=${currentPackage() ?: "none"} expected=${foregroundPkgs.joinToString(",")}"
+        )
+        if (!foreground) return AiAskResult.FAILED
+        Thread.sleep(800)
+        if (forceNewChat) {
+            val newChat = clickDescriptionBlocking("New chat", tries = 2) ||
+                clickOnTextBlocking("New chat", maxScrolls = 0, allowRisky = true) ||
+                clickDescriptionBlocking("New conversation", tries = 2) ||
+                clickOnTextBlocking("New conversation", maxScrolls = 0, allowRisky = true)
+            DiagnosticLogger.action(diag, "ai_new_chat", appName, newChat)
+            Thread.sleep(900)
+        }
+
+        // ChatGPT can finish opening before its input renders, and Gemini's
+        // half-sheet appears asynchronously: poll the editable input node.
+        var root = rootInActiveWindow
+        var field = pollAiInputField(isGemini, appName, 4_500)
+        root = rootInActiveWindow
+        DiagnosticLogger.action(
+            diag,
+            "ai_input_accessible",
+            field?.let { describeAiNode(it) } ?: "none",
+            field != null,
+            "initial accessibility prompt scan"
+        )
+        logGeminiStep(
+            diag,
+            isGemini,
+            "gemini_find_input",
+            field?.let { describeAiNode(it) } ?: "none",
+            field != null,
+            "initial accessibility prompt scan"
+        )
+        var target: AccessibilityNodeInfo? = null
+        if (field != null) {
+            if (isPasswordNode(field)) return AiAskResult.FAILED
+            if (isCollapsedAiInput(field)) {
+                // Gemini's half-sheet shows a collapsed "Ask Gemini" / "Try @ for
+                // more" EditText with no Send button until it is tapped open.
+                target = expandGeminiCollapsedInput(diag, isGemini, field, appName)
+                if (target == null) {
+                    DiagnosticLogger.action(
+                        diag,
+                        "ai_input_expand",
+                        describeAiNode(field),
+                        false,
+                        "collapsed input did not expand after 3 staged retries"
+                    )
+                    logGeminiStep(
+                        diag,
+                        isGemini,
+                        "gemini_expand",
+                        describeAiNode(field),
+                        false,
+                        "still collapsed after center tap, ACTION_CLICK + parent, half-sheet center tap"
+                    )
+                    if (isGemini) return AiAskResult.FAILED
+                }
+            } else {
+                val clicked = field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (!clicked) tapNode(field)
+                field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                Thread.sleep(300)
+                root = rootInActiveWindow
+                target = root?.let { activeAiPrompt(it, appName) } ?: field
+            }
+        }
+
+        // If not found (or no editable box after clicking), tap the collapsed
+        // bottom input bar via Jev Box + dispatchGesture and wait 600 ms.
+        val needJevTap = target == null ||
+            (!target.isEditable && target.className?.toString()?.contains("EditText") != true)
+        if (needJevTap) {
+            val jevTap = JevBoxLocator.locateIfPresent(
+                this,
+                "message input text box at the bottom of the screen"
+            )
+            DiagnosticLogger.action(
+                diag,
+                "ai_input_jev",
+                "message input text box at the bottom of the screen",
+                jevTap,
+                "dispatchGesture tap on collapsed bottom input bar"
+            )
+            if (jevTap) {
+                Thread.sleep(600)
+                root = rootInActiveWindow
+                target = root?.let { activeAiPrompt(it, appName) } ?: target
+            } else if (target == null && root != null) {
+                tapAiBottomInputBar(root)
+                Thread.sleep(600)
+                root = rootInActiveWindow
+                target = root?.let { activeAiPrompt(it, appName) }
+            }
+        }
+        var inputTarget: AccessibilityNodeInfo? = target
+        if (inputTarget == null) {
+            DiagnosticLogger.action(
+                diag, "ai_input_focus", "none", false,
+                "no prompt input box found via Accessibility or Jev"
+            )
+            return AiAskResult.FAILED
+        }
+        if (isPasswordNode(inputTarget)) return AiAskResult.FAILED
+        logGeminiStep(
+            diag,
+            isGemini,
+            "gemini_type",
+            describeAiNode(inputTarget),
+            false,
+            "entering query via ACTION_SET_TEXT with clipboard paste fallback"
+        )
+        var entered = if (isGemini) enterGeminiQuery(query) else enterAiQuery(inputTarget, query)
+        if (!entered && !aiInputHasQuery(query)) {
+            val freshTap = JevBoxLocator.locateIfPresent(
+                this,
+                "message input text box at the bottom of the screen"
+            )
+            DiagnosticLogger.action(
+                diag, "ai_input_jev_retry",
+                "message input text box at the bottom of the screen",
+                freshTap, "retry after query did not land"
+            )
+            if (freshTap) {
+                Thread.sleep(600)
+                val fresh = rootInActiveWindow
+                val focused = fresh?.let { activeAiPrompt(it, appName) }
+                if (focused != null && !isPasswordNode(focused)) {
+                    inputTarget = focused
+                    entered = if (isGemini) {
+                        enterGeminiQuery(query)
+                    } else {
+                        enterAiQuery(focused, query)
+                    }
+                }
+            }
+        }
+        if (!entered && !aiInputHasQuery(query)) {
+            DiagnosticLogger.action(
+                diag, "ai_input_verify", "query", false,
+                "query not visible in input box after SET_TEXT and PASTE"
+            )
+            return AiAskResult.FAILED
+        }
+        logGeminiStep(
+            diag,
+            isGemini,
+            "gemini_type",
+            describeAiNode(inputTarget),
+            true,
+            "query visible after ACTION_SET_TEXT/paste=$entered"
+        )
+        Thread.sleep(450)
+        if (!aiInputHasQuery(query)) {
+            DiagnosticLogger.action(
+                diag, "ai_input_verify", "query", false,
+                "query disappeared before submit"
+            )
+            return AiAskResult.FAILED
+        }
+
+        logGeminiStep(
+            diag,
+            isGemini,
+            "gemini_send",
+            "Send",
+            false,
+            if (isGemini) {
+                "polling exact Send contentDescription for 1.5 s, clickable ancestor; IME Enter only if absent"
+            } else {
+                "tapping Send, then Jev fallback, then ACTION_IME_ENTER only if needed"
+            }
+        )
+        var submitted = false
+        if (isGemini) {
+            // The 450 ms wait above lets Compose swap "Open Gemini Live" for
+            // "Send"; each poll re-reads rootInActiveWindow for the fresh tree.
+            val sendTapped = tapGeminiSendButtonExact(1_500)
+            DiagnosticLogger.action(
+                diag,
+                "ai_send_button",
+                "Send",
+                sendTapped,
+                "exact contentDescription=Send, clickable ancestor, polled 1500 ms"
+            )
+            if (sendTapped) {
+                Thread.sleep(900)
+                submitted = !aiInputHasQuery(query)
+                if (!submitted) {
+                    // One retry on the exact Send button; never IME Enter
+                    // while a Send node exists.
+                    if (tapGeminiSendButtonExact(800)) {
+                        Thread.sleep(900)
+                        submitted = !aiInputHasQuery(query)
+                    }
+                }
+            } else {
+                // No "Send" node after ~1.5 s: IME Enter is the allowed fallback.
+                submitted = submitViaImeEnter(diag, inputTarget, query)
+            }
+        } else {
+            submitted = tapAiSendButton(rootInActiveWindow)
+            if (!submitted || aiInputHasQuery(query)) {
+                val jevSend = JevBoxLocator.locateIfPresent(
+                    this,
+                    "send or submit arrow button next to the message input box"
+                )
+                DiagnosticLogger.action(
+                    diag,
+                    "ai_send_jev",
+                    "send or submit arrow button next to the message input box",
+                    jevSend,
+                    "visual fallback for Send arrow"
+                )
+                if (jevSend) {
+                    Thread.sleep(350)
+                    if (!aiInputHasQuery(query)) submitted = true
+                }
+                if (!submitted || aiInputHasQuery(query)) {
+                    // IME Enter fallback ONLY when the text stays unsubmitted.
+                    submitted = submitViaImeEnter(diag, inputTarget, query)
+                }
+            }
+        }
+        if (!submitted) {
+            DiagnosticLogger.action(
+                diag, "ai_send_verify", "Send", false,
+                "query stayed in the input box after Send and IME Enter"
+            )
+            logGeminiStep(
+                diag,
+                isGemini,
+                "gemini_send",
+                "Send",
+                false,
+                "query stayed in the input box after Send and IME Enter"
+            )
+            return AiAskResult.FAILED
+        }
+        logGeminiStep(diag, isGemini, "gemini_send", "Send", true, "query submitted")
+        Thread.sleep(900)
+        hideImeIfVisible()
+        return AiAskResult.ASKED
+    }
+
+    private fun logGeminiStep(
+        diag: DiagnosticLogger.CommandContext?,
+        isGemini: Boolean,
+        kind: String,
+        target: String,
+        matched: Boolean,
+        reason: String
+    ) {
+        if (!isGemini) return
+        DiagnosticLogger.action(diag, kind, target, matched, reason)
+    }
+
+    /**
+     * Expands Gemini's collapsed half-sheet input in three staged retries:
+     * center dispatchGesture on the collapsed EditText, ACTION_CLICK on the
+     * EditText and its clickable half-sheet parent, then a center tap on the
+     * half-sheet itself. Each stage waits 750 ms and re-queries a fresh tree.
+     */
+    private fun expandGeminiCollapsedInput(
+        diag: DiagnosticLogger.CommandContext?,
+        isGemini: Boolean,
+        collapsedField: AccessibilityNodeInfo,
+        appName: String
+    ): AccessibilityNodeInfo? {
+        var expanded: AccessibilityNodeInfo? = null
+
+        // Stage 1: dispatchGesture center tap on the collapsed EditText.
+        val firstBounds = Rect()
+        collapsedField.getBoundsInScreen(firstBounds)
+        val centerTap = if (firstBounds.width() > 0 && firstBounds.height() > 0) {
+            gestureAt(firstBounds.centerX().toFloat(), firstBounds.centerY().toFloat())
+        } else false
+        Thread.sleep(750)
+        var fresh = rootInActiveWindow
+        expanded = fresh?.let { freshAiPromptAfterExpand(it, appName) }
+        logGeminiStep(
+            diag,
+            isGemini,
+            "gemini_expand",
+            "center_edit_text",
+            expanded != null,
+            "stage1 dispatchGesture=$centerTap bounds=${firstBounds.toShortString()} " +
+                "expanded=${expanded?.let { describeAiNode(it) } ?: "none"}"
+        )
+
+        // Stage 2: ACTION_CLICK on the EditText AND its clickable parent.
+        if (expanded == null) {
+            fresh = rootInActiveWindow
+            val edit = fresh?.let { findCollapsedGeminiNode(it) } ?: collapsedField
+            val editClicked = edit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val parent = findClickableGeminiHalfSheetParent(edit, fresh)
+            val parentClicked = parent?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            Thread.sleep(750)
+            fresh = rootInActiveWindow
+            expanded = fresh?.let { freshAiPromptAfterExpand(it, appName) }
+            logGeminiStep(
+                diag,
+                isGemini,
+                "gemini_expand",
+                "action_click_edit_parent",
+                expanded != null,
+                "stage2 editClick=$editClicked parentClick=$parentClicked " +
+                    "parent=${parent?.let { describeAiNode(it) } ?: "none"} " +
+                    "expanded=${expanded?.let { describeAiNode(it) } ?: "none"}"
+            )
+        }
+
+        // Stage 3: tap the center of assistant_robin_chat_input_half_sheet.
+        if (expanded == null) {
+            fresh = rootInActiveWindow
+            val sheet = fresh?.let {
+                findNodeByViewId(it, "assistant_robin_chat_input_half_sheet", exactSuffix = true)
+                    ?: findNodeByViewId(it, "assistant_robin_chat_input_half_sheet")
+            }
+            val sheetBounds = Rect()
+            sheet?.getBoundsInScreen(sheetBounds)
+            val sheetTap = if (sheetBounds.width() > 0 && sheetBounds.height() > 0) {
+                gestureAt(
+                    sheetBounds.centerX().toFloat(),
+                    sheetBounds.centerY().toFloat()
+                )
+            } else false
+            Thread.sleep(750)
+            fresh = rootInActiveWindow
+            expanded = fresh?.let { freshAiPromptAfterExpand(it, appName) }
+            logGeminiStep(
+                diag,
+                isGemini,
+                "gemini_expand",
+                "center_half_sheet",
+                expanded != null,
+                "stage3 dispatchGesture=$sheetTap bounds=${sheetBounds.toShortString()} " +
+                    "expanded=${expanded?.let { describeAiNode(it) } ?: "none"}"
+            )
+        }
+
+        DiagnosticLogger.action(
+            diag,
+            "ai_input_expand",
+            describeAiNode(collapsedField),
+            expanded != null,
+            "staged expansion result=${expanded?.let { describeAiNode(it) } ?: "still collapsed"}"
+        )
+        return expanded
+    }
+
+    private fun findCollapsedGeminiNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var byId: AccessibilityNodeInfo? = null
+        var byLabel: AccessibilityNodeInfo? = null
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || !node.isVisibleToUser) return
+            val id = node.viewIdResourceName?.toString().orEmpty().lowercase(Locale.US)
+            if (id.contains("collapsed")) {
+                if (byId == null) byId = node
+            } else if (node.isEditable && isCollapsedAiInput(node)) {
+                if (byLabel == null) byLabel = node
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return byId ?: byLabel
+    }
+
+    private fun findClickableGeminiHalfSheetParent(
+        node: AccessibilityNodeInfo,
+        root: AccessibilityNodeInfo?
+    ): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (current != null && hops < 6) {
+            val id = current.viewIdResourceName?.toString().orEmpty()
+            if (id.endsWith("assistant_robin_chat_input_half_sheet", ignoreCase = true) &&
+                current.isClickable
+            ) {
+                return current
+            }
+            current = current.parent
+            hops++
+        }
+        return root?.let {
+            findNodeByViewId(it, "assistant_robin_chat_input_half_sheet", exactSuffix = true)
+                ?: findNodeByViewId(it, "assistant_robin_chat_input_half_sheet")
+        }
+    }
+
+    private fun activeAiPrompt(root: AccessibilityNodeInfo, appName: String): AccessibilityNodeInfo? =
+        focusedEditable(root) ?: aiPromptField(root, appName)
+
+    /** True for Gemini's collapsed half-sheet input before it expands. */
+    private fun isCollapsedAiInput(node: AccessibilityNodeInfo): Boolean {
+        val viewId = node.viewIdResourceName?.toString().orEmpty().lowercase(Locale.US)
+        val text = node.text?.toString()?.trim().orEmpty().lowercase(Locale.US)
+        val desc = node.contentDescription?.toString()?.trim().orEmpty().lowercase(Locale.US)
+        val labels = listOf(text, desc).filter { it.isNotEmpty() }.joinToString(" ")
+        val collapsedLabel = labels == "ask gemini" || labels == "try @ for more" ||
+            labels == "try @ for more "
+        if (viewId.contains("collapsed")) {
+            // The expanded Compose input can keep the "collapsed" ViewId while
+            // holding the typed query; only an empty/placeholder node is closed.
+            return text.isEmpty() || collapsedLabel
+        }
+        if (!collapsedLabel) return false
+        // Once the half-sheet expands the ViewId changes and the collapsed
+        // half-sheet disappears; only treat the label as proof while it sits
+        // on the collapsed/half-sheet node (or has no ViewId at all).
+        return viewId.isEmpty() || viewId.contains("half_sheet")
+    }
+
+    /**
+     * Taps the collapsed input with both ACTION_CLICK and a center
+     * dispatchGesture so apps that ignore the accessibility click still expand.
+     */
+    private fun tapCollapsedAiInput(node: AccessibilityNodeInfo): Boolean {
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val gestured = if (bounds.width() > 0 && bounds.height() > 0) {
+            gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+        } else {
+            val dm = resources.displayMetrics
+            gestureAt(dm.widthPixels / 2f, dm.heightPixels * 0.9f)
+        }
+        return clicked || gestured
+    }
+
+    /** Fresh tree lookup for the newly focused, expanded (non-collapsed) input. */
+    private fun freshAiPromptAfterExpand(
+        root: AccessibilityNodeInfo,
+        appName: String
+    ): AccessibilityNodeInfo? {
+        // The expanded Compose box can retain the collapsed EditText id while
+        // gaining assistant_robin_chat_input_box; accept that as proof.
+        val expandedMarker = findNodeByViewId(root, "assistant_robin_chat_input_box") != null
+        focusedEditable(root)?.takeIf { expandedMarker || !isCollapsedAiInput(it) }
+            ?.let { return it }
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        edits.firstOrNull {
+            (expandedMarker || !isCollapsedAiInput(it)) &&
+                it.viewIdResourceName?.toString()?.contains("assistant_robin_input") == true
+        }?.let { return it }
+        edits.firstOrNull { expandedMarker || !isCollapsedAiInput(it) }?.let { return it }
+        return aiPromptField(root, appName)?.takeIf { expandedMarker || !isCollapsedAiInput(it) }
+    }
+
+    private fun describeAiNode(node: AccessibilityNodeInfo): String {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        val cls = node.className?.toString().orEmpty()
+        val hint = node.hintText?.toString().orEmpty()
+        return "class=$cls bounds=${r.toShortString()} editable=${node.isEditable} " +
+            (if (hint.isNotEmpty()) "hint=$hint" else "")
+    }
+
+    /**
+     * Gemini-only text entry: tap the collapsed half-sheet input, re-fetch a
+     * fresh tree for the real editable node, try ACTION_SET_TEXT, verify the
+     * text changed (300 ms later), then fall back to clipboard + ACTION_PASTE.
+     * Every attempt logs the node view id/class/editable/focused and text.
+     */
+    private fun enterGeminiQuery(query: String): Boolean {
+        val diag = DiagnosticLogger.current
+        setClipboard(query)
+        var root = rootInActiveWindow
+        val collapsed = root?.let {
+            findNodeByViewId(
+                it,
+                "assistant_robin_input_collapsed_text_half_sheet",
+                exactSuffix = true
+            )
+        }
+        if (collapsed != null) {
+            DiagnosticLogger.action(
+                diag,
+                "gemini_input_tap_before",
+                describeGeminiNode(collapsed),
+                true,
+                "tapping collapsed half-sheet input to focus/expand before typing"
+            )
+            collapsed.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            var tapped = collapsed.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (!tapped) tapped = tapNode(collapsed)
+            DiagnosticLogger.action(
+                diag,
+                "gemini_input_tap_after",
+                describeGeminiNode(collapsed),
+                tapped,
+                "tap result=$tapped; re-fetching fresh root"
+            )
+            Thread.sleep(300)
+        } else {
+            DiagnosticLogger.action(
+                diag,
+                "gemini_input_tap_before",
+                "none",
+                false,
+                "assistant_robin_input_collapsed_text_half_sheet not found; " +
+                    "using focused/editable node"
+            )
+        }
+
+        root = rootInActiveWindow
+        var target = findGeminiEditable(root)
+        if (target == null) {
+            DiagnosticLogger.action(
+                diag,
+                "gemini_set_text_before",
+                "none",
+                false,
+                "no editable input node after tapping collapsed input"
+            )
+            return false
+        }
+        if (isPasswordNode(target)) return false
+
+        val beforeSet = target.text?.toString().orEmpty()
+        DiagnosticLogger.action(
+            diag,
+            "gemini_set_text_before",
+            describeGeminiNode(target),
+            true,
+            "before ACTION_SET_TEXT text='${beforeSet.take(80)}'"
+        )
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val setResult = setText(target, query)
+        Thread.sleep(300)
+        root = rootInActiveWindow
+        var fresh = findGeminiEditable(root)
+        val afterSet = fresh?.text?.toString().orEmpty()
+        var verified = fresh != null && aiNodeHasQuery(fresh, query)
+        DiagnosticLogger.action(
+            diag,
+            "gemini_set_text_after",
+            fresh?.let { describeGeminiNode(it) } ?: "none",
+            verified,
+            "ACTION_SET_TEXT result=$setResult before='${beforeSet.take(80)}' " +
+                "after='${afterSet.take(80)}' queryVisible=$verified"
+        )
+        if (verified) return true
+
+        // Clipboard paste fallback on the focused editable node.
+        target = fresh ?: findGeminiEditable(root) ?: target
+        val beforePaste = target.text?.toString().orEmpty()
+        DiagnosticLogger.action(
+            diag,
+            "gemini_paste_before",
+            describeGeminiNode(target),
+            true,
+            "before ACTION_PASTE text='${beforePaste.take(80)}' " +
+                "clipboard='${query.take(80)}'"
+        )
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        setClipboard(query)
+        val pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        Thread.sleep(300)
+        root = rootInActiveWindow
+        fresh = findGeminiEditable(root)
+        val afterPaste = fresh?.text?.toString().orEmpty()
+        verified = fresh != null && aiNodeHasQuery(fresh, query)
+        DiagnosticLogger.action(
+            diag,
+            "gemini_paste_after",
+            fresh?.let { describeGeminiNode(it) } ?: "none",
+            verified,
+            "ACTION_PASTE result=$pasted before='${beforePaste.take(80)}' " +
+                "after='${afterPaste.take(80)}' queryVisible=$verified"
+        )
+        return verified
+    }
+
+    /** Prefers the focused editor, then the expanded Gemini chat input box. */
+    private fun findGeminiEditable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        focusedEditable(root)?.let { return it }
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        edits.firstOrNull {
+            val id = it.viewIdResourceName.orEmpty().lowercase(Locale.US)
+            id.contains("assistant_robin_chat_input_box") ||
+                id.contains("assistant_robin_input")
+        }?.let { return it }
+        return edits.firstOrNull() ?: findFirstEditText(root)
+    }
+
+    private fun describeGeminiNode(node: AccessibilityNodeInfo): String {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        return "viewId=${node.viewIdResourceName ?: "none"} " +
+            "className=${node.className?.toString() ?: "none"} " +
+            "isEditable=${node.isEditable} isFocused=${node.isFocused} " +
+            "text='${node.text?.toString()?.take(80).orEmpty()}' " +
+            "hint='${node.hintText?.toString()?.take(40).orEmpty()}' " +
+            "bounds=${r.toShortString()}"
+    }
+
+    private fun enterAiQuery(target: AccessibilityNodeInfo, query: String): Boolean {
+        if (isPasswordNode(target)) return false
+        val diag = DiagnosticLogger.current
+        setClipboard(query)
+        val active = runCatching {
+            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull() ?: target
+        active.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        active.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        DiagnosticLogger.action(
+            diag, "ai_input_node", describeAiNode(active), true,
+            "active input node focused; clipboard populated"
+        )
+        val setResult = setText(active, query)
+        active.refresh()
+        val verified = aiNodeHasQuery(active, query)
+        DiagnosticLogger.action(
+            diag,
+            "ai_set_text",
+            describeAiNode(active),
+            setResult && verified,
+            "ACTION_SET_TEXT result=$setResult queryVisible=$verified"
+        )
+        if (verified) return true
+        // Compose/WebView inputs frequently ignore ACTION_SET_TEXT: paste now.
+        val focused = runCatching {
+            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull() ?: active
+        focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        Thread.sleep(80)
+        val pasted = focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        DiagnosticLogger.action(
+            diag,
+            "ai_paste",
+            describeAiNode(focused),
+            pasted,
+            "ACTION_PASTE result=$pasted"
+        )
+        Thread.sleep(200)
+        val ok = aiInputHasQuery(query) || aiNodeHasQuery(focused, query)
+        DiagnosticLogger.action(
+            diag,
+            "ai_paste_verify",
+            describeAiNode(focused),
+            ok,
+            "queryVisibleAfterPaste=$ok"
+        )
+        return ok
+    }
+
+    private fun aiNodeHasQuery(node: AccessibilityNodeInfo, query: String): Boolean {
+        val shown = node.text?.toString()?.trim().orEmpty()
+        if (shown.isEmpty()) return false
+        val hint = node.hintText?.toString()?.trim().orEmpty()
+        if (hint.isNotEmpty() && shown.equals(hint, ignoreCase = true)) return false
+        val wanted = query.trim()
+        if (wanted.isEmpty()) return false
+        if (shown.contains(wanted, ignoreCase = true)) return true
+        val probe = wanted.take(12)
+        return probe.length >= 3 && shown.contains(probe, ignoreCase = true)
+    }
+
+    private fun aiInputHasQuery(query: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = runCatching {
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull()
+        if (focused != null && aiNodeHasQuery(focused, query)) return true
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        if (edits.any { aiNodeHasQuery(it, query) }) return true
+        return false
+    }
+
+    private val AI_HINT_WORDS = listOf(
+        "Message", "Ask Gemini", "Ask ChatGPT", "Reply to Claude", "Prompt"
+    )
+
+    private fun aiPackageFor(appName: String): String? {
+        val name = appName.trim().lowercase(Locale.US)
+        return when {
+            name.contains("chatgpt") || name.contains("gpt") -> "com.openai.chatgpt"
+            name.contains("gemini") || name.contains("bard") -> "com.google.android.apps.bard"
+            name.contains("claude") -> "com.anthropic.claude"
+            name.contains("perplexity") -> "com.perplexity.ai"
+            name.contains("copilot") -> "com.microsoft.copilot"
+            else -> null
+        }
+    }
+
+    /**
+     * Packages that can be the real foreground window for an AI app. Gemini's
+     * UI is hosted by the Google app (googlequicksearchbox) on many devices
+     * even when the launcher entry resolves to com.google.android.apps.bard.
+     */
+    fun aiForegroundPackages(appName: String): Set<String> {
+        val name = appName.trim().lowercase(Locale.US)
+        return when {
+            name.contains("gemini") || name.contains("bard") -> setOf(
+                "com.google.android.googlequicksearchbox",
+                "com.google.android.apps.bard",
+                "com.google.android.apps.bard.debug"
+            )
+            name.contains("chatgpt") || name.contains("gpt") -> setOf("com.openai.chatgpt")
+            name.contains("claude") -> setOf("com.anthropic.claude")
+            name.contains("perplexity") -> setOf("com.perplexity.ai")
+            name.contains("copilot") -> setOf("com.microsoft.copilot")
+            else -> emptySet()
+        }
+    }
+
+    /** Polls the foreground package every 250 ms for up to [timeoutMs]. */
+    fun waitForAiForeground(appName: String, timeoutMs: Long = 5_000): Boolean {
+        val pkgs = aiForegroundPackages(appName)
+        val fallbackPkg = aiPackageFor(appName)
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            val current = currentPackage()
+            if (pkgs.isNotEmpty() && current in pkgs) return true
+            if (pkgs.isEmpty() && fallbackPkg != null && current == fallbackPkg) return true
+            if (SystemClock.uptimeMillis() >= deadline) return false
+            Thread.sleep(250)
+        }
+    }
+
+    /**
+     * Polls every 250 ms for the editable prompt node: Gemini's half-sheet
+     * EditText by id, or any visible isEditable node for ChatGPT and others.
+     */
+    private fun pollAiInputField(
+        isGemini: Boolean,
+        appName: String,
+        timeoutMs: Long = 4_500
+    ): AccessibilityNodeInfo? {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                if (isGemini) {
+                    findNodeByViewId(
+                        root,
+                        "assistant_robin_input_collapsed_text_half_sheet",
+                        exactSuffix = true
+                    )?.takeIf { it.isEditable }?.let { return it }
+                }
+                focusedEditable(root)?.let { return it }
+                findFirstEditText(root)?.let { return it }
+                if (isGemini) {
+                    aiPromptField(root, appName)?.let { return it }
+                }
+            }
+            if (SystemClock.uptimeMillis() >= deadline) return null
+            Thread.sleep(250)
+        }
+    }
+
+    private fun aiPromptField(root: AccessibilityNodeInfo, appName: String): AccessibilityNodeInfo? {
+        val fields = mutableListOf<AccessibilityNodeInfo>()
+        val height = resources.displayMetrics.heightPixels
+        collectAiPromptFields(root, fields, appName, height, 0)
+        if (fields.isEmpty()) return null
+        // The prompt box sits near the bottom; pick the lowest/bottom-most editor.
+        return fields.maxByOrNull {
+            val r = Rect()
+            it.getBoundsInScreen(r)
+            var score = r.centerY()
+            if (it.isEditable) score += height
+            if (r.centerY() > height * 0.55f) score += height / 2
+            score
+        }
+    }
+
+    private fun collectAiPromptFields(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        appName: String,
+        height: Int,
+        depth: Int
+    ) {
+        if (depth > 40 || out.size > 40) return
+        if (node.isVisibleToUser) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val onScreen = r.width() > 0 && r.height() > 0
+            if (onScreen && node.isEditable) {
+                out.add(node)
+            } else if (onScreen && r.centerY() > height * 0.45f) {
+                val label = listOfNotNull(
+                    node.contentDescription?.toString(),
+                    node.hintText?.toString(),
+                    node.text?.toString()
+                ).joinToString(" ")
+                val hint = AI_HINT_WORDS.any { label.contains(it, ignoreCase = true) } ||
+                    (appName.isNotBlank() && label.contains("Ask ${appName.trim()}", ignoreCase = true))
+                val isEdit = node.className?.toString()?.contains("EditText") == true
+                if (hint && (node.isFocusable || node.isClickable || isEdit)) {
+                    out.add(node)
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectAiPromptFields(child, out, appName, height, depth + 1)
+        }
+    }
+
+    private fun tapAiBottomInputBar(root: AccessibilityNodeInfo) {
+        val height = resources.displayMetrics.heightPixels
+        val width = resources.displayMetrics.widthPixels
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        collectBottomClickables(root, candidates, height, 0)
+        val target = candidates.minByOrNull { node ->
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            kotlin.math.abs(r.centerY() - height * 0.93f).toInt()
+        }
+        val tapped = target?.let { tapNode(it) } == true
+        if (!tapped) gestureAt(width / 2f, height * 0.92f)
+    }
+
+    private fun collectBottomClickables(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        height: Int,
+        depth: Int
+    ) {
+        if (depth > 40 || out.size > 40) return
+        if (node.isVisibleToUser) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0 && r.centerY() > height * 0.80f &&
+                (node.isClickable || node.isFocusable)
+            ) {
+                out.add(node)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectBottomClickables(child, out, height, depth + 1)
+        }
+    }
+
+    private fun aiConversationVisible(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        return aiConversationVisible(root, 0)
+    }
+
+    private fun aiConversationVisible(node: AccessibilityNodeInfo, depth: Int): Boolean {
+        if (depth > 40) return false
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US).orEmpty()
+            if (text.length >= 80) return true
+            if (desc.contains("regenerate") || desc == "copy" ||
+                desc.contains("good response") || desc.contains("bad response")
+            ) return true
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (aiConversationVisible(child, depth + 1)) return true
+        }
+        return false
+    }
+
+    /** Last-resort IME Enter key action when no Send button is available. */
+    private fun submitViaImeEnter(
+        diag: DiagnosticLogger.CommandContext?,
+        inputTarget: AccessibilityNodeInfo,
+        query: String
+    ): Boolean {
+        val focused = runCatching {
+            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull() ?: inputTarget
+        var ime = false
+        if (!isPasswordNode(focused)) {
+            focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (Build.VERSION.SDK_INT >= 30) {
+                ime = focused.performAction(
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+                )
+            }
+        }
+        if (!ime) ime = pressImeEnterKey()
+        DiagnosticLogger.action(
+            diag,
+            "ai_send_ime_enter",
+            describeAiNode(focused),
+            ime,
+            "IME Enter fallback because query stayed in input box"
+        )
+        if (!ime) return false
+        Thread.sleep(500)
+        return !aiInputHasQuery(query)
+    }
+
+    /**
+     * Polls for the Gemini Send icon (contentDescription exactly "Send"),
+     * walks up to its first clickable ancestor and invokes ACTION_CLICK.
+     */
+    private fun tapGeminiSendButtonExact(timeoutMs: Long): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            val root = rootInActiveWindow
+            val send = root?.let { findExactDescriptionNode(it, "Send") }
+            if (send != null) {
+                var clickable: AccessibilityNodeInfo? = send
+                var hops = 0
+                while (clickable != null && hops < 6 && !clickable.isClickable) {
+                    clickable = clickable.parent
+                    hops++
+                }
+                val target = clickable ?: send
+                var clicked = target.isClickable &&
+                    target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val bounds = Rect()
+                target.getBoundsInScreen(bounds)
+                if (!clicked && bounds.width() > 0 && bounds.height() > 0) {
+                    clicked = gestureAt(
+                        bounds.centerX().toFloat(),
+                        bounds.centerY().toFloat()
+                    )
+                }
+                if (clicked) {
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        showTargetRing(bounds)
+                    }
+                    return true
+                }
+            }
+            if (SystemClock.uptimeMillis() >= deadline) return false
+            Thread.sleep(250)
+        }
+    }
+
+    private fun findExactDescriptionNode(
+        node: AccessibilityNodeInfo,
+        target: String
+    ): AccessibilityNodeInfo? {
+        if (!node.isVisibleToUser) return null
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        if (desc.equals(target, ignoreCase = true)) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findExactDescriptionNode(child, target)?.let { return it }
+        }
+        return null
+    }
+
+    private fun tapAiSendButton(root: AccessibilityNodeInfo? = rootInActiveWindow): Boolean {
+        val diag = DiagnosticLogger.current
+        val r = root
+        if (r == null) {
+            DiagnosticLogger.action(diag, "ai_send_button", "none", false, "no active root")
+            return false
+        }
+        val labels = listOf("Send prompt", "Send message", "Send", "Submit", "Up arrow")
+        for (label in labels) {
+            val node = findNodeByDescriptionContains(r, label)
+                ?: findNodeByText(r, label)
+            if (node != null) {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val tapped = tapNode(node)
+                DiagnosticLogger.action(
+                    diag,
+                    "ai_send_button",
+                    label,
+                    tapped,
+                    "bounds=${bounds.toShortString()} tap=$tapped"
+                )
+                if (tapped) return true
+            }
+        }
+        // Rightmost clickable icon beside/inside the input container.
+        val dm = resources.displayMetrics
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        collectBottomClickables(r, candidates, dm.heightPixels, 0)
+        val rightmost = candidates
+            .filter { node ->
+                val b = Rect()
+                node.getBoundsInScreen(b)
+                b.centerY() > dm.heightPixels * 0.62f &&
+                    b.width() <= dp(120) && b.height() <= dp(120)
+            }
+            .maxByOrNull { node ->
+                val b = Rect()
+                node.getBoundsInScreen(b)
+                b.right
+            }
+        if (rightmost == null) {
+            DiagnosticLogger.action(
+                diag, "ai_send_button", "rightmost", false, "no labeled or rightmost icon"
+            )
+            return false
+        }
+        val bounds = Rect()
+        rightmost.getBoundsInScreen(bounds)
+        val tapped = tapNode(rightmost)
+        DiagnosticLogger.action(
+            diag,
+            "ai_send_button",
+            "rightmost",
+            tapped,
+            "bounds=${bounds.toShortString()} tap=$tapped"
+        )
+        return tapped
+    }
+
     /**
      * Hides the soft keyboard when it is still covering the lower half of the
      * screen after a search submit. Some IME windows swallow taps that land near
@@ -626,6 +1680,56 @@ class JulyAccessibilityService : AccessibilityService() {
             if (clickOnText(label, allowRisky = true)) return true
         }
         return swipeUpOnIncomingCall()
+    }
+
+    /** Declines or ends a call through the dialer's on-screen buttons. */
+    fun declineCallBlocking(): Boolean {
+        val labels = listOf(
+            "Decline", "Decline call", "Reject", "Reject call",
+            "End call", "End", "Hang up", "Disconnect"
+        )
+        for (label in labels) {
+            if (clickDescriptionBlocking(label, 1)) return true
+            if (clickOnText(label, allowRisky = true)) return true
+        }
+        return false
+    }
+
+    /** True when the OEM dual-SIM picker ("SIM 1" / "SIM 2" / "Call with") is open. */
+    fun simPickerVisibleBlocking(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val labels = listOf("SIM 1", "SIM 2", "Call with", "Select SIM", "Choose SIM")
+        return labels.any {
+            findNodeByText(root, it) != null || findNodeByDescription(root, it) != null
+        }
+    }
+
+    /** Picks a SIM slot in the OEM picker; 1 or 2. */
+    fun chooseSimBlocking(sim: Int): Boolean {
+        if (sim !in 1..2) return false
+        for (label in listOf("SIM $sim", "SIM$sim", "Sim $sim")) {
+            if (clickDescriptionBlocking(label, 2)) return true
+            if (clickOnText(label, allowRisky = true)) return true
+        }
+        return false
+    }
+
+    /** Taps the dialer's Speaker/Speakerphone control when audio routing failed. */
+    fun enableSpeakerFromUiBlocking(): Boolean {
+        for (label in listOf("Speaker", "Speakerphone", "Speaker phone", "Loudspeaker")) {
+            if (clickDescriptionBlocking(label, 2)) return true
+            if (clickOnText(label, allowRisky = true)) return true
+        }
+        return false
+    }
+
+    /** Taps a visible Silence/Silent button on the incoming-call screen. */
+    fun silenceRingerFromUiBlocking(): Boolean {
+        for (label in listOf("Silence", "Silent", "Mute")) {
+            if (clickDescriptionBlocking(label, 1)) return true
+            if (clickOnText(label, allowRisky = true)) return true
+        }
+        return false
     }
 
     /** Swipe up from the bottom of the incoming-call screen, as a last resort. */
@@ -1010,6 +2114,790 @@ class JulyAccessibilityService : AccessibilityService() {
             Thread.sleep(150)
         }
         return false
+    }
+
+    /** Reads whatever is currently in WhatsApp's message box. */
+    fun whatsAppMessageText(): String {
+        val root = rootInActiveWindow ?: return ""
+        val entry = findNodeByViewId(root, ":id/entry", exactSuffix = true)
+            ?: findNodeByViewId(root, "entry")
+            ?: findLastEditable(root)
+            ?: return ""
+        return entry.text?.toString()?.trim().orEmpty()
+    }
+
+    /**
+     * Appends [extra] to the existing draft instead of replacing it. This is
+     * the "also add ... to that message" path.
+     */
+    fun appendWhatsAppMessage(extra: String): Boolean {
+        val addition = extra.trim()
+        if (addition.isEmpty()) return false
+        val existing = whatsAppMessageText()
+        val combined = if (existing.isBlank()) addition else "$existing $addition".trim()
+        val root = rootInActiveWindow ?: return false
+        val node = findNodeByViewId(root, ":id/entry", exactSuffix = true)
+            ?: findNodeByViewId(root, "entry")
+            ?: findLastEditable(root)
+            ?: return false
+        if (isPasswordNode(node)) return false
+        return setText(node, combined)
+    }
+
+    /** Clears the message box, writes [text] and leaves it for Send. */
+    fun replaceWhatsAppMessage(text: String): Boolean {
+        if (text.isBlank()) return false
+        val root = rootInActiveWindow ?: return false
+        val node = findNodeByViewId(root, ":id/entry", exactSuffix = true)
+            ?: findNodeByViewId(root, "entry")
+            ?: findLastEditable(root)
+            ?: return false
+        if (isPasswordNode(node)) return false
+        setText(node, "")
+        Thread.sleep(120)
+        return setText(node, text)
+    }
+
+    /** True when WhatsApp (or WhatsApp Business) is the foreground app. */
+    fun isWhatsAppForeground(): Boolean {
+        val pkg = currentPackage() ?: return false
+        return pkg == WHATSAPP_PACKAGE || pkg == WHATSAPP_BUSINESS_PACKAGE
+    }
+
+    enum class WhatsAppChatOpenResult { OPENED, AMBIGUOUS, NOT_FOUND }
+
+    private val WHATSAPP_RECENT_MATCH_THRESHOLD = 0.95
+
+    private data class WhatsAppRecentCandidate(
+        val container: AccessibilityNodeInfo,
+        val title: String,
+        val score: Double
+    )
+
+    /**
+     * If WhatsApp is already showing a conversation, leave it and return to the
+     * Chats list. Back navigation is tried first; a clean relaunch is the
+     * fallback so a stale chat can never hijack the next call/search.
+     */
+    private fun leaveWhatsAppChatIfNeeded() {
+        val pkg = currentPackage()
+        if (pkg != WHATSAPP_PACKAGE && pkg != WHATSAPP_BUSINESS_PACKAGE) return
+        if (!whatsAppChatLoaded()) return
+        val diag = DiagnosticLogger.current
+        DiagnosticLogger.action(
+            diag,
+            "whatsapp_reset_chat",
+            pkg,
+            true,
+            "already inside a WhatsApp chat; returning to the Chats list"
+        )
+        var onChats = false
+        for (attempt in 0..1) {
+            runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }
+            Thread.sleep(600)
+            val now = currentPackage()
+            if (now != WHATSAPP_PACKAGE && now != WHATSAPP_BUSINESS_PACKAGE) break
+            if (!whatsAppChatLoaded()) {
+                onChats = true
+                break
+            }
+        }
+        if (onChats) return
+        val relaunchPkg =
+            if (pkg == WHATSAPP_BUSINESS_PACKAGE) WHATSAPP_BUSINESS_PACKAGE else WHATSAPP_PACKAGE
+        val intent = packageManager.getLaunchIntentForPackage(relaunchPkg)
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            runCatching { startActivity(intent) }
+            Thread.sleep(1200)
+        }
+        if (whatsAppChatLoaded()) {
+            for (attempt in 0..1) {
+                runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }
+                Thread.sleep(500)
+                if (!whatsAppChatLoaded()) break
+            }
+        }
+        DiagnosticLogger.action(
+            diag,
+            "whatsapp_reset_chat",
+            relaunchPkg,
+            !whatsAppChatLoaded(),
+            "relaunched WhatsApp to the Chats list"
+        )
+    }
+
+    /**
+     * Opens WhatsApp's Search, types [contactName], then polls for up to
+     * 4000 ms (fresh tree every 300 ms) until a contact result row or recent
+     * contact chip matches the target. Message previews and dates are ignored.
+     */
+    fun openWhatsAppChatByNameBlocking(contactName: String): WhatsAppChatOpenResult {
+        val name = contactName.trim()
+        if (name.isEmpty()) return WhatsAppChatOpenResult.NOT_FOUND
+        // A previous call/chat may have left us inside another conversation.
+        // Return to WhatsApp's Chats list before searching for this contact.
+        leaveWhatsAppChatIfNeeded()
+        var root = rootInActiveWindow
+        if (findFirstEditText(root) == null) {
+            val opened = clickDescriptionBlocking("Search", tries = 3) ||
+                clickOnTextBlocking("Search", maxScrolls = 0, allowRisky = true) ||
+                root?.let { r ->
+                    findNodeByViewId(r, "menuitem_search")
+                        ?.let { tapNode(it) } == true
+                } == true ||
+                findSearchControl(root)?.let { tapNode(it) } == true
+            if (!opened) {
+                // Main WhatsApp screen exposes the search icon by view id.
+                rootInActiveWindow?.let { r ->
+                    findNodeByViewId(r, "search")
+                        ?.let { tapNode(it) }
+                }
+            }
+            Thread.sleep(600)
+        }
+        root = rootInActiveWindow ?: return WhatsAppChatOpenResult.NOT_FOUND
+
+        // Recent chips are only a shortcut when the chip name is at least 95%
+        // similar to the requested contact. Never tap a weaker recent chip.
+        val recentCandidates = findWhatsAppRecentCandidates(root, name)
+        val acceptedRecent = recentCandidates
+            .filter { it.score >= WHATSAPP_RECENT_MATCH_THRESHOLD }
+            .maxByOrNull { it.score }
+        if (acceptedRecent != null) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "whatsapp_search_row",
+                acceptedRecent.title,
+                true,
+                "recent_container accepted score=${formatSimilarity(acceptedRecent.score)} " +
+                    "candidate=${acceptedRecent.title.take(60)} requested=${name.take(60)} " +
+                    "bounds=${boundsOf(acceptedRecent.container)}"
+            )
+            if (tapWhatsAppContainer(acceptedRecent.container)) {
+                Thread.sleep(1000)
+                if (whatsAppChatLoaded()) return WhatsAppChatOpenResult.OPENED
+                Thread.sleep(600)
+                if (whatsAppChatLoaded()) return WhatsAppChatOpenResult.OPENED
+            }
+            root = rootInActiveWindow ?: return WhatsAppChatOpenResult.NOT_FOUND
+        }
+
+        var field = findNodeByViewId(root, "search_input", exactSuffix = true)
+            ?: focusedEditable(root) ?: findFirstEditText(root)
+            ?: findSearchControl(root)?.takeIf { it.isEditable || it.isFocusable }
+            ?: return WhatsAppChatOpenResult.NOT_FOUND
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_CLICK)) tapNode(field)
+        Thread.sleep(250)
+        root = rootInActiveWindow ?: return WhatsAppChatOpenResult.NOT_FOUND
+        var target = findNodeByViewId(root, "search_input", exactSuffix = true)
+            ?: focusedEditable(root) ?: findFirstEditText(root) ?: field
+        val placeholder = "Ask Meta AI or Search"
+        val current = target.text?.toString()?.trim().orEmpty()
+        if (current.isNotEmpty() && !current.equals(placeholder, ignoreCase = true)) {
+            // A previous search left text in the box: clear it first.
+            val cleared = setText(target, "")
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "whatsapp_search_clear",
+                current.take(40),
+                cleared,
+                "cleared stale WhatsApp search text before typing"
+            )
+            Thread.sleep(150)
+            root = rootInActiveWindow ?: return WhatsAppChatOpenResult.NOT_FOUND
+            target = findNodeByViewId(root, "search_input", exactSuffix = true)
+                ?: focusedEditable(root) ?: findFirstEditText(root) ?: target
+        }
+        if (!setText(target, name)) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "whatsapp_search_type",
+                name,
+                false,
+                "ACTION_SET_TEXT failed in WhatsApp search"
+            )
+            return WhatsAppChatOpenResult.NOT_FOUND
+        }
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "whatsapp_search_type",
+            name,
+            true,
+            "typed resolved contact name into WhatsApp search"
+        )
+
+        // Wait 400-600 ms for the contact list to refresh, then poll only real
+        // contact result rows (never recent_container chips).
+        Thread.sleep(500)
+        val deadline = SystemClock.uptimeMillis() + 4000L
+        var matched: MatchedWhatsAppRow<AccessibilityNodeInfo>? = null
+        var ambiguous = false
+        var lastRoot: AccessibilityNodeInfo? = null
+        while (true) {
+            val fresh = rootInActiveWindow
+            if (fresh != null) {
+                lastRoot = fresh
+                val contactMatches = findWhatsAppContactRows(fresh, name)
+                if (contactMatches.size > 1) {
+                    ambiguous = true
+                    break
+                }
+                if (contactMatches.size == 1) {
+                    matched = contactMatches.first()
+                    break
+                }
+            }
+            if (SystemClock.uptimeMillis() >= deadline) break
+            Thread.sleep(300)
+        }
+
+        if (ambiguous) return WhatsAppChatOpenResult.AMBIGUOUS
+        if (matched == null) {
+            val failureRoot = rootInActiveWindow ?: lastRoot
+            val height = resources.displayMetrics.heightPixels
+            val rows = failureRoot?.let {
+                collectWhatsAppRows(it, (height * 0.08f).toInt())
+            }.orEmpty()
+            logWhatsAppRowsSeen(rows, name)
+            val detail = whatsAppFailureScanDetail(failureRoot)
+            logWhatsAppFailure(
+                name,
+                rows,
+                "no matching contact_row_container after 4000 ms | $detail"
+            )
+            return WhatsAppChatOpenResult.NOT_FOUND
+        }
+
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "whatsapp_search_row",
+            matched.title,
+            true,
+            "matched container bounds=${boundsOf(matched.container)}"
+        )
+        if (!tapWhatsAppContainer(matched.container)) {
+            logWhatsAppFailure(name, emptyList(), "matched row tap failed")
+            return WhatsAppChatOpenResult.NOT_FOUND
+        }
+        Thread.sleep(1000)
+        if (whatsAppChatLoaded()) return WhatsAppChatOpenResult.OPENED
+        // Retry the matched container centre once if the chat is still loading.
+        val bounds = Rect()
+        matched.container.getBoundsInScreen(bounds)
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "whatsapp_row_retry",
+                name,
+                true,
+                "chat not loaded after 1000 ms; retrying container center via dispatchGesture"
+            )
+            gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+            Thread.sleep(1000)
+            if (whatsAppChatLoaded()) return WhatsAppChatOpenResult.OPENED
+        }
+        logWhatsAppFailure(name, emptyList(), "chat screen did not load after row tap")
+        return WhatsAppChatOpenResult.NOT_FOUND
+    }
+
+    private fun boundsOf(node: AccessibilityNodeInfo): String {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        return r.toShortString()
+    }
+
+    private fun findWhatsAppContactRows(
+        root: AccessibilityNodeInfo,
+        contactName: String
+    ): List<MatchedWhatsAppRow<AccessibilityNodeInfo>> =
+        WhatsAppRowSelector.findContactResultRows(
+            listOf(root),
+            idSuffix = { it.viewIdResourceName.orEmpty() },
+            textOf = { it.text?.toString().orEmpty() },
+            descriptionOf = { it.contentDescription?.toString().orEmpty() },
+            childrenOf = { node ->
+                (0 until node.childCount).mapNotNull { node.getChild(it) }
+            },
+            contactName = contactName
+        ).filter { it.container.isVisibleToUser }
+
+    private fun findWhatsAppRecentRows(
+        root: AccessibilityNodeInfo,
+        contactName: String
+    ): List<MatchedWhatsAppRow<AccessibilityNodeInfo>> =
+        WhatsAppRowSelector.findRecentContactRows(
+            listOf(root),
+            idSuffix = { it.viewIdResourceName.orEmpty() },
+            textOf = { it.text?.toString().orEmpty() },
+            descriptionOf = { it.contentDescription?.toString().orEmpty() },
+            childrenOf = { node ->
+                (0 until node.childCount).mapNotNull { node.getChild(it) }
+            },
+            contactName = contactName
+        ).filter { it.container.isVisibleToUser }
+
+    /**
+     * Every visible recent chip with its normalized similarity score. Each
+     * candidate is logged (name, requested name, score) so the >= 95% decision
+     * is auditable and weaker chips are explicitly skipped.
+     */
+    private fun findWhatsAppRecentCandidates(
+        root: AccessibilityNodeInfo,
+        contactName: String
+    ): List<WhatsAppRecentCandidate> {
+        val wanted = WhatsAppRowSelector.normalizeTitle(contactName)
+        if (wanted.isEmpty()) return emptyList()
+        val out = mutableListOf<WhatsAppRecentCandidate>()
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || !node.isVisibleToUser) return
+            val suffix = node.viewIdResourceName.orEmpty()
+                .substringAfterLast('/').lowercase(Locale.US)
+            if (suffix == "recent_container") {
+                val title = findRecentContactName(node, 0)
+                if (title != null) {
+                    val normalized = WhatsAppRowSelector.normalizeTitle(title)
+                    val score = if (normalized.isEmpty()) 0.0 else similarity(wanted, normalized)
+                    DiagnosticLogger.action(
+                        DiagnosticLogger.current,
+                        "whatsapp_recent_check",
+                        title,
+                        score >= WHATSAPP_RECENT_MATCH_THRESHOLD,
+                        "candidate=${title.take(60)} requested=${contactName.take(60)} " +
+                            "similarity=${formatSimilarity(score)} " +
+                            "threshold=${formatSimilarity(WHATSAPP_RECENT_MATCH_THRESHOLD)} " +
+                            "normalizedCandidate=$normalized " +
+                            "normalizedRequested=$wanted bounds=${boundsOf(node)}"
+                    )
+                    out.add(WhatsAppRecentCandidate(node, title, score))
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return out
+    }
+
+    private fun findRecentContactName(
+        node: AccessibilityNodeInfo,
+        depth: Int
+    ): String? {
+        if (depth > 20) return null
+        val suffix = node.viewIdResourceName.orEmpty()
+            .substringAfterLast('/').lowercase(Locale.US)
+        if (suffix == "recent_contact_name") {
+            val text = node.text?.toString()?.trim().orEmpty()
+                .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+            if (text.isNotEmpty()) return text
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findRecentContactName(child, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun formatSimilarity(score: Double): String =
+        String.format(Locale.US, "%.3f", score)
+
+    /** ACTION_CLICK first, then a center dispatchGesture fallback. */
+    private fun tapWhatsAppContainer(container: AccessibilityNodeInfo): Boolean {
+        val bounds = Rect()
+        container.getBoundsInScreen(bounds)
+        if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
+        if (container.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        return bounds.width() > 0 && bounds.height() > 0 &&
+            gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+    }
+
+    private fun logWhatsAppRowsSeen(rows: List<CollectedWhatsAppRow>, contactName: String) {
+        val diag = DiagnosticLogger.current
+        if (rows.isEmpty()) {
+            DiagnosticLogger.action(
+                diag,
+                "whatsapp_search_scan",
+                contactName,
+                false,
+                "WhatsAppRowSelector saw 0 rows | ${whatsAppFailureScanDetail(rootInActiveWindow)}"
+            )
+            return
+        }
+        val wanted = WhatsAppRowSelector.normalizeTitle(contactName)
+        for (row in rows) {
+            val debug = "title=${row.row.title} | subtitle=${row.row.subtitle} | " +
+                "viewId=${row.row.viewId} | section=${row.row.section} | " +
+                "bounds=${row.row.bounds}"
+            DiagnosticLogger.action(
+                diag,
+                "whatsapp_search_row",
+                row.row.title,
+                WhatsAppRowSelector.normalizeTitle(row.row.title) == wanted,
+                debug
+            )
+        }
+    }
+
+    /** Diagnostic summary of visible WhatsApp row nodes (never silent). */
+    private fun whatsAppFailureScanDetail(root: AccessibilityNodeInfo?): String {
+        if (root == null) return "scan no active root"
+        val containers = mutableListOf<String>()
+        val names = mutableListOf<String>()
+        val previews = mutableListOf<String>()
+        val dates = mutableListOf<String>()
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40) return
+            if (node.isVisibleToUser) {
+                val suffix = node.viewIdResourceName.orEmpty()
+                    .substringAfterLast('/').lowercase(Locale.US)
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                when (suffix) {
+                    "contact_row_container" -> containers.add(r.toShortString())
+                    "conversations_row_contact_name" ->
+                        names.add("${text.ifEmpty { desc }}@${r.toShortString()}")
+                    "single_msg_tv" -> previews.add(text.take(32))
+                    "conversations_row_date" -> dates.add(text.take(24))
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return "scan contact_rows=${containers.take(8)} " +
+            "contact_names=${names.take(8)} previews=${previews.take(4)} " +
+            "dates=${dates.take(4)}"
+    }
+
+    /**
+     * Taps the selected WhatsApp result row, waits 1000 ms, and confirms the
+     * conversation screen loaded (entry box or toolbar call icons). If still on
+     * the search screen it retries the row-center dispatchGesture tap once.
+     */
+    private fun tapAndVerifyWhatsAppRow(
+        node: AccessibilityNodeInfo,
+        contactName: String,
+        rows: List<CollectedWhatsAppRow>
+    ): Boolean {
+        if (!tapWhatsAppRow(node)) {
+            logWhatsAppFailure(contactName, rows, "row tap failed")
+            return false
+        }
+        Thread.sleep(1000)
+        if (whatsAppChatLoaded()) return true
+        val container = whatsAppRowContainer(node)
+        container.refresh()
+        val bounds = Rect()
+        container.getBoundsInScreen(bounds)
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "whatsapp_row_retry",
+                contactName,
+                true,
+                "chat not loaded after 1000 ms; retrying row center via dispatchGesture"
+            )
+            gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+            Thread.sleep(1000)
+            if (whatsAppChatLoaded()) return true
+        }
+        logWhatsAppFailure(contactName, rows, "chat screen did not load")
+        return false
+    }
+
+    /** True when WhatsApp's conversation input bar or call toolbar is visible. */
+    private fun whatsAppChatLoaded(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (findNodeByViewId(root, ":id/entry", exactSuffix = true) != null) return true
+        if (findNodeByViewId(root, "entry") != null) return true
+        val callLabels = listOf("Voice call", "Video call", "Audio call")
+        return callLabels.any {
+            findNodeByDescriptionContains(root, it) != null ||
+                findNodeByDescription(root, it) != null
+        }
+    }
+
+    private fun logWhatsAppFailure(
+        contactName: String,
+        rows: List<CollectedWhatsAppRow>,
+        reason: String
+    ) {
+        val diag = DiagnosticLogger.current
+        val visible = rows.joinToString(" ; ") {
+            "${it.row.title} [${it.row.bounds}]"
+        }.take(600)
+        val detail = whatsAppFailureScanDetail(rootInActiveWindow)
+        val shown = visible.ifEmpty { "(WhatsAppRowSelector saw no rows) $detail" }
+        DiagnosticLogger.action(
+            diag,
+            "whatsapp_search_failure",
+            contactName,
+            false,
+            "$reason | rows=$shown"
+        )
+    }
+
+    /** Resolves the enclosing WhatsApp contact row container to tap. */
+    private fun whatsAppRowContainer(node: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        var n: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (n != null && hops < 6) {
+            val id = n.viewIdResourceName.orEmpty().substringAfterLast('/')
+            if (id == "contact_row_container") return n
+            n = n.parent
+            hops++
+        }
+        return node
+    }
+
+    private fun tapWhatsAppRow(node: AccessibilityNodeInfo): Boolean {
+        val target = whatsAppRowContainer(node)
+        val bounds = Rect()
+        target.getBoundsInScreen(bounds)
+        if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
+        return tapNode(target) ||
+            (bounds.width() > 0 && gestureAt(
+                bounds.centerX().toFloat(), bounds.centerY().toFloat()
+            ))
+    }
+
+    private data class CollectedWhatsAppRow(
+        val row: WhatsAppSearchRow,
+        val node: AccessibilityNodeInfo
+    )
+
+    private fun collectWhatsAppRows(
+        root: AccessibilityNodeInfo,
+        minTop: Int
+    ): List<CollectedWhatsAppRow> {
+        val out = mutableListOf<CollectedWhatsAppRow>()
+        val section = arrayOf("")
+        collectWhatsAppClickableRows(root, minTop, out, section, 0)
+        if (out.isEmpty()) {
+            // Some WhatsApp builds expose plain TextViews without a clickable
+            // row container; fall back to text rows.
+            section[0] = ""
+            collectWhatsAppTextRows(root, minTop, out, section, 0)
+        }
+        return out
+    }
+
+    private fun collectWhatsAppClickableRows(
+        node: AccessibilityNodeInfo,
+        minTop: Int,
+        out: MutableList<CollectedWhatsAppRow>,
+        section: Array<String>,
+        depth: Int
+    ) {
+        if (depth > 40 || out.size > 120) return
+        if (!node.isVisibleToUser) return
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        val height = resources.displayMetrics.heightPixels
+        val text = node.text?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty() && !node.isClickable &&
+            WhatsAppRowSelector.isSectionHeader(text)
+        ) {
+            section[0] = text
+        }
+        val clickableRow = node.isClickable && r.width() > 0 &&
+            r.height() >= dp(44) && r.height() < height * 0.45f && r.top >= minTop
+        if (clickableRow) {
+            val candidates = mutableListOf<WhatsAppRowCandidate>()
+            collectWhatsAppCandidates(node, candidates, 0)
+            val extracted = WhatsAppRowSelector.extractTitle(candidates)
+            if (extracted != null) {
+                val titleNorm = WhatsAppRowSelector.normalizeTitle(extracted.title)
+                val subtitle = candidates.mapNotNull { candidate ->
+                    val t = WhatsAppRowSelector.cleanText(candidate.text)
+                    t.takeIf {
+                        it.isNotEmpty() && WhatsAppRowSelector.normalizeTitle(it) != titleNorm
+                    }
+                }.distinct().joinToString(" | ")
+                val group = node.contentDescription?.toString()
+                    ?.contains("group", ignoreCase = true) == true ||
+                    WhatsAppRowSelector.isGroupRow(extracted.title, subtitle)
+                out.add(
+                    CollectedWhatsAppRow(
+                        WhatsAppSearchRow(
+                            title = extracted.title,
+                            subtitle = subtitle,
+                            viewId = extracted.viewId,
+                            section = section[0],
+                            isGroup = group,
+                            bounds = r.toShortString()
+                        ),
+                        node
+                    )
+                )
+                return
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectWhatsAppClickableRows(child, minTop, out, section, depth + 1)
+        }
+    }
+
+    private fun collectWhatsAppCandidates(
+        node: AccessibilityNodeInfo,
+        out: MutableList<WhatsAppRowCandidate>,
+        depth: Int
+    ) {
+        if (depth > 16 || out.size > 80) return
+        if (!node.isVisibleToUser) return
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        if (text.isNotBlank() || desc.isNotBlank()) {
+            out.add(
+                WhatsAppRowCandidate(
+                    text = text,
+                    viewId = node.viewIdResourceName.orEmpty(),
+                    contentDescription = desc
+                )
+            )
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectWhatsAppCandidates(child, out, depth + 1)
+        }
+    }
+
+    private fun collectWhatsAppTextRows(
+        node: AccessibilityNodeInfo,
+        minTop: Int,
+        out: MutableList<CollectedWhatsAppRow>,
+        section: Array<String>,
+        depth: Int
+    ) {
+        if (depth > 40 || out.size > 120) return
+        if (!node.isVisibleToUser) return
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        val viewId = node.viewIdResourceName.orEmpty()
+        val idSuffix = viewId.substringAfterLast('/').lowercase(Locale.US)
+        val cls = node.className?.toString().orEmpty()
+        if ((text.isNotBlank() || desc.isNotBlank()) && r.width() > 0 && r.height() > 0) {
+            if (WhatsAppRowSelector.isSectionHeader(text)) {
+                section[0] = text
+            } else if (r.top >= minTop &&
+                (cls.contains("TextView") || node.isClickable ||
+                    idSuffix == "conversations_row_contact_name" ||
+                    idSuffix == "contact_photo" ||
+                    idSuffix == "single_msg_tv" ||
+                    idSuffix == "conversations_row_date")
+            ) {
+                // extractTitle uses the contact name first, the contact photo
+                // description second, and rejects single_msg_tv/date previews.
+                val title = WhatsAppRowSelector.extractTitle(
+                    listOf(
+                        WhatsAppRowCandidate(
+                            text = text,
+                            viewId = viewId,
+                            contentDescription = desc
+                        )
+                    )
+                )
+                if (title != null) {
+                    out.add(
+                        CollectedWhatsAppRow(
+                            WhatsAppSearchRow(
+                                title = title.title,
+                                viewId = title.viewId,
+                                section = section[0],
+                                isGroup = node.contentDescription?.toString()
+                                    ?.contains("group", ignoreCase = true) == true,
+                                bounds = r.toShortString()
+                            ),
+                            node
+                        )
+                    )
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectWhatsAppTextRows(child, minTop, out, section, depth + 1)
+        }
+    }
+
+    /**
+     * Taps the chat toolbar's Voice/Audio or Video call button and accepts a
+     * "Start voice/video call?" confirmation dialog when one appears.
+     */
+    fun startWhatsAppCallBlocking(video: Boolean): Boolean {
+        val wanted = if (video) {
+            listOf("Video call", "Video Call", "video call")
+        } else {
+            listOf("Voice call", "Voice Call", "Audio call", "Audio Call", "voice call", "audio call")
+        }
+        var tapped = false
+        for (attempt in 0..3) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val node = wanted.firstNotNullOfOrNull { findNodeByDescriptionContains(root, it) }
+                    ?: wanted.firstNotNullOfOrNull { findNodeByDescription(root, it) }
+                if (node != null) {
+                    val bounds = Rect()
+                    node.getBoundsInScreen(bounds)
+                    if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
+                    tapped = tapNode(node) || (bounds.width() > 0 && gestureAt(
+                        bounds.centerX().toFloat(), bounds.centerY().toFloat()
+                    ))
+                    if (tapped) break
+                }
+            }
+            // The chat toolbar may still be animating in after the deep link.
+            Thread.sleep(700)
+        }
+        if (!tapped) {
+            tapped = JevBoxLocator.locateIfPresent(
+                this, if (video) "WhatsApp video call button" else "WhatsApp voice call button"
+            )
+            if (!tapped) return false
+        }
+        Thread.sleep(900)
+        // Accept "Start voice call?" / "Start video call?" without touching
+        // Cancel or any other dialog action.
+        for (attempt in 0..3) {
+            val root = rootInActiveWindow ?: break
+            val texts = mutableListOf<String>()
+            collectTexts(root, texts, 60)
+            val joined = texts.joinToString(" ").lowercase(Locale.US)
+            if (!joined.contains("start") || !joined.contains("call")) break
+            val call = findNodeByText(root, "Call", exact = true)
+                ?: findNodeByDescription(root, "Call")
+            if (call != null) {
+                if (tapNode(call)) return true
+            }
+            Thread.sleep(500)
+        }
+        return true
+    }
+
+    private fun findNodeByDescriptionContains(
+        node: AccessibilityNodeInfo,
+        needle: String
+    ): AccessibilityNodeInfo? {
+        val desc = node.contentDescription?.toString().orEmpty()
+        if (desc.contains(needle, ignoreCase = true) && node.isVisibleToUser) {
+            return nearestClickable(node) ?: node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findNodeByDescriptionContains(child, needle)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun findNodeByViewId(
@@ -1428,11 +3316,1111 @@ class JulyAccessibilityService : AccessibilityService() {
      */
     @Suppress("UNUSED_PARAMETER")
     fun playInAppBlocking(query: String, app: String? = null): Boolean {
+        // YouTube search results need their own long-title matching; every other
+        // player (Echo Music, Spotify, YouTube Music, …) keeps the verified flow.
+        if (isYouTubeVideoApp(app)) return playYouTubeBlocking(query)
         if (!searchInAppBlocking(query)) return false
         // Results take a moment to render; then start actual playback rather
         // than resting on the search page.
         Thread.sleep(1500)
         return tapPlayableResultBlocking(query)
+    }
+
+    /** Strictly the YouTube video app, never YouTube Music. */
+    private fun isYouTubeVideoApp(app: String?): Boolean {
+        val pkg = currentPackage()
+        if (pkg == YOUTUBE_MUSIC_PACKAGE) return false
+        if (pkg == YOUTUBE_PACKAGE) return true
+        val label = app?.trim().orEmpty()
+        return label.equals("youtube", ignoreCase = true) ||
+            label.equals("youtube app", ignoreCase = true)
+    }
+
+    /**
+     * YouTube-only playback: search, then pick a real video card using the
+     * long-title / recency / episode rules in [MusicRouting]. This never runs
+     * for Echo Music or other audio players.
+     */
+    private fun playYouTubeBlocking(rawQuery: String): Boolean {
+        val spec = MusicRouting.parseYouTubeQuery(rawQuery)
+        if (spec.searchQuery.isBlank()) return false
+        dismissYouTubePromoBlocking()
+        if (!searchInAppBlocking(spec.searchQuery)) return false
+        Thread.sleep(1600)
+        hideImeIfVisible()
+        pauseMediaIfActive()
+
+        var candidates = collectYouTubeCandidates(spec)
+        if (candidates.isEmpty()) {
+            scrollDown()
+            Thread.sleep(900)
+            candidates = collectYouTubeCandidates(spec)
+        }
+        val chosen = chooseYouTubeCandidate(spec, candidates)
+        if (chosen == null) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current, "play_youtube", rawQuery, false,
+                "no YouTube video card matched the request"
+            )
+            return false
+        }
+
+        val row = chosen.row
+        row.refresh()
+        val rowBounds = Rect()
+        row.getBoundsInScreen(rowBounds)
+        val titleBounds = Rect()
+        chosen.node.getBoundsInScreen(titleBounds)
+        if (rowBounds.width() > 0 && rowBounds.height() > 0) showTargetRing(rowBounds)
+
+        var clicked = row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!clicked && titleBounds.width() > 0 && titleBounds.height() > 0) {
+            clicked = gestureAt(
+                titleBounds.centerX().toFloat(),
+                titleBounds.centerY().toFloat()
+            )
+        }
+        if (!clicked) return false
+
+        Thread.sleep(1000)
+        var playing = youtubePlaybackStarted()
+        if (!playing && titleBounds.width() > 0 && titleBounds.height() > 0) {
+            // Some cards open a watch page instead of playing; tap the title.
+            gestureAt(titleBounds.centerX().toFloat(), titleBounds.centerY().toFloat())
+            Thread.sleep(1200)
+            playing = youtubePlaybackStarted()
+        }
+        DiagnosticLogger.action(
+            DiagnosticLogger.current, "play_youtube", chosen.label, playing,
+            if (playing) "YouTube playback active" else "no playback after tapping video"
+        )
+        return playing
+    }
+
+    private fun findExactLabelNodes(
+        node: AccessibilityNodeInfo,
+        labels: List<String>,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int = 0
+    ) {
+        if (depth > 40 || out.size > 40) return
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (labels.any {
+                    text.equals(it, ignoreCase = true) || desc.equals(it, ignoreCase = true)
+                }
+            ) {
+                out.add(node)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findExactLabelNodes(child, labels, out, depth + 1)
+        }
+    }
+
+    private fun findExactLabelNode(
+        node: AccessibilityNodeInfo?,
+        labels: List<String>
+    ): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        findExactLabelNodes(node, labels, out, 0)
+        return out.firstOrNull()
+    }
+
+    /**
+     * Dismisses YouTube's full-screen Premium/upsell promo overlay before the
+     * search/channel flow. Taps Close / No thanks / Dismiss / Skip when found,
+     * otherwise presses Back, then waits 600 ms for the overlay to clear.
+     */
+    private fun dismissYouTubePromoBlocking(): Boolean {
+        val diag = DiagnosticLogger.current
+        var dismissed = false
+        for (attempt in 0..1) {
+            val root = rootInActiveWindow ?: break
+            val searchVisible = findNodeByViewId(root, "search_edit_text", exactSuffix = true) != null ||
+                findNodeByViewId(root, "search_edit_text") != null ||
+                findNodeByDescriptionContains(root, "Search") != null ||
+                findNodeByText(root, "Search") != null
+            val texts = mutableListOf<String>()
+            collectTexts(root, texts, 160)
+            val closeNode = findExactLabelNode(root, listOf("Close"))
+            val dismissNode = findExactLabelNode(
+                root,
+                listOf("No thanks", "Not now", "Dismiss", "Skip")
+            )
+            val promo = YouTubePromoPolicy.looksLikePromo(
+                texts = texts,
+                searchVisible = searchVisible,
+                hasCloseButton = closeNode != null,
+                hasDismissButton = dismissNode != null
+            )
+            if (!promo) break
+            val target = findExactLabelNode(root, YouTubePromoPolicy.DISMISS_LABELS)
+            if (target != null) {
+                val label = target.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: target.contentDescription?.toString()?.trim().orEmpty()
+                val bounds = Rect()
+                target.getBoundsInScreen(bounds)
+                if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
+                val tapped = tapNode(target) ||
+                    (bounds.width() > 0 && gestureAt(
+                        bounds.centerX().toFloat(), bounds.centerY().toFloat()
+                    ))
+                if (tapped) dismissed = true
+                DiagnosticLogger.action(
+                    diag,
+                    "youtube_promo_dismiss",
+                    label,
+                    tapped,
+                    "bounds=${bounds.toShortString()} attempt=$attempt"
+                )
+            } else {
+                val backed = performGlobalAction(GLOBAL_ACTION_BACK)
+                if (backed) dismissed = true
+                DiagnosticLogger.action(
+                    diag,
+                    "youtube_promo_dismiss",
+                    "back",
+                    backed,
+                    "no Close/No thanks/Dismiss button matched; used GLOBAL_ACTION_BACK"
+                )
+            }
+            Thread.sleep(600)
+        }
+        return dismissed
+    }
+
+    /**
+     * Searches YouTube and opens the matching Channel card, stopping on the
+     * channel page. It never taps a video and never starts playback.
+     */
+    fun openYouTubeChannelBlocking(channel: String): Boolean {
+        val name = channel.trim()
+        if (name.isEmpty()) return false
+        // A full-screen Premium/upsell overlay can paint right after launch and
+        // hides the search UI. Dismiss it before searching for the channel.
+        dismissYouTubePromoBlocking()
+        if (!searchInAppBlocking(name)) return false
+        Thread.sleep(1600)
+        hideImeIfVisible()
+
+        var card = findYouTubeChannelCard(name)
+        if (card == null) {
+            // The Channels filter chip exposes the right card when videos
+            // dominate the first result page.
+            val clickedChip = clickOnTextBlocking("Channels", maxScrolls = 0, allowRisky = true) ||
+                clickDescriptionBlocking("Channels", tries = 2)
+            if (clickedChip) {
+                Thread.sleep(1400)
+                card = findYouTubeChannelCard(name)
+            }
+        }
+        if (card == null) {
+            scrollDown()
+            Thread.sleep(900)
+            card = findYouTubeChannelCard(name)
+        }
+        val target = card ?: return false
+        val bounds = Rect()
+        target.getBoundsInScreen(bounds)
+        if (bounds.width() <= 0 || bounds.height() <= 0) return false
+        showTargetRing(bounds)
+        var clicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!clicked) {
+            clicked = gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+        }
+        if (!clicked) return false
+        // Wait for the channel page to paint, then always read a fresh root
+        // instead of reusing the stale search-results tree.
+        Thread.sleep(1500)
+        waitForScreenSettle(2_000)
+        var arrived = false
+        for (attempt in 0..4) {
+            if (youTubeChannelPageConfirmed(allowJev = attempt == 4)) {
+                arrived = true
+                break
+            }
+            Thread.sleep(300)
+        }
+        if (!arrived) return false
+        // Channel page is open: navigate to the Videos tab, but never report
+        // "couldn't find" just because the tab tap was imperfect.
+        ensureYouTubeVideosTab()
+        return true
+    }
+
+    /** Confirms a fresh YouTube channel page via Accessibility or Jev. */
+    private fun youTubeChannelPageConfirmed(allowJev: Boolean = true): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val searchPresent = findNodeByViewId(root, "search_edit_text", exactSuffix = true) != null ||
+            findNodeByViewId(root, "search_edit_text") != null
+        val texts = mutableListOf<String>()
+        collectTexts(root, texts, 120)
+        if (YouTubeChannelPage.isChannelPage(texts, searchPresent)) return true
+        if (!allowJev) return false
+        val jev = if (JevClient.configured()) {
+            JevClient.score(
+                "Is this a YouTube channel profile page?",
+                takeScreenshotJpeg()
+            )
+        } else {
+            null
+        }
+        return YouTubeChannelPage.arrivalConfirmed(texts, searchPresent, jev)
+    }
+
+    /**
+     * Taps the channel's Videos tab strictly inside the band directly below the
+     * Subscribe/Subscribed button. Never scans the whole screen and never
+     * scrolls the Home feed. Accessibility first, then Jev Box fallback.
+     */
+    private fun ensureYouTubeVideosTab(): Boolean {
+        // Always read a fresh tree after the channel page has painted.
+        Thread.sleep(300)
+        val root = rootInActiveWindow
+        val subscribeBottom = root?.let { findYouTubeSubscribeBottom(it) }
+        val tab = if (root != null && subscribeBottom != null) {
+            findYouTubeVideosTab(root, subscribeBottom)
+        } else {
+            null
+        }
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "youtube_videos_tab_scan",
+            if (subscribeBottom != null) "subscribeBottom=$subscribeBottom" else "no_subscribe",
+            tab != null,
+            if (subscribeBottom != null) {
+                "band=${YouTubeChannelPage.videosTabBand(subscribeBottom)}"
+            } else {
+                "Subscribe button not found; using Jev fallback only"
+            }
+        )
+        if (tab != null) {
+            val bounds = Rect()
+            tab.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
+            val tapped = tapNode(tab) || (bounds.width() > 0 && gestureAt(
+                bounds.centerX().toFloat(), bounds.centerY().toFloat()
+            ))
+            if (tapped) {
+                // Wait 800 ms for the Videos list to load below the tab bar.
+                if (bounds.height() > 0) lastYouTubeVideosTabBottom = bounds.bottom
+                Thread.sleep(800)
+                if (youtubeVideosTabSelected()) return true
+            }
+        }
+        lastYouTubeVideosTabBottom = 0
+        val jev = JevBoxLocator.locateIfPresent(
+            this,
+            "Videos tab directly below the Subscribe button on the YouTube channel page"
+        )
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "youtube_videos_tab_jev",
+            "Videos tab directly below the Subscribe button on the YouTube channel page",
+            jev
+        )
+        Thread.sleep(800)
+        return jev || youtubeVideosTabSelected()
+    }
+
+    /** Bottom y of the visible Subscribe/Subscribed button on a channel page. */
+    private fun findYouTubeSubscribeBottom(root: AccessibilityNodeInfo): Int? {
+        var bestTop = Int.MAX_VALUE
+        var bottom: Int? = null
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || !node.isVisibleToUser) return
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val label = "$text $desc"
+            if (Regex("\\b(?:subscribe|subscribed)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(label)
+            ) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0 && r.top < bestTop) {
+                    bestTop = r.top
+                    bottom = r.bottom
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return bottom
+    }
+
+    private fun findYouTubeVideosTab(
+        root: AccessibilityNodeInfo,
+        subscribeBottom: Int
+    ): AccessibilityNodeInfo? {
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Boolean>>()
+        collectYouTubeVideosTabs(root, subscribeBottom, found, 0)
+        // Prefer an exact "Videos" match in the band, then a containing match.
+        return found.firstOrNull { it.second }?.first ?: found.firstOrNull()?.first
+    }
+
+    private fun collectYouTubeVideosTabs(
+        node: AccessibilityNodeInfo,
+        subscribeBottom: Int,
+        out: MutableList<Pair<AccessibilityNodeInfo, Boolean>>,
+        depth: Int
+    ) {
+        if (depth > 40 || out.size > 40 || !node.isVisibleToUser) return
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        val band = YouTubeChannelPage.videosTabBand(subscribeBottom)
+        if (r.width() > 0 && r.height() > 0 && r.centerY() in band) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val exact = text.equals("Videos", ignoreCase = true) ||
+                desc.equals("Videos", ignoreCase = true)
+            val contains = text.contains("Videos", ignoreCase = true) ||
+                (desc.contains("Videos", ignoreCase = true) &&
+                    (node.isClickable || node.isFocusable ||
+                        node.className?.toString()?.contains("Tab") == true))
+            if (exact || contains) out.add(node to exact)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectYouTubeVideosTabs(child, subscribeBottom, out, depth + 1)
+        }
+    }
+
+    private fun youtubeVideosTabSelected(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        return youtubeVideosTabSelected(root)
+    }
+
+    private fun youtubeVideosTabSelected(node: AccessibilityNodeInfo): Boolean {
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val label = "$text $desc"
+            if (label.contains("Videos", ignoreCase = true)) {
+                val state = label.lowercase(Locale.US)
+                if (node.isSelected || state.contains("selected")) return true
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (youtubeVideosTabSelected(child)) return true
+        }
+        return false
+    }
+
+    private fun findYouTubeChannelCard(channel: String): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val height = resources.displayMetrics.heightPixels
+        val minTop = (height * 0.22f).toInt()
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+        collectYouTubeChannelCards(root, channel, found, 0, minTop, height)
+        if (found.isEmpty()) return null
+        return found.minByOrNull { it.second }?.first
+    }
+
+    private fun collectYouTubeChannelCards(
+        node: AccessibilityNodeInfo,
+        channel: String,
+        out: MutableList<Pair<AccessibilityNodeInfo, Int>>,
+        depth: Int,
+        minTop: Int,
+        maxBottom: Int
+    ) {
+        if (depth > 40 || !node.isVisibleToUser) return
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val screenW = resources.displayMetrics.widthPixels
+        val plausibleCard = depth > 0 &&
+            bounds.width() > 0 && bounds.height() > 0 &&
+            bounds.height() < maxBottom * 0.35f &&
+            bounds.width() < screenW * 0.98f
+        if (plausibleCard && bounds.centerY() in minTop..maxBottom) {
+            val texts = mutableListOf<String>()
+            collectTexts(node, texts, 24)
+            val joined = texts.joinToString(" ").lowercase(Locale.US)
+            val desc = node.contentDescription?.toString()?.lowercase(Locale.US).orEmpty()
+            val haystack = "$joined $desc"
+            val namesChannel = haystack.contains(channel.lowercase(Locale.US))
+            val looksChannel = haystack.contains("subscriber") ||
+                haystack.contains("@") || haystack.contains(" channel")
+            val hasVideoDuration = Regex("\\b\\d{1,2}:\\d{2}\\b").containsMatchIn(haystack) ||
+                haystack.contains(" views")
+            if (namesChannel && looksChannel && !hasVideoDuration) {
+                val row = nearestClickable(node) ?: node
+                val rowBounds = Rect()
+                row.getBoundsInScreen(rowBounds)
+                if (rowBounds.width() > 0 && rowBounds.height() > 0 &&
+                    rowBounds.height() < maxBottom * 0.35f
+                ) {
+                    out.add(row to rowBounds.centerY())
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectYouTubeChannelCards(child, channel, out, depth + 1, minTop, maxBottom)
+        }
+    }
+
+    @Volatile
+    private var lastYouTubeVideosTabBottom: Int = 0
+
+    /**
+     * Opens the channel page via the working openYouTubeChannelBlocking path
+     * (promo dismissal -> search channel -> tap channel card -> Videos tab),
+     * waits 800 ms for the Videos list, then taps the first video card below
+     * the tab bar. Channel headers, Subscribe buttons, Shorts rows and sort
+     * chips (Latest/Popular/Oldest) are skipped.
+     */
+    fun openYouTubeChannelRecentBlocking(channel: String): Boolean {
+        // Promo dismissal, channel search/card tap and Videos tab navigation.
+        if (!openYouTubeChannelBlocking(channel)) return false
+        Thread.sleep(800)
+        var row = firstYouTubeVideoRow()
+        var attempts = 0
+        while (row == null && attempts < 3) {
+            Thread.sleep(300)
+            row = firstYouTubeVideoRow()
+            attempts++
+        }
+        if (row == null) {
+            val jev = JevBoxLocator.locateIfPresent(
+                this,
+                "topmost video upload card in the YouTube Videos tab"
+            )
+            if (!jev) return false
+            Thread.sleep(1600)
+            return youtubePlaybackStarted()
+        }
+        val bounds = Rect()
+        row.getBoundsInScreen(bounds)
+        if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
+        val clicked = tapNode(row) || (bounds.width() > 0 && gestureAt(
+            bounds.centerX().toFloat(), bounds.centerY().toFloat()
+        ))
+        if (!clicked) return false
+        Thread.sleep(1600)
+        return youtubePlaybackStarted()
+    }
+
+    private fun firstYouTubeVideoRow(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val height = resources.displayMetrics.heightPixels
+        val baseMinTop = (height * 0.30f).toInt()
+        // Never pick the tab bar itself (or the channel header above it).
+        val minTop = maxOf(baseMinTop, lastYouTubeVideosTabBottom + dp(4))
+        val found = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+        collectYouTubeVideoRows(root, found, 0, minTop, height)
+        return found.minByOrNull { it.second }?.first
+    }
+
+    private fun collectYouTubeVideoRows(
+        node: AccessibilityNodeInfo,
+        out: MutableList<Pair<AccessibilityNodeInfo, Int>>,
+        depth: Int,
+        minTop: Int,
+        maxBottom: Int
+    ) {
+        if (depth > 40 || !node.isVisibleToUser) return
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val maxHeight = (maxBottom * 0.45f).toInt()
+        val candidatesRow = node.isClickable && bounds.width() > 0 &&
+            bounds.height() >= dp(56) && bounds.height() <= maxHeight &&
+            bounds.centerY() >= minTop && bounds.centerY() <= maxBottom
+        if (candidatesRow && youtubeRowHasMetadata(node) &&
+            !youtubeRowIsAd(node) && !youtubeRowIsShorts(node)
+        ) {
+            val texts = youtubeRowTexts(node)
+            val skipRow = texts.any { t ->
+                t == "latest" || t == "popular" || t == "oldest" ||
+                    t == "recently uploaded" || t.endsWith(" latest") ||
+                    t == "sort by" || t.startsWith("sort ") ||
+                    t == "subscribe" || t == "subscribed" ||
+                    t.startsWith("subscribe") || t.startsWith("subscribed") ||
+                    t == "videos" || t == "home" || t == "shorts" ||
+                    t == "playlists" || t == "channel" ||
+                    t.startsWith("channel ")
+            }
+            if (!skipRow) out.add(node to bounds.centerY())
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectYouTubeVideoRows(child, out, depth + 1, minTop, maxBottom)
+        }
+    }
+
+    // ------------------------------------------------------------------ Maps
+
+    enum class MapsStep { READY, LOCATION_OFF, NEED_START, FAILED }
+
+    /**
+     * Opens directions for [destination] from the current Maps screen. Returns
+     * LOCATION_OFF / NEED_START instead of pretending navigation started.
+     */
+    fun mapsDirectionsBlocking(destination: String): MapsStep {
+        Thread.sleep(1400)
+        if (MapsAssistant.isLocationOff(screenTexts())) return MapsStep.LOCATION_OFF
+        var tapped = tapMapsDirections()
+        if (!tapped) {
+            // The geo: deep link can land on a plain map; search the place first.
+            if (searchInAppBlocking(destination)) {
+                Thread.sleep(1800)
+                hideImeIfVisible()
+            }
+            tapped = tapMapsDirections()
+        }
+        if (!tapped) return MapsStep.FAILED
+        Thread.sleep(1400)
+        val texts = screenTexts()
+        if (MapsAssistant.isLocationOff(texts)) return MapsStep.LOCATION_OFF
+        if (mapsStartFieldEmpty()) return MapsStep.NEED_START
+        return MapsStep.READY
+    }
+
+    /** Fills the start point and taps Directions. */
+    fun mapsFillStartAndDirectionsBlocking(start: String): MapsStep {
+        val root = rootInActiveWindow ?: return MapsStep.FAILED
+        val field = findMapsStartField(root) ?: findFirstEditText(root)
+            ?: return MapsStep.FAILED
+        if (!setText(field, start)) return MapsStep.FAILED
+        Thread.sleep(900)
+        // Choose the first suggestion when Maps offers one.
+        clickOnTextBlocking(start, maxScrolls = 0, allowRisky = true)
+        Thread.sleep(1200)
+        if (!tapMapsDirections()) return MapsStep.FAILED
+        Thread.sleep(1400)
+        val texts = screenTexts()
+        if (MapsAssistant.isLocationOff(texts)) return MapsStep.LOCATION_OFF
+        return MapsStep.READY
+    }
+
+    private fun tapMapsDirections(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val labels = listOf("Directions", "Start directions", "Start navigation", "Navigate")
+        for (label in labels) {
+            val node = findNodeByDescriptionContains(root, label)
+                ?: findNodeByText(root, label)
+            if (node != null && tapNode(node)) return true
+        }
+        return false
+    }
+
+    private fun mapsStartFieldEmpty(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val fields = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, fields)
+        return fields.any { node ->
+            val text = node.text?.toString()?.trim().orEmpty()
+            val joined = "$text ${node.hintText?.toString().orEmpty()} " +
+                "${node.contentDescription?.toString().orEmpty()}"
+            text.isEmpty() && MapsAssistant.needsStartPoint(listOf(joined))
+        }
+    }
+
+    private fun findMapsStartField(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val fields = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, fields)
+        return fields.firstOrNull { node ->
+            val joined = "${node.text?.toString().orEmpty()} " +
+                "${node.hintText?.toString().orEmpty()} " +
+                "${node.contentDescription?.toString().orEmpty()}"
+            MapsAssistant.needsStartPoint(listOf(joined))
+        }
+    }
+
+    // ------------------------------------------------------------------ Camera
+
+    /**
+     * Selects Photo/Video mode and flips the lens only when the switch button
+     * names the requested side. Never taps the shutter.
+     */
+    fun cameraPrepareBlocking(mode: String?, lens: String?): Boolean {
+        Thread.sleep(1200)
+        var selected = true
+        // Switch Photo/Video first: some OEM cameras reset to Photo when the
+        // lens is flipped before the mode change.
+        when (mode) {
+            "video" -> selected = selectCameraMode("Video") && cameraModeSelected("Video")
+            "photo" -> selected = selectCameraMode("Photo") && cameraModeSelected("Photo")
+        }
+        // Only flip the lens after Video (or Photo) mode is verified.
+        when (lens) {
+            "front" -> tapCameraLensSwitch(FRONT_LENS_LABELS)
+            "back" -> tapCameraLensSwitch(BACK_LENS_LABELS)
+        }
+        // Flipping the lens must not leave the preview back on Photo mode.
+        if (mode == "video" && lens != null) {
+            if (!cameraModeSelected("Video")) {
+                selected = selectCameraMode("Video") && cameraModeSelected("Video")
+            }
+        }
+        return if (mode == "video") selected && cameraModeSelected("Video") else selected
+    }
+
+    /**
+     * Opens/verifies Camera Video mode without ever tapping Record. Samsung's
+     * carousel is tapped by exact VIDEO button text at its centre coordinate
+     * (never blind swipes, never the gallery/quick-view or shutter buttons).
+     * Only after "Video, Mode" is verified does it flip the lens and re-verify.
+     */
+    fun prepareCameraVideoBlocking(front: Boolean): Boolean {
+        Thread.sleep(1200)
+        var ok = selectCameraMode("Video") && cameraModeSelected("Video")
+        if (!ok) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "camera_video_mode",
+                "Video",
+                false,
+                "Video mode could not be verified before lens flip"
+            )
+            return false
+        }
+        // Verified Video: switch lens only when switch_camera_button names
+        // the requested target ("Switch to front camera" / "Switch to rear camera").
+        val lensLabels = if (front) FRONT_LENS_LABELS else BACK_LENS_LABELS
+        tapCameraLensSwitch(lensLabels)
+        // Lens flip can reset the mode; re-verify Video before returning ready.
+        if (!cameraModeSelected("Video")) {
+            ok = selectCameraMode("Video") && cameraModeSelected("Video")
+        }
+        if (!ok) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                if (front) "camera_front_lens" else "camera_back_lens",
+                if (front) "front" else "back",
+                false,
+                "Video mode was lost after switching lens"
+            )
+            return false
+        }
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "camera_video_mode",
+            if (front) "Video + front" else "Video + back",
+            true,
+            "Video mode verified; Record not tapped; pausing silently"
+        )
+        return true
+    }
+
+    private fun isExcludedCameraModeNode(node: AccessibilityNodeInfo): Boolean {
+        val suffix = node.viewIdResourceName.orEmpty().substringAfterLast('/')
+        if (suffix == "quick_view_button" || suffix == "normal_center_button") {
+            return true
+        }
+        val desc = node.contentDescription?.toString().orEmpty()
+        return desc.contains("View pictures and videos", ignoreCase = true) ||
+            desc.contains("picture", ignoreCase = true) && desc.contains("video", ignoreCase = true)
+    }
+
+    private fun isSamsungCameraRoot(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        return findNodeByViewId(root, "shooting_mode_list", exactSuffix = true) != null ||
+            findNodeByViewId(root, "shooting_mode_item_button", exactSuffix = true) != null ||
+            currentPackage() == "com.sec.android.app.camera"
+    }
+
+    private fun selectSamsungModeBlocking(buttonText: String, modeName: String): Boolean {
+        // Up to 3 fresh-tree attempts; wait 900 ms for the carousel animation
+        // to settle after each exact-button centre tap. No blind swipes.
+        for (attempt in 0 until 3) {
+            val root = rootInActiveWindow
+            if (cameraModeSelected(modeName, root)) return true
+            if (root == null) break
+            val button = findNodeByViewIdAndText(
+                root,
+                "shooting_mode_item_button",
+                buttonText
+            )?.takeIf { !isExcludedCameraModeNode(it) }
+            if (button == null) {
+                // Exact mode button not visible on this tree; wait briefly for
+                // the carousel to render, never swipe blindly or tap fallbacks.
+                Thread.sleep(300)
+                continue
+            }
+            val bounds = Rect()
+            button.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                showTargetRing(bounds)
+                val gestured = gestureAt(
+                    bounds.centerX().toFloat(),
+                    bounds.centerY().toFloat()
+                )
+                if (!gestured) button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } else {
+                button.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            Thread.sleep(900)
+        }
+        return cameraModeSelected(modeName)
+    }
+
+    /**
+     * Selects Video/Photo mode. On Samsung Camera only the exact
+     * shooting_mode_item_button (VIDEO/PHOTO) is tapped; gallery quick-view,
+     * shutter and blind carousel gestures are never used. Other OEM cameras
+     * keep the accessibility/Jev fallback.
+     */
+    private fun selectCameraMode(name: String): Boolean {
+        if (cameraModeSelected(name)) return true
+        val initialRoot = rootInActiveWindow
+        val samsung = isSamsungCameraRoot(initialRoot) ||
+            findNodeByViewIdAndText(initialRoot, "shooting_mode_item_button", name.uppercase(Locale.US)) != null
+        if (samsung) {
+            return selectSamsungModeBlocking(name.uppercase(Locale.US), name)
+        }
+        val clicked = clickDescriptionBlocking(name, tries = 2) ||
+            clickOnTextBlocking(name, maxScrolls = 0, allowRisky = true)
+        Thread.sleep(700)
+        if (clicked && cameraModeSelected(name)) return true
+        // Some cameras label the mode buttons in ALL CAPS.
+        if (clickOnTextBlocking(name.uppercase(Locale.US), maxScrolls = 0, allowRisky = true)) {
+            Thread.sleep(700)
+            if (cameraModeSelected(name)) return true
+        }
+        val jev = JevBoxLocator.locateIfPresent(
+            this,
+            "$name mode tab button near bottom of camera screen"
+        )
+        Thread.sleep(1000)
+        return jev || cameraModeSelected(name)
+    }
+
+    private fun findNodeByViewIdAndText(
+        root: AccessibilityNodeInfo?,
+        idSuffix: String,
+        text: String
+    ): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val id = root.viewIdResourceName?.toString().orEmpty()
+        if (id.substringAfterLast('/') == idSuffix &&
+            root.text?.toString()?.trim().equals(text, ignoreCase = true) &&
+            root.isVisibleToUser
+        ) {
+            return root
+        }
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            findNodeByViewIdAndText(child, idSuffix, text)?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * True when the camera's Video/Photo tab reports itself selected.
+     * Samsung's active mode is exposed on shooting_mode_list's description
+     * ("Photo, Mode" / "Video, Mode").
+     */
+    private fun cameraModeSelected(
+        name: String,
+        root: AccessibilityNodeInfo? = rootInActiveWindow
+    ): Boolean {
+        if (root == null) return false
+        val samsungMode = findNodeByViewId(root, "shooting_mode_list", exactSuffix = true)
+            ?.contentDescription?.toString()?.trim()
+        if (!samsungMode.isNullOrEmpty()) {
+            return samsungMode.startsWith(name, ignoreCase = true)
+        }
+        if (name.equals("Video", ignoreCase = true)) {
+            val center = findNodeByViewId(root, "normal_center_button", exactSuffix = true)
+                ?.contentDescription?.toString()?.trim()
+            if (center.equals("Start recording", ignoreCase = true)) return true
+            if (cameraVideoShutterVisible(root)) return true
+        }
+        return cameraModeNodeSelected(root, name)
+    }
+
+    /** Strict Video-mode evidence; never treat a Photo shutter as a record button. */
+    private fun cameraVideoShutterVisible(root: AccessibilityNodeInfo): Boolean {
+        val labels = listOf(
+            "Record video", "Start video", "Start recording", "Video shutter",
+            "Capture video"
+        )
+        return labels.any {
+            findNodeByDescriptionContains(root, it) != null || findNodeByText(root, it) != null
+        }
+    }
+
+    private fun cameraModeNodeSelected(node: AccessibilityNodeInfo, name: String): Boolean {
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val label = if (text.isNotEmpty()) text else desc
+            if (label.equals(name, ignoreCase = true) ||
+                desc.contains(name, ignoreCase = true)
+            ) {
+                val state = listOf(text, desc).joinToString(" ").lowercase(Locale.US)
+                if (node.isSelected || state.contains("selected") ||
+                    state.contains("checked") || state.contains("active")
+                ) {
+                    return true
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (cameraModeNodeSelected(child, name)) return true
+        }
+        return false
+    }
+
+    private fun tapCameraLensSwitch(labels: List<String>) {
+        val root = rootInActiveWindow ?: return
+        val wantedFront = labels === FRONT_LENS_LABELS
+        val byId = findNodeByViewId(root, "switch_camera_button", exactSuffix = true)
+        val node: AccessibilityNodeInfo? = if (byId != null) {
+            val desc = byId.contentDescription?.toString().orEmpty()
+            val matches = if (wantedFront) {
+                desc.contains("front", ignoreCase = true)
+            } else {
+                desc.contains("rear", ignoreCase = true) ||
+                    desc.contains("back", ignoreCase = true)
+            }
+            // The switch button names its target ("Switch to front camera" /
+            // "Switch to rear camera"). If it names the other lens we are
+            // already on the requested side; never tap blindly.
+            if (matches) byId else null
+        } else {
+            // Non-Samsung fallback: description/text labels, excluding the
+            // gallery thumbnail and shutter buttons explicitly.
+            (labels.firstNotNullOfOrNull { findNodeByDescriptionContains(root, it) }
+                ?: labels.firstNotNullOfOrNull { findNodeByText(root, it) })
+                ?.takeIf { !isExcludedCameraModeNode(it) }
+        }
+        if (node == null) return
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.width() <= 0 || bounds.height() <= 0) return
+        showTargetRing(bounds)
+        val clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!clicked) {
+            gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+        }
+        // 900 ms settle before re-verifying "Video, Mode".
+        Thread.sleep(900)
+    }
+
+    /**
+     * Legacy entry point kept for callers: prepares Camera Video mode (and the
+     * front lens when requested) and NEVER taps the Record shutter. The user
+     * records manually after July silently pauses.
+     */
+    fun startCameraRecordingBlocking(front: Boolean): Boolean =
+        prepareCameraVideoBlocking(front)
+
+    private fun ensureCameraVideoMode() {
+        // A visible record button is not proof of Video mode: Photo screens
+        // expose a photo shutter too. Verify the selected Video tab instead.
+        if (cameraModeSelected("Video")) return
+        selectCameraMode("Video")
+        Thread.sleep(700)
+    }
+
+    private fun findCameraRecordButton(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val labels = listOf(
+            "Record", "Start video", "Start recording", "Record video",
+            "Shutter", "Capture video", "Video shutter"
+        )
+        for (label in labels) {
+            findNodeByDescriptionContains(root, label)?.let { return it }
+            findNodeByDescription(root, label)?.let { return it }
+        }
+        // Some cameras expose only "Stop" after recording starts; a "Shutter"
+        // view id is the last safe hook before using Jev.
+        val id = findNodeByViewId(root, "shutter_button")
+            ?: findNodeByViewId(root, "video_shutter_button")
+        return id
+    }
+
+    private data class YouTubeCandidate(
+        val node: AccessibilityNodeInfo,
+        val label: String,
+        val top: Int,
+        val row: AccessibilityNodeInfo,
+        val hasMetadata: Boolean
+    )
+
+    private fun collectYouTubeCandidates(
+        spec: MusicRouting.YouTubeSearchSpec
+    ): List<YouTubeCandidate> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val height = resources.displayMetrics.heightPixels
+        val minTop = (height * 0.22f).toInt()
+        val found = mutableListOf<YouTubeCandidate>()
+        collectYouTubeCandidateNodes(root, found, 0, minTop, height)
+        // One candidate per video row, preferring the longest label (title).
+        return found
+            .groupBy { it.rowBoundsKey() }
+            .values
+            .mapNotNull { group -> group.maxByOrNull { it.label.length } }
+            .filter { candidate ->
+                if (spec.wantsRecent) candidate.hasMetadata
+                else MusicRouting.youtubeTitleMatches(spec, candidate.label)
+            }
+            .sortedBy { it.top }
+    }
+
+    private fun chooseYouTubeCandidate(
+        spec: MusicRouting.YouTubeSearchSpec,
+        candidates: List<YouTubeCandidate>
+    ): YouTubeCandidate? {
+        if (candidates.isEmpty()) return null
+        // Recent/latest: the first playable video card after the channel header.
+        if (spec.wantsRecent) return candidates.first()
+        return candidates.firstOrNull {
+            MusicRouting.youtubeTitleMatches(spec, it.label)
+        }
+    }
+
+    private fun collectYouTubeCandidateNodes(
+        node: AccessibilityNodeInfo,
+        out: MutableList<YouTubeCandidate>,
+        depth: Int,
+        minTop: Int,
+        height: Int
+    ) {
+        if (depth > 36 || !node.isVisibleToUser) return
+        val cls = node.className?.toString().orEmpty()
+        if (!cls.contains("EditText", ignoreCase = true)) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val label = text.ifEmpty { desc }
+            val low = label.lowercase(Locale.US)
+            if (label.length in 3..300 && low !in YOUTUBE_SKIP_LABELS &&
+                !low.startsWith("sponsored") && !low.startsWith("shorts")
+            ) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0 && r.top >= minTop) {
+                    val row = youtubeRowFor(node, height)
+                    if (row != null) {
+                        val rowRect = Rect()
+                        row.getBoundsInScreen(rowRect)
+                        if (rowRect.width() > 0 && rowRect.height() > 0 &&
+                            rowRect.width() >= rowRect.height() &&
+                            rowRect.height() >= dp(56) &&
+                            !youtubeRowIsAd(row) && !youtubeRowIsShorts(row)
+                        ) {
+                            out.add(
+                                YouTubeCandidate(
+                                    node = node,
+                                    label = label,
+                                    top = r.top,
+                                    row = row,
+                                    hasMetadata = youtubeRowHasMetadata(row)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectYouTubeCandidateNodes(child, out, depth + 1, minTop, height)
+        }
+    }
+
+    private fun YouTubeCandidate.rowBoundsKey(): String {
+        val r = Rect()
+        row.getBoundsInScreen(r)
+        return "${r.left},${r.top},${r.right},${r.bottom}"
+    }
+
+    /** Nearest clickable ancestor that is still a single card, not the list. */
+    private fun youtubeRowFor(
+        node: AccessibilityNodeInfo,
+        height: Int
+    ): AccessibilityNodeInfo? {
+        var n: AccessibilityNodeInfo? = node
+        var hops = 0
+        val maxHeight = (height * 0.45f).toInt()
+        while (n != null && hops < 7) {
+            if (n.isClickable) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.height() in 1..maxHeight) return n
+            }
+            n = n.parent
+            hops++
+        }
+        return null
+    }
+
+    private fun youtubeRowTexts(row: AccessibilityNodeInfo): List<String> {
+        val out = mutableListOf<String>()
+        collectShortTexts(row, out, 0)
+        return out.map { it.trim().lowercase(Locale.US) }
+    }
+
+    private fun collectShortTexts(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        depth: Int
+    ) {
+        if (depth > 5 || out.size >= 20) return
+        node.text?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+        node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectShortTexts(child, out, depth + 1)
+        }
+    }
+
+    private fun youtubeRowIsAd(row: AccessibilityNodeInfo): Boolean {
+        val texts = youtubeRowTexts(row)
+        return texts.any { it == "ad" || it == "ads" || it == "sponsored" ||
+            it.startsWith("sponsored ") }
+    }
+
+    private fun youtubeRowIsShorts(row: AccessibilityNodeInfo): Boolean {
+        val texts = youtubeRowTexts(row)
+        return texts.any { it == "shorts" || it.startsWith("shorts ") }
+    }
+
+    /** A video card has a duration or a view/age line; channel headers do not. */
+    private fun youtubeRowHasMetadata(row: AccessibilityNodeInfo): Boolean {
+        val texts = youtubeRowTexts(row)
+        val duration = Regex("\\b\\d{1,2}:\\d{2}\\b")
+        return texts.any { text ->
+            duration.containsMatchIn(text) ||
+                text.contains(" view") || text.contains(" views") ||
+                text.endsWith(" ago") || text.contains(" watching")
+        }
+    }
+
+    private fun youtubePlaybackStarted(): Boolean {
+        if (getSystemService(AudioManager::class.java)?.isMusicActive == true) return true
+        val root = rootInActiveWindow ?: return false
+        return hasYouTubePlayerControl(root, 0)
+    }
+
+    private fun hasYouTubePlayerControl(
+        node: AccessibilityNodeInfo,
+        depth: Int
+    ): Boolean {
+        if (depth > 24) return false
+        val label = (node.contentDescription ?: node.text)?.toString()
+            ?.trim()?.lowercase(Locale.US).orEmpty()
+        if (label == "pause video" || label == "seek slider" || label == "minimize" ||
+            label.startsWith("pause video")
+        ) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (hasYouTubePlayerControl(child, depth + 1)) return true
+        }
+        return false
     }
 
     /**
@@ -2563,29 +5551,11 @@ class JulyAccessibilityService : AccessibilityService() {
             }
         }
         if (makePublic == null) {
-            val accessTexts = screenTexts(50).joinToString(" ").lowercase(Locale.US)
-            val isRestricted = accessTexts.contains("restricted") ||
-                accessTexts.contains("only people with access") ||
-                accessTexts.contains("not shared")
-            val isAlreadyPublic = !isRestricted && accessTexts.contains("anyone with the link")
-            if (isAlreadyPublic) {
-                val link = copyDriveLink()
-                return if (!link.isNullOrBlank()) {
-                    DriveShareOutcome(
-                        DriveShareStatus.PUBLIC_COPIED,
-                        "This file is already public; I copied the link for $label, sir.",
-                        link
-                    )
-                } else {
-                    DriveShareOutcome(
-                        DriveShareStatus.OPENED_SHEET,
-                        "$label is already public, sir."
-                    )
-                }
-            }
+            // Never change sharing behind the user's back: even when the file
+            // already looks public, ask for an explicit public/private choice.
             return DriveShareOutcome(
                 DriveShareStatus.NEEDS_VISIBILITY_CHOICE,
-                "This file is currently restricted, sir. Should I make it public so anyone with the link can view it, or keep it private?"
+                "Should I make $label public or keep it private before sharing, sir?"
             )
         }
         return driveFinishShareBlocking(makePublic, label)
@@ -2816,6 +5786,821 @@ class JulyAccessibilityService : AccessibilityService() {
         cm.setPrimaryClip(ClipData.newPlainText("July", text))
     }
 
+    // ------------------------------------------------------------------ Gmail
+
+    data class GmailRowInfo(val sender: String, val subject: String, val snippet: String)
+
+    private fun findNodeByIdSuffix(
+        node: AccessibilityNodeInfo,
+        suffix: String,
+        depth: Int = 0
+    ): AccessibilityNodeInfo? {
+        if (depth > 40) return null
+        if (node.isVisibleToUser) {
+            val id = node.viewIdResourceName
+            if (id != null && id.endsWith(":id/$suffix", ignoreCase = true)) return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findNodeByIdSuffix(child, suffix, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    data class GmailSwitchOutcome(
+        val switched: Boolean,
+        val alreadyActive: Boolean = false,
+        val accountLabel: String = ""
+    )
+
+    private val GMAIL_ACCOUNT_NOISE = setOf(
+        "gmail", "inbox", "primary", "promotions", "social", "updates", "forums",
+        "starred", "snoozed", "important", "sent", "drafts", "all mail", "spam",
+        "trash", "categories", "search in mail", "google", "account",
+        "switch account", "add another account", "manage your google account",
+        "manage accounts on this device", "privacy policy", "terms of service",
+        "help & feedback", "settings", "compose", "menu"
+    )
+
+    /** Opens Gmail's account sheet and selects the best matching account. */
+    fun gmailSwitchAccountBlocking(accountHint: String): Boolean {
+        val outcome = gmailSwitchAccountOutcomeBlocking(accountHint)
+        return outcome.switched || outcome.alreadyActive
+    }
+
+    /**
+     * Opens Gmail's account picker, recognises when the requested account is
+     * already active at the top, and only taps a row when a switch is needed.
+     */
+    fun gmailSwitchAccountOutcomeBlocking(accountHint: String): GmailSwitchOutcome {
+        val hint = EmailHelper.normalizeAccountHint(accountHint).trim()
+        if (hint.isEmpty()) return GmailSwitchOutcome(false)
+        ensureGmailForeground()
+        val avatarLabel = gmailAvatarAccountLabel()
+        if (!tapGmailAvatar()) return GmailSwitchOutcome(false)
+        // The Google account dialog needs a moment to render.
+        Thread.sleep(800)
+
+        val openedRoot = rootInActiveWindow
+        if (openedRoot != null) {
+            var headerLabels = gmailActiveAccountLabels(openedRoot)
+            if (headerLabels.isEmpty()) {
+                // Some devices need a little longer to paint the account rows.
+                Thread.sleep(500)
+                rootInActiveWindow?.let { headerLabels = gmailActiveAccountLabels(it) }
+            }
+            val activeLabels = if (avatarLabel.isBlank()) {
+                headerLabels
+            } else {
+                (listOf(avatarLabel) + headerLabels).distinctBy { it.lowercase(Locale.US) }
+            }
+            if (GmailAccountMatch.matches(hint, activeLabels)) {
+                val label = activeAccountSpokenLabel(activeLabels, hint)
+                // Already active: close the picker without tapping any row.
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                Thread.sleep(400)
+                return GmailSwitchOutcome(true, alreadyActive = true, accountLabel = label)
+            }
+        }
+
+        for (attempt in 0..4) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val match = findBestAccountNode(root, hint)
+                if (match != null) {
+                    val label = nodeLabel(match)
+                    if (tapNode(match)) {
+                        // The inbox repaints after the account changes; let it
+                        // finish before the next command step taps anything.
+                        Thread.sleep(1200)
+                        waitForScreenSettle(2_000)
+                        return GmailSwitchOutcome(true, accountLabel = label.ifBlank { hint })
+                    }
+                }
+            }
+            if (attempt == 4) break
+            val list = root?.let { findScrollable(it) }
+            val scrolled = list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true ||
+                swipeAccountSheetUp()
+            if (!scrolled) Thread.sleep(500)
+            Thread.sleep(650)
+        }
+        // Do not leave the picker covering the inbox for the next command.
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        Thread.sleep(350)
+        return GmailSwitchOutcome(false)
+    }
+
+    /** Name/address shown by the avatar before the picker opens, if any. */
+    private fun gmailAvatarAccountLabel(): String {
+        val root = rootInActiveWindow ?: return ""
+        val dm = resources.displayMetrics
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
+        collectGmailAvatarCandidates(root, candidates, dm.widthPixels, dm.heightPixels, 0)
+        val best = candidates.maxByOrNull { it.second }?.first ?: return ""
+        val label = listOf(
+            best.contentDescription?.toString().orEmpty(),
+            best.text?.toString().orEmpty()
+        ).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val low = label.lowercase(Locale.US)
+        return if (low == "account" || low == "account profile photo" ||
+            low == "signed in as" || low == "google account"
+        ) "" else label
+    }
+
+    /**
+     * Account lines rendered in the top header of the picker (above the
+     * "Manage your Google Account" button). The top-most account row is the
+     * currently active account.
+     */
+    private fun gmailActiveAccountLabels(root: AccessibilityNodeInfo): List<String> {
+        val dm = resources.displayMetrics
+        var cutoff = (dm.heightPixels * 0.34f).toInt()
+        val manage = findNodeByText(root, "Manage your Google Account")
+        if (manage != null) {
+            val r = Rect()
+            manage.getBoundsInScreen(r)
+            if (r.top > dm.heightPixels * 0.05f) cutoff = minOf(cutoff, r.top)
+        }
+        val out = mutableListOf<String>()
+        collectGmailHeaderLabels(root, out, cutoff, 0)
+        if (out.isEmpty()) {
+            // Some OEM pickers put "Manage…" above the active row. Fall back to
+            // the top-most account-looking line in the upper screen.
+            val any = mutableListOf<Pair<String, Int>>()
+            collectGmailAccountLines(root, any, 0)
+            any.sortBy { it.second }
+            any.firstOrNull()?.let { out.add(it.first) }
+        }
+        return out.distinctBy { it.lowercase(Locale.US) }
+    }
+
+    private fun collectGmailHeaderLabels(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        cutoff: Int,
+        depth: Int
+    ) {
+        if (depth > 40 || !node.isVisibleToUser) return
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0 && r.centerY() in 0 until cutoff) {
+            accountLabelOf(node)?.let { out.add(it) }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectGmailHeaderLabels(child, out, cutoff, depth + 1)
+        }
+    }
+
+    private fun collectGmailAccountLines(
+        node: AccessibilityNodeInfo,
+        out: MutableList<Pair<String, Int>>,
+        depth: Int
+    ) {
+        if (depth > 40 || !node.isVisibleToUser) return
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0) {
+            accountLabelOf(node)?.let { out.add(it to r.centerY()) }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectGmailAccountLines(child, out, depth + 1)
+        }
+    }
+
+    private fun accountLabelOf(node: AccessibilityNodeInfo): String? {
+        val raw = listOf(
+            node.text?.toString().orEmpty(),
+            node.contentDescription?.toString().orEmpty()
+        ).map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
+        if (raw.length !in 3..120) return null
+        val low = raw.lowercase(Locale.US)
+        if (low in GMAIL_ACCOUNT_NOISE) return null
+        if (low.startsWith("search")) return null
+        if (low.contains("manage your google account")) return null
+        // Account labels carry an address or a full name; skip single controls.
+        if (!raw.contains('@') && raw.count { it.isLetter() } < 3) return null
+        return raw
+    }
+
+    private fun activeAccountSpokenLabel(labels: List<String>, fallback: String): String =
+        labels.firstOrNull { it.contains('@') }
+            ?: labels.firstOrNull { it.isNotBlank() }
+            ?: fallback
+
+    private fun nodeLabel(node: AccessibilityNodeInfo): String {
+        val own = listOf(
+            node.text?.toString().orEmpty(),
+            node.contentDescription?.toString().orEmpty()
+        ).map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        if (own != null) return own
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val label = nodeLabel(child)
+            if (label.isNotBlank()) return label
+        }
+        return ""
+    }
+
+    /** Waits briefly for Gmail, launching it when another app is in front. */
+    private fun ensureGmailForeground(): Boolean {
+        if (currentPackage() == GMAIL_PACKAGE) return true
+        val launched = runCatching {
+            val intent = packageManager.getLaunchIntentForPackage(GMAIL_PACKAGE) ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (launched) {
+            allowPackage(GMAIL_PACKAGE)
+            waitForPackage(GMAIL_PACKAGE, 1_500)
+            waitForScreenSettle(1_500)
+        }
+        return currentPackage() == GMAIL_PACKAGE
+    }
+
+    /**
+     * Taps Gmail's profile avatar. Gmail exposes it as an "Account" or
+     * "Signed in as" description; when that is missing, the top-right corner
+     * (x > 78 % width, y < 14 % height) is the avatar's home.
+     */
+    private fun tapGmailAvatar(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val dm = resources.displayMetrics
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
+        collectGmailAvatarCandidates(root, candidates, dm.widthPixels, dm.heightPixels, 0)
+        val best = candidates.maxByOrNull { it.second }?.first
+        if (best != null && tapNode(best)) return true
+        for (label in listOf(
+            "Account profile photo", "Signed in as", "Account", "Google Account"
+        )) {
+            val node = findNodeByDescription(root, label)
+            if (node != null && tapNode(node)) return true
+        }
+        return gestureAt(dm.widthPixels * 0.93f, dm.heightPixels * 0.07f)
+    }
+
+    private fun collectGmailAvatarCandidates(
+        node: AccessibilityNodeInfo,
+        out: MutableList<Pair<AccessibilityNodeInfo, Double>>,
+        screenWidth: Int,
+        screenHeight: Int,
+        depth: Int
+    ) {
+        if (depth > 30 || !node.isVisibleToUser) return
+        val desc = node.contentDescription?.toString().orEmpty()
+        val text = node.text?.toString().orEmpty()
+        val label = (desc + " " + text).lowercase(Locale.US)
+        if (label.isNotBlank()) {
+            val named = label.contains("account") ||
+                label.contains("signed in") ||
+                label.contains("profile photo")
+            if (named) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) {
+                    var score = 0.5
+                    if (r.centerX() > screenWidth * 0.78f) score += 0.9
+                    if (r.centerY() < screenHeight * 0.14f) score += 0.9
+                    if (label.contains("signed in")) score += 0.4
+                    if (node.isClickable || hasClickableAncestor(node)) score += 0.2
+                    out.add(node to score)
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectGmailAvatarCandidates(child, out, screenWidth, screenHeight, depth + 1)
+        }
+    }
+
+    /**
+     * Returns to Gmail's inbox/search surface. An open thread has no Compose
+     * button, so a few Back presses are safe and avoid typing into a message.
+     */
+    fun gmailEnsureInboxBlocking(): Boolean {
+        if (!ensureGmailForeground()) return false
+        repeat(4) {
+            val root = rootInActiveWindow
+            if (root != null && gmailInboxVisible(root)) return true
+            pressBack()
+            Thread.sleep(700)
+        }
+        val root = rootInActiveWindow ?: return false
+        return gmailInboxVisible(root)
+    }
+
+    private fun gmailInboxVisible(root: AccessibilityNodeInfo): Boolean {
+        if (gmailThreadVisible(root)) return false
+        return findNodeByDescription(root, "Search in mail") != null ||
+            findNodeByText(root, "Search in mail") != null ||
+            gmailRowsOnScreen().isNotEmpty() ||
+            findFirstEditText(root) != null
+    }
+
+    /** An open message shows Reply/Reply all and no mailbox search bar. */
+    private fun gmailThreadVisible(root: AccessibilityNodeInfo): Boolean =
+        findNodeByDescription(root, "Reply") != null ||
+            findNodeByText(root, "Reply all") != null ||
+            findNodeByIdSuffix(root, "reply_button") != null
+
+    /** Opens Gmail's search box and runs [query] (e.g. "is:unread"). */
+    fun gmailSearchBlocking(query: String): Boolean {
+        if (!gmailEnsureInboxBlocking()) return false
+        var opened = clickDescriptionBlocking("Search in mail", tries = 2) ||
+            clickDescriptionBlocking("Search in inbox", tries = 2) ||
+            clickOnTextBlocking("Search in mail", maxScrolls = 0, allowRisky = true) ||
+            clickOnTextBlocking("Search", maxScrolls = 0, allowRisky = true)
+        if (!opened) {
+            // Already on a search-results screen: reuse its visible search field.
+            val existing = rootInActiveWindow?.let { findFirstEditText(it) }
+            if (existing == null) return false
+        }
+        Thread.sleep(650)
+
+        // The search field can take a moment to appear; poll instead of
+        // assuming the first frame is ready.
+        var field: AccessibilityNodeInfo? = null
+        val deadline = System.currentTimeMillis() + 1_500
+        while (System.currentTimeMillis() < deadline && field == null) {
+            val root = rootInActiveWindow
+            field = root?.let { focusedEditable(it) ?: findFirstEditText(it) }
+            if (field == null) Thread.sleep(150)
+        }
+        val first = field ?: return false
+        if (isPasswordNode(first)) return false
+        tapNode(first)
+        Thread.sleep(250)
+        val root = rootInActiveWindow
+        val focused = root?.let { focusedEditable(it) ?: findFirstEditText(it) } ?: first
+        if (!setText(focused, query)) return false
+        Thread.sleep(500)
+
+        // Gmail needs the IME action, and some builds only react to the
+        // keyboard's Enter/Search key. Try both, matching KEYCODE_ENTER.
+        var submitted = false
+        if (Build.VERSION.SDK_INT >= 30) {
+            submitted = focused.performAction(
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+            )
+        }
+        if (!submitted) submitted = pressImeEnterKey()
+        if (!submitted) {
+            focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            submitted = pressImeEnterKey()
+        }
+        // Committing with Enter is harmless when the search already ran and is
+        // essential on builds whose Search key is not exposed as an IME node.
+        pressImeEnterKey()
+        Thread.sleep(300)
+        hideImeIfVisible()
+        return waitForGmailResults(1_800)
+    }
+
+    /**
+     * Waits for search results to render. "No results" / "Nothing in" counts as
+     * a finished, empty result; an empty screen before then means Gmail is
+     * still loading, so keep polling rather than failing early.
+     */
+    private fun waitForGmailResults(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (gmailRowsOnScreen().isNotEmpty()) return true
+            if (gmailShowsNoResults()) return true
+            Thread.sleep(300)
+        }
+        return gmailRowsOnScreen().isNotEmpty()
+    }
+
+    private fun gmailShowsNoResults(): Boolean {
+        val text = runCatching { screenTexts(40).joinToString(" ") }
+            .getOrDefault("")
+            .lowercase(Locale.US)
+        return text.contains("no results") ||
+            text.contains("nothing in") ||
+            text.contains("no messages") ||
+            text.contains("no mail")
+    }
+
+    /**
+     * Reads unread rows until the list ends or [maxItems] is reached. Two
+     * consecutive scrolls with no new row means the end; the caps keep a large
+     * inbox from stalling a 4 GB phone.
+     */
+    fun gmailCollectUnreadBlocking(
+        maxItems: Int = 100,
+        maxScrolls: Int = 15
+    ): List<GmailRowInfo> {
+        val found = LinkedHashMap<String, GmailRowInfo>()
+        var zeroStreak = 0
+        var scrolls = 0
+        while (found.size < maxItems && scrolls <= maxScrolls) {
+            var added = 0
+            for (row in gmailRowsOnScreen()) {
+                val key = (row.sender + "|" + row.subject).lowercase(Locale.US)
+                if (key == "|") continue
+                if (found.putIfAbsent(key, row) == null) added++
+                if (found.size >= maxItems) break
+            }
+            if (added == 0) zeroStreak++ else zeroStreak = 0
+            if (found.size >= maxItems || zeroStreak >= 2 || scrolls >= maxScrolls) break
+
+            val list = rootInActiveWindow?.let { findScrollable(it) } ?: break
+            if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break
+            scrolls++
+            Thread.sleep(750)
+        }
+        return found.values.toList()
+    }
+
+    private fun gmailRowsOnScreen(): List<GmailRowInfo> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val subjects = mutableListOf<AccessibilityNodeInfo>()
+        collectNodesByIdSuffix(root, "subject", subjects, 0)
+        if (subjects.isEmpty()) return emptyList()
+        val out = LinkedHashMap<String, GmailRowInfo>()
+        for (subjectNode in subjects) {
+            val subject = subjectNode.text?.toString()?.trim().orEmpty()
+            if (subject.isEmpty()) continue
+            var sender = ""
+            var snippet = ""
+            var ancestor: AccessibilityNodeInfo? = subjectNode
+            var depth = 0
+            while (ancestor != null && depth < 6) {
+                val parent = ancestor.parent
+                ancestor = parent
+                depth++
+                if (parent == null) break
+                val senderNode = findNodeByIdSuffix(parent, "senders")
+                if (senderNode != null) {
+                    sender = senderNode.text?.toString()?.trim().orEmpty()
+                    snippet = findNodeByIdSuffix(parent, "snippet")
+                        ?.text?.toString()?.trim().orEmpty()
+                    break
+                }
+            }
+            if (sender.isEmpty()) {
+                val desc = ancestor?.contentDescription?.toString().orEmpty()
+                if (desc.isNotEmpty()) {
+                    val parts = desc.split(',', '·').map { it.trim() }.filter { it.isNotEmpty() }
+                    sender = parts.firstOrNull { !it.equals(subject, true) }
+                        ?.removePrefix("Unread")?.trim().orEmpty()
+                }
+            }
+            val key = (sender + "|" + subject).lowercase(Locale.US)
+            out.putIfAbsent(key, GmailRowInfo(sender, subject, snippet))
+        }
+        return out.values.toList()
+    }
+
+    private fun collectNodesByIdSuffix(
+        node: AccessibilityNodeInfo,
+        suffix: String,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int
+    ) {
+        if (depth > 40 || !node.isVisibleToUser) return
+        val id = node.viewIdResourceName
+        if (id != null && id.endsWith(":id/$suffix", ignoreCase = true)) out.add(node)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectNodesByIdSuffix(child, suffix, out, depth + 1)
+        }
+    }
+
+    /** Taps the visible row whose subject matches [hint] best. */
+    fun gmailOpenMessageBlocking(hint: String): Boolean {
+        val subjects = mutableListOf<AccessibilityNodeInfo>()
+        rootInActiveWindow?.let { collectNodesByIdSuffix(it, "subject", subjects, 0) }
+        val best = subjects.maxByOrNull {
+            Names.score(it.text?.toString().orEmpty(), hint)
+        }
+        val bestText = best?.text?.toString()?.trim().orEmpty()
+        if (best != null && bestText.isNotEmpty() &&
+            Names.score(bestText, hint) >= Names.MATCH_THRESHOLD
+        ) {
+            if (tapNode(nearestClickable(best))) {
+                Thread.sleep(1200)
+                return true
+            }
+        }
+        if (clickOnTextBlocking(hint, maxScrolls = 3, allowRisky = true)) {
+            Thread.sleep(1200)
+            return true
+        }
+        return false
+    }
+
+    private fun fillGmailField(hints: List<String>, value: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        val node = edits.firstOrNull { n ->
+            val id = n.viewIdResourceName?.substringAfterLast('/')?.lowercase(Locale.US).orEmpty()
+            val hint = n.hintText?.toString()?.lowercase(Locale.US).orEmpty()
+            val desc = n.contentDescription?.toString()?.lowercase(Locale.US).orEmpty()
+            hints.any { h ->
+                id.contains(h) || hint.contains(h) || desc.contains(h)
+            }
+        } ?: return false
+        tapNode(node)
+        Thread.sleep(250)
+        return setText(node, value)
+    }
+
+    /**
+     * Finds Gmail's To field. Other editable fields on the compose screen are
+     * Subject and the body, so PeopleKit / :id/to / a "To" hint win.
+     */
+    private fun findGmailToField(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = 0
+        for (node in edits) {
+            val id = node.viewIdResourceName?.lowercase(Locale.US).orEmpty()
+            val hint = node.hintText?.toString()?.lowercase(Locale.US).orEmpty()
+            val desc = node.contentDescription?.toString()?.lowercase(Locale.US).orEmpty()
+            var score = 0
+            if (id.contains("peoplekit")) score += 100
+            if (id.endsWith("/to") || id.contains(":id/to")) score += 80
+            if (Regex("\\bto\\b").containsMatchIn(hint) || Regex("\\bto\\b").containsMatchIn(desc)) {
+                score += 60
+            }
+            val cls = node.className?.toString().orEmpty()
+            if (cls.contains("MultiAutoComplete", true)) score += 20
+            if (score > bestScore) {
+                bestScore = score
+                best = node
+            }
+        }
+        return best
+    }
+
+    private fun commitGmailToChip(field: AccessibilityNodeInfo) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        pressImeEnterKey()
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        pressImeEnterKey()
+    }
+
+    /** True when the address is a committed chip or still visible in To. */
+    private fun gmailToFieldHasRecipient(recipient: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val addr = recipient.trim().lowercase(Locale.US)
+        val local = addr.substringBefore('@')
+        val field = findGmailToField(root)
+        val fieldText = listOf(
+            field?.text?.toString().orEmpty(),
+            field?.contentDescription?.toString().orEmpty()
+        ).joinToString(" ").lowercase(Locale.US)
+        if (fieldText.contains(addr)) return true
+        if (local.length >= 4 && fieldText.contains(local)) return true
+        val dm = resources.displayMetrics
+        return gmailRecipientInHeader(root, addr, local, dm.heightPixels, 0)
+    }
+
+    private fun gmailRecipientInHeader(
+        node: AccessibilityNodeInfo,
+        addr: String,
+        local: String,
+        screenHeight: Int,
+        depth: Int
+    ): Boolean {
+        if (depth > 34 || !node.isVisibleToUser) return false
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0 && r.centerY() < screenHeight * 0.45f) {
+            val label = (node.text?.toString().orEmpty() + " " +
+                node.contentDescription?.toString().orEmpty()).lowercase(Locale.US)
+            if (label.contains(addr)) return true
+            if (local.length >= 4 && label.contains(local)) return true
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (gmailRecipientInHeader(child, addr, local, screenHeight, depth + 1)) return true
+        }
+        return false
+    }
+
+    private fun tapGmailRecipientSuggestion(recipient: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val addr = recipient.trim().lowercase(Locale.US)
+        val local = addr.substringBefore('@')
+        val dm = resources.displayMetrics
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        collectGmailSuggestion(root, addr, local, dm.heightPixels, found, 0)
+        return found.firstOrNull()?.let { tapNode(nearestClickable(it)) } == true
+    }
+
+    private fun collectGmailSuggestion(
+        node: AccessibilityNodeInfo,
+        addr: String,
+        local: String,
+        screenHeight: Int,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int
+    ) {
+        if (depth > 34 || !node.isVisibleToUser || out.isNotEmpty()) return
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0 && r.centerY() < screenHeight * 0.55f &&
+            node.className?.toString()?.contains("EditText", true) != true
+        ) {
+            val label = (node.text?.toString().orEmpty() + " " +
+                node.contentDescription?.toString().orEmpty()).lowercase(Locale.US)
+            if (label.contains(addr) || (local.length >= 4 && label.contains(local))) {
+                out.add(node)
+                return
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectGmailSuggestion(child, addr, local, screenHeight, out, depth + 1)
+        }
+    }
+
+    /**
+     * Focuses To, sets the address, and commits the recipient chip. Nothing
+     * below runs until the address is actually visible, which was the cause of
+     * empty To fields after an account switch.
+     */
+    private fun fillGmailToField(recipient: String): Boolean {
+        var root = rootInActiveWindow ?: return false
+        val field = findGmailToField(root) ?: return false
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        tapNode(field)
+        Thread.sleep(300)
+        root = rootInActiveWindow ?: return false
+        val focused = findGmailToField(root) ?: field
+        if (!setText(focused, recipient)) return false
+        Thread.sleep(500)
+        commitGmailToChip(focused)
+        Thread.sleep(600)
+        if (!gmailToFieldHasRecipient(recipient)) {
+            if (tapGmailRecipientSuggestion(recipient)) Thread.sleep(600)
+        }
+        return gmailToFieldHasRecipient(recipient)
+    }
+
+    /** Taps Compose through its view id first, then its label. */
+    private fun tapGmailCompose(): Boolean {
+        val root = rootInActiveWindow
+        val idNode = root?.let { findNodeByIdSuffix(it, "compose_button") }
+        if (idNode != null && tapNode(idNode)) return true
+        return clickDescriptionBlocking("Compose", tries = 3) ||
+            clickOnTextBlocking("Compose", maxScrolls = 0, allowRisky = true)
+    }
+
+    /**
+     * Taps Compose, fills To / Subject / Body and leaves the draft on screen.
+     * Send is deliberately never touched.
+     */
+    fun gmailComposeDraftBlocking(to: String, subject: String, body: String): Boolean {
+        // After an account switch the inbox can still be repainting, and an
+        // open thread has no Compose button.
+        if (!gmailEnsureInboxBlocking()) return false
+        if (!tapGmailCompose()) return false
+        Thread.sleep(1_500)
+
+        val toOk = fillGmailToField(to)
+        if (!toOk) return false
+        Thread.sleep(300)
+
+        var ok = true
+        if (subject.isNotBlank()) {
+            ok = fillGmailField(listOf("subject"), subject)
+            Thread.sleep(400)
+        }
+        if (body.isNotBlank()) {
+            val wrote = fillGmailField(listOf("compose email", "message", "body"), body)
+            if (!wrote) {
+                // Some Gmail versions leave the body unnamed: use the last field.
+                val root = rootInActiveWindow
+                if (root != null) {
+                    val edits = mutableListOf<AccessibilityNodeInfo>()
+                    collectEditable(root, edits)
+                    val last = edits.lastOrNull()
+                    if (last != null) {
+                        tapNode(last)
+                        Thread.sleep(250)
+                        if (setText(last, body)) ok = true
+                    }
+                }
+            } else {
+                ok = true
+            }
+        }
+        Thread.sleep(400)
+        hideImeIfVisible()
+        return ok && gmailToFieldHasRecipient(to)
+    }
+
+    /**
+     * Verifies the compose screen opened by a `mailto:` intent already has the
+     * To, Subject and Body fields, and fills any OEM-blanked field through
+     * Accessibility as a backup. Send is never touched.
+     */
+    fun gmailEnsureComposeDraftBlocking(to: String, subject: String, body: String): Boolean {
+        val deadline = System.currentTimeMillis() + 4_000L
+        while (System.currentTimeMillis() < deadline) {
+            val root = rootInActiveWindow
+            if (root != null && gmailComposeVisible(root)) break
+            Thread.sleep(200)
+        }
+        Thread.sleep(300)
+        val root = rootInActiveWindow ?: return false
+        if (!gmailComposeVisible(root)) return false
+
+        var ok = true
+        if (!gmailToFieldHasRecipient(to)) {
+            ok = fillGmailToField(to)
+            Thread.sleep(300)
+        }
+        if (subject.isNotBlank() && !gmailFieldHasValue(subject)) {
+            if (!fillGmailField(listOf("subject"), subject)) ok = false
+            Thread.sleep(350)
+        }
+        if (body.isNotBlank() && !gmailFieldHasValue(body)) {
+            val wrote = fillGmailField(listOf("compose email", "message", "body"), body)
+            if (!wrote) {
+                val current = rootInActiveWindow
+                if (current != null) {
+                    val edits = mutableListOf<AccessibilityNodeInfo>()
+                    collectEditable(current, edits)
+                    val last = edits.lastOrNull()
+                    if (last != null) {
+                        tapNode(last)
+                        Thread.sleep(250)
+                        if (!setText(last, body)) ok = false
+                    } else {
+                        ok = false
+                    }
+                } else {
+                    ok = false
+                }
+            }
+        }
+        Thread.sleep(400)
+        hideImeIfVisible()
+        return ok && gmailToFieldHasRecipient(to)
+    }
+
+    /** True when the screen has a compose Subject field or Send action. */
+    private fun gmailComposeVisible(root: AccessibilityNodeInfo): Boolean {
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        if (edits.isEmpty()) return false
+        val hasSubjectField = edits.any { node ->
+            val hint = node.hintText?.toString()?.lowercase(Locale.US).orEmpty()
+            val id = node.viewIdResourceName?.lowercase(Locale.US).orEmpty()
+            hint.contains("subject") || id.contains("subject") || id.endsWith("/to")
+        }
+        return hasSubjectField || findNodeByDescription(root, "Send") != null
+    }
+
+    /** True when any editable already contains [value] (mailto: prefill). */
+    private fun gmailFieldHasValue(value: String): Boolean {
+        if (value.isBlank()) return true
+        val root = rootInActiveWindow ?: return false
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        val needle = value.trim().take(40).lowercase(Locale.US)
+        return edits.any { node ->
+            node.text?.toString().orEmpty().lowercase(Locale.US).contains(needle)
+        }
+    }
+
+    /** Taps Reply in an open message and types [body]; never taps Send. */
+    fun gmailReplyDraftBlocking(body: String): Boolean {
+        val opened = clickDescriptionBlocking("Reply", tries = 3) ||
+            clickOnTextBlocking("Reply", maxScrolls = 0, allowRisky = true) ||
+            clickDescriptionBlocking("Reply all", tries = 1)
+        if (!opened) return false
+        Thread.sleep(1400)
+        var typed = fillGmailField(listOf("compose email", "message", "body"), body)
+        if (!typed) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val edits = mutableListOf<AccessibilityNodeInfo>()
+                collectEditable(root, edits)
+                val last = edits.lastOrNull()
+                if (last != null) {
+                    tapNode(last)
+                    Thread.sleep(250)
+                    typed = setText(last, body)
+                }
+            }
+        }
+        Thread.sleep(400)
+        hideImeIfVisible()
+        return typed
+    }
+
     // ------------------------------------------------------------------ timer / image
 
     /** Dismisses a ringing or running timer/stopwatch using its on-screen controls. */
@@ -2844,6 +6629,148 @@ class JulyAccessibilityService : AccessibilityService() {
         for (idHint in listOf("delete", "cancel", "reset", "dismiss", "stop", "close")) {
             val node = findNodeByViewId(root, idHint) ?: continue
             if (tapNode(node)) return true
+        }
+        return false
+    }
+
+    /**
+     * Deletes timer cards from the Clock app's Timers screen. With
+     * [deleteAll] every visible timer is removed; otherwise only the card whose
+     * remaining time matches [seconds] (within ten percent) is touched, so other
+     * running timers are left alone.
+     *
+     * Assumes the Clock app is already on the Timers list.
+     */
+    fun deleteTimersBlocking(seconds: Int?, deleteAll: Boolean): Int {
+        val dm = resources.displayMetrics
+        val minTop = (dm.heightPixels * 0.18f).toInt()
+        if (!deleteAll) {
+            if (seconds == null || seconds <= 0) return 0
+            val root = rootInActiveWindow ?: return 0
+            val row = findTimerRowByDuration(root, seconds, minTop) ?: return 0
+            return if (deleteTimerRow(row)) 1 else 0
+        }
+        var deleted = 0
+        repeat(12) {
+            val root = rootInActiveWindow ?: return deleted
+            val row = findTimerRows(root, minTop).firstOrNull() ?: return deleted
+            if (!deleteTimerRow(row)) return deleted
+            deleted++
+            Thread.sleep(650)
+        }
+        return deleted
+    }
+
+    private val TIMER_CLOCK_TEXT = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
+
+    private fun findTimerRows(root: AccessibilityNodeInfo, minTop: Int): List<AccessibilityNodeInfo> {
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        collectTimerRows(root, found, 0, minTop)
+        return found.distinctBy {
+            val r = Rect()
+            it.getBoundsInScreen(r)
+            "${r.left},${r.top},${r.right},${r.bottom}"
+        }.sortedBy {
+            val r = Rect()
+            it.getBoundsInScreen(r)
+            r.top
+        }
+    }
+
+    private fun collectTimerRows(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int,
+        minTop: Int
+    ) {
+        if (depth > 32 || !node.isVisibleToUser) return
+        val label = (node.text?.toString() ?: node.contentDescription?.toString().orEmpty()).trim()
+        if (TIMER_CLOCK_TEXT.matches(label)) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.top >= minTop && r.width() > 0 && r.height() > 0) {
+                out.add(nearestClickable(node))
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectTimerRows(child, out, depth + 1, minTop)
+        }
+    }
+
+    private fun findTimerRowByDuration(
+        root: AccessibilityNodeInfo,
+        seconds: Int,
+        minTop: Int
+    ): AccessibilityNodeInfo? {
+        val tolerance = maxOf(120, seconds / 10)
+        return findTimerRows(root, minTop).firstOrNull { row ->
+            val value = timerRowSeconds(row)
+            value != null && kotlin.math.abs(value - seconds) <= tolerance
+        }
+    }
+
+    private fun timerRowSeconds(row: AccessibilityNodeInfo): Int? {
+        var label = (row.text?.toString() ?: row.contentDescription?.toString().orEmpty()).trim()
+        if (!TIMER_CLOCK_TEXT.matches(label)) {
+            label = findClockLabelIn(row) ?: return null
+        }
+        val parts = label.split(':').mapNotNull { it.toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> null
+        }
+    }
+
+    private fun findClockLabelIn(node: AccessibilityNodeInfo): String? {
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val text = (child.text?.toString() ?: child.contentDescription?.toString().orEmpty()).trim()
+            if (TIMER_CLOCK_TEXT.matches(text)) return text
+            findClockLabelIn(child)?.let { return it }
+        }
+        return null
+    }
+
+    private fun deleteTimerRow(row: AccessibilityNodeInfo): Boolean {
+        val labels = listOf(
+            "Delete", "Delete timer", "Cancel", "Cancel timer",
+            "Dismiss", "Dismiss timer", "Reset", "Remove", "Clear"
+        )
+        for (label in labels) {
+            val node = findNodeByDescription(row, label) ?: findNodeByText(row, label)
+            if (node != null && tapNode(node)) {
+                Thread.sleep(450)
+                confirmDeleteDialog()
+                return true
+            }
+        }
+        // The delete icon may sit just outside the clickable card bounds.
+        val r = Rect()
+        row.getBoundsInScreen(r)
+        val root = rootInActiveWindow
+        if (root != null && r.width() > 0 && r.height() > 0) {
+            for (label in labels) {
+                val node = findNodeByDescription(root, label) ?: continue
+                val nr = Rect()
+                node.getBoundsInScreen(nr)
+                val near = nr.centerY() in (r.top - dp(24))..(r.bottom + dp(24)) &&
+                    nr.centerX() in (r.left - dp(24))..(r.right + dp(24))
+                if (near && tapNode(node)) {
+                    Thread.sleep(450)
+                    confirmDeleteDialog()
+                    return true
+                }
+            }
+        }
+        if (tapNode(row)) {
+            Thread.sleep(450)
+            if (tryTimerControls(labels)) {
+                Thread.sleep(350)
+                confirmDeleteDialog()
+                return true
+            }
         }
         return false
     }
@@ -3715,35 +7642,52 @@ class JulyAccessibilityService : AccessibilityService() {
     private var pillParams: WindowManager.LayoutParams? = null
 
     /**
-     * A small Aurora pill in the corner. It is an accessibility overlay, so it
-     * needs no draw-over-other-apps permission and disappears completely when
-     * July is idle. Tapping it asks the service to stop.
+     * Persistent Aurora pill: visible while July's service is running. It shows
+     * LIVE/PAUSED/SLEEP plus activity labels; the pill itself is the manual
+     * LIVE/PAUSED/SLEEP control.
      */
     private fun updatePill(activity: String) {
-        if (activity == "idle" || activity.isBlank()) {
+        val running = AssistantState.serviceRunning.value
+        if (!running) {
             hidePill()
             return
         }
-        val label = when (activity) {
-            "listening" -> "Listening"
-            "thinking" -> "Thinking"
-            "speaking" -> "Speaking"
-            "confirm" -> "Awaiting confirmation"
-            "recorder" -> "Recorder Active"
-            else -> activity.replaceFirstChar { it.uppercase() }
+        val pillState = AssistantState.pillState.value
+        val mode: String
+        val label: String
+        when (pillState) {
+            PillState.PAUSED -> {
+                mode = "paused"
+                label = "PAUSED"
+            }
+            PillState.SLEEP -> {
+                mode = "sleep"
+                label = "SLEEP"
+            }
+            PillState.LIVE -> {
+                mode = when (activity) {
+                    "idle", "listening", "" -> "live"
+                    else -> activity
+                }
+                label = when (activity) {
+                    "listening", "idle", "" -> "LIVE"
+                    "thinking" -> "Thinking"
+                    "speaking" -> "Speaking"
+                    "confirm" -> "Awaiting confirmation"
+                    "recorder" -> "Recorder Active"
+                    "in_call" -> "In Call"
+                    "incoming" -> "Incoming Call"
+                    else -> activity.replaceFirstChar { it.uppercase() }
+                }
+            }
         }
         val view = pill ?: showPill() ?: return
-        view.setMode(activity, label)
+        view.setMode(mode, label)
     }
 
     private fun showPill(): AuroraPillView? {
         val wm = getSystemService(WindowManager::class.java) ?: return null
-        val view = AuroraPillView(this).apply {
-            setOnClickListener {
-                AssistantState.stopRequested.value =
-                    AssistantState.stopRequested.value + 1
-            }
-        }
+        val view = AuroraPillView(this)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -3768,13 +7712,17 @@ class JulyAccessibilityService : AccessibilityService() {
         }.onFailure { Log.w(TAG, "Cannot show status pill", it) }.getOrNull()
     }
 
-    /** Lets the user drag the pill; tap stops July; press-and-hold is push-to-talk. */
+    /**
+     * Drag moves the pill. Single tap (<220 ms, no second tap within 280 ms)
+     * toggles LIVE/PAUSED; double tap enters SLEEP; press-and-hold is PTT.
+     */
     private fun attachPillDrag(
         view: AuroraPillView,
         wm: WindowManager,
         params: WindowManager.LayoutParams
     ) {
         val slop = ViewConfiguration.get(this).scaledTouchSlop
+        val machine = PillGestureMachine(AssistantState.pillState.value)
         var downRawX = 0f
         var downRawY = 0f
         var startX = 0
@@ -3782,6 +7730,7 @@ class JulyAccessibilityService : AccessibilityService() {
         var dragging = false
         var pttHeld = false
         var holdRunnable: Runnable? = null
+        var pendingTapRunnable: Runnable? = null
         fun sendAssistant(action: String) {
             runCatching {
                 startService(
@@ -3790,6 +7739,20 @@ class JulyAccessibilityService : AccessibilityService() {
                         .setPackage(packageName)
                 )
             }.onFailure { Log.w(TAG, "Cannot send $action", it) }
+        }
+        fun schedulePendingTap(delayMs: Long) {
+            pendingTapRunnable?.let { mainHandler.removeCallbacks(it) }
+            val runnable = Runnable {
+                pendingTapRunnable = null
+                val outcome = machine.onTapTimeout(SystemClock.uptimeMillis())
+                if (outcome is PillGestureResult.StateChanged) {
+                    sendAssistant(AssistantService.ACTION_PILL_SINGLE_TAP)
+                } else if (machine.pendingSingleTap) {
+                    schedulePendingTap(60L)
+                }
+            }
+            pendingTapRunnable = runnable
+            mainHandler.postDelayed(runnable, delayMs)
         }
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -3800,14 +7763,19 @@ class JulyAccessibilityService : AccessibilityService() {
                     startY = params.y
                     dragging = false
                     pttHeld = false
+                    machine.sync(AssistantState.pillState.value)
+                    machine.onDown(event.eventTime)
                     holdRunnable?.let { mainHandler.removeCallbacks(it) }
-                    // A brief tap still means "stop"; holding starts listening.
                     holdRunnable = Runnable {
-                        if (!dragging) {
+                        if (!dragging &&
+                            machine.onHold(SystemClock.uptimeMillis()) == PillGestureResult.PushToTalkDown
+                        ) {
                             pttHeld = true
+                            pendingTapRunnable?.let { mainHandler.removeCallbacks(it) }
+                            pendingTapRunnable = null
                             sendAssistant(AssistantService.ACTION_PTT_DOWN)
                         }
-                    }.also { mainHandler.postDelayed(it, 220L) }
+                    }.also { mainHandler.postDelayed(it, PillGesture.HOLD_MS) }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -3815,6 +7783,7 @@ class JulyAccessibilityService : AccessibilityService() {
                     val dy = event.rawY - downRawY
                     if (!dragging && kotlin.math.hypot(dx, dy) > slop) {
                         dragging = true
+                        machine.onDrag()
                         if (!pttHeld) holdRunnable?.let { mainHandler.removeCallbacks(it) }
                     }
                     if (dragging && !pttHeld) {
@@ -3830,14 +7799,36 @@ class JulyAccessibilityService : AccessibilityService() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     holdRunnable?.let { mainHandler.removeCallbacks(it) }
                     holdRunnable = null
-                    when {
-                        pttHeld -> {
-                            pttHeld = false
-                            sendAssistant(AssistantService.ACTION_PTT_UP)
+                    val now = SystemClock.uptimeMillis()
+                    val wasDragging = dragging
+                    if (pttHeld) {
+                        pttHeld = false
+                        machine.onUp(now)
+                        sendAssistant(AssistantService.ACTION_PTT_UP)
+                    } else if (wasDragging) {
+                        dragging = false
+                        machine.onUp(now)
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            AppSettings.update {
+                                it.copy(pillX = params.x, pillY = params.y)
+                            }
                         }
-                        !dragging -> v.performClick()
-                        else -> AppSettings.update {
-                            it.copy(pillX = params.x, pillY = params.y)
+                    } else {
+                        when (val result = machine.onUp(now)) {
+                            is PillGestureResult.StateChanged -> {
+                                pendingTapRunnable?.let { mainHandler.removeCallbacks(it) }
+                                pendingTapRunnable = null
+                                sendAssistant(AssistantService.ACTION_PILL_DOUBLE_TAP)
+                            }
+                            PillGestureResult.PushToTalkDown -> {
+                                sendAssistant(AssistantService.ACTION_PTT_DOWN)
+                                sendAssistant(AssistantService.ACTION_PTT_UP)
+                            }
+                            PillGestureResult.PushToTalkUp ->
+                                sendAssistant(AssistantService.ACTION_PTT_UP)
+                            PillGestureResult.SingleTapPending ->
+                                schedulePendingTap(PillGesture.DOUBLE_TAP_WINDOW_MS)
+                            PillGestureResult.None -> Unit
                         }
                     }
                     true
@@ -3867,7 +7858,9 @@ class JulyAccessibilityService : AccessibilityService() {
         Log.d(TAG, "Accessibility service connected")
         pillJob?.cancel()
         pillJob = pillScope.launch {
-            AssistantState.activity.collect { updatePill(it) }
+            launch { AssistantState.activity.collect { updatePill(it) } }
+            launch { AssistantState.pillState.collect { updatePill(AssistantState.activity.value) } }
+            launch { AssistantState.serviceRunning.collect { updatePill(AssistantState.activity.value) } }
         }
     }
 
@@ -4104,24 +8097,42 @@ class JulyAccessibilityService : AccessibilityService() {
             typeface = Typeface.DEFAULT_BOLD
         }
         private val startNs = System.nanoTime()
-        private val bgColors = intArrayOf(
+        private val liveColors = intArrayOf(
             0xEE10233F.toInt(), 0xEE2B6E8F.toInt(), 0xEE6C4AB6.toInt()
         )
+        private val pausedColors = intArrayOf(
+            0xEE3A2508.toInt(), 0xEE8A5A12.toInt(), 0xEEB8741A.toInt()
+        )
+        private val sleepColors = intArrayOf(
+            0xEE15181D.toInt(), 0xEE242A32.toInt(), 0xEE353C46.toInt()
+        )
+        private var bgColors = liveColors
         private var bgShader: Shader? = null
-        private var label = "Listening"
-        private var mode = "listening"
+        private var label = "LIVE"
+        private var mode = "live"
 
         init {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             isClickable = true
-            contentDescription = "July status. Tap to stop."
+            contentDescription = "July is LIVE. Tap to pause, double tap to sleep."
         }
 
         fun setMode(mode: String, label: String) {
             val changed = this.label != label
+            val newColors = when (mode) {
+                "paused" -> pausedColors
+                "sleep" -> sleepColors
+                else -> liveColors
+            }
+            if (this.mode != mode) bgShader = null
             this.mode = mode
+            bgColors = newColors
             this.label = label
-            contentDescription = "July is $label. Tap to stop."
+            contentDescription = when (mode) {
+                "paused" -> "July is PAUSED. Tap to resume."
+                "sleep" -> "July is in SLEEP. Tap to resume."
+                else -> "July is $label. Tap to pause, double tap to sleep."
+            }
             if (changed) requestLayout()
             invalidate()
         }
@@ -4133,9 +8144,14 @@ class JulyAccessibilityService : AccessibilityService() {
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
-            bgShader = LinearGradient(
-                0f, 0f, w.toFloat(), h.toFloat(), bgColors, null, Shader.TileMode.CLAMP
-            )
+            bgShader = null
+        }
+
+        private fun ensureShader(w: Float, h: Float): Shader {
+            val existing = bgShader ?: return LinearGradient(
+                0f, 0f, w, h, bgColors, null, Shader.TileMode.CLAMP
+            ).also { bgShader = it }
+            return existing
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -4143,7 +8159,7 @@ class JulyAccessibilityService : AccessibilityService() {
             val h = height.toFloat()
             val radius = h / 2f
 
-            bgPaint.shader = bgShader
+            bgPaint.shader = ensureShader(w, h)
             canvas.drawRoundRect(0f, 0f, w, h, radius, radius, bgPaint)
             bgPaint.shader = null
 
@@ -4152,15 +8168,35 @@ class JulyAccessibilityService : AccessibilityService() {
             val t = ((System.nanoTime() - startNs) / 1_000_000_000f) % 100f
             val level = AssistantState.audioLevel.value.coerceIn(0f, 1f)
             val pulse = when (mode) {
-                "listening" -> level
+                "live", "listening" -> level
+                "paused" -> 0.25f
+                "sleep" -> 0.10f
                 else -> 0.5f + 0.5f * sin(t * 2f * PI.toFloat()).toFloat()
             }
             val glow = dp(9 + (4 * pulse).toInt()).toFloat()
+            val r: Int
+            val g: Int
+            val b: Int
+            when (mode) {
+                "paused" -> {
+                    r = 0xFF; g = 0xB0; b = 0x3A
+                }
+                "sleep" -> {
+                    r = 0x9A; g = 0xA0; b = 0xAA
+                }
+                else -> {
+                    r = 0x39; g = 0xD7; b = 0xFF
+                }
+            }
             corePaint.color = Color.argb(
-                (90 + 120 * pulse).toInt().coerceIn(0, 255), 0x39, 0xD7, 0xFF
+                (90 + 120 * pulse).toInt().coerceIn(0, 255), r, g, b
             )
             canvas.drawCircle(cx, cy, glow, corePaint)
-            corePaint.color = Color.argb(230, 0xFF, 0xC4, 0x4D)
+            corePaint.color = if (mode == "sleep") {
+                Color.argb(210, 0x9A, 0xA0, 0xAA)
+            } else {
+                Color.argb(230, 0xFF, 0xC4, 0x4D)
+            }
             canvas.drawCircle(cx, cy, dp(4).toFloat(), corePaint)
 
             val bars = 12
@@ -4168,7 +8204,11 @@ class JulyAccessibilityService : AccessibilityService() {
                 val angle = (i.toFloat() / bars) * 2f * PI.toFloat()
                 val inner = dp(10).toFloat()
                 val len = dp(3 + (7 * pulse).toInt()).toFloat()
-                barPaint.color = if (i % 2 == 0) 0xFF39D7FF.toInt() else 0xFFFFC44D.toInt()
+                barPaint.color = when (mode) {
+                    "paused" -> if (i % 2 == 0) 0xFFFFC44D.toInt() else 0xFFB8741A.toInt()
+                    "sleep" -> if (i % 2 == 0) 0xFF9AA0AA.toInt() else 0xFF5A626D.toInt()
+                    else -> if (i % 2 == 0) 0xFF39D7FF.toInt() else 0xFFFFC44D.toInt()
+                }
                 val sx = cx + cos(angle) * inner
                 val sy = cy + sin(angle) * inner
                 val ex = cx + cos(angle) * (inner + len)
@@ -4184,6 +8224,7 @@ class JulyAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "JulyAccessibility"
+        private const val GMAIL_PACKAGE = "com.google.android.gm"
         private val CLEAR_RECENTS_WORDS = listOf("Clear all", "Close all", "Clear")
         private val ALARM_TIME_RE = Regex("\\b\\d{1,2}[:.]\\d{2}\\b")
         private val MUSIC_SKIP_LABELS = setOf(
@@ -4195,6 +8236,25 @@ class JulyAccessibilityService : AccessibilityService() {
             "the", "a", "an", "my", "me", "please", "play", "song", "songs",
             "track", "music", "audio", "video", "on", "in", "by", "of", "and",
             "for", "from", "this", "that"
+        )
+        private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+        private const val YOUTUBE_MUSIC_PACKAGE = "com.google.android.apps.youtube.music"
+        private const val WHATSAPP_PACKAGE = "com.whatsapp"
+        private const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+        private val FRONT_LENS_LABELS = listOf(
+            "Switch to front camera", "Switch to front", "Front camera",
+            "Flip camera", "Switch camera", "Swap camera"
+        )
+        private val BACK_LENS_LABELS = listOf(
+            "Switch to rear camera", "Switch to back camera", "Switch to rear",
+            "Switch to back", "Rear camera", "Back camera"
+        )
+        private val YOUTUBE_SKIP_LABELS = setOf(
+            "shorts", "channels", "sponsored", "ad", "ads", "search", "filters",
+            "filter", "all", "videos", "playlists", "live", "uploads", "home",
+            "youtube", "refine", "sort by", "subscribe", "subscribed", "views",
+            "subscribers", "people also watched", "latest", "recent", "watch later",
+            "share", "save", "download", "more", "play", "pause"
         )
         private val PLAYLIST_SKIP_LABELS = setOf(
             "home", "search", "library", "playlists", "playlist", "songs", "albums",

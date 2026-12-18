@@ -30,7 +30,10 @@ object AssistantState {
      */
     val activity = MutableStateFlow("idle")
 
-    /** Incremented when the pill is tapped; the service stops itself. */
+    /** Power state toggled by the floating pill (LIVE / PAUSED / SLEEP). */
+    val pillState = MutableStateFlow(PillState.LIVE)
+
+    /** Legacy stop counter, kept for notification/quick settings compatibility. */
     val stopRequested = MutableStateFlow(0L)
 
     /** Human-readable note when the requested TTS language/voice is missing. */

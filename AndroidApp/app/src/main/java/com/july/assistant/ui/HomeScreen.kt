@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.july.assistant.AppSettings
@@ -71,7 +72,7 @@ fun HomeScreen(
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 20.dp, end = 20.dp, top = 16.dp, bottom = 28.dp
+            start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -153,7 +154,7 @@ fun HomeScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                StatusPill(if (modelsReady) "On-device model" else "Model loading", modelsReady)
+                StatusPill(if (modelsReady) "Assistant ready" else "Starting", modelsReady)
                 StatusPill(
                     if (accessibilityEnabled) "Accessibility" else "Accessibility off",
                     accessibilityEnabled
@@ -183,11 +184,20 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("1. " + Brain.labelFor("brain"), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "1. " + Brain.labelFor("brain"),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         if (providers.isEmpty()) "no key" else Brain.modelFor("brain"),
+                        modifier = Modifier.padding(start = 12.dp),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
@@ -195,11 +205,20 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("2. Speech-to-text", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "2. Speech-to-text",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         if (settings.sttProvider == "whisper") settings.sttModel else "Android speech",
+                        modifier = Modifier.padding(start = 12.dp),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
@@ -207,15 +226,24 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("3. Voice output", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "3. Voice output",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         when (settings.ttsProvider) {
                             "openai" -> settings.ttsModel + " · " + settings.ttsVoice
                             "system" -> "Android voice"
                             else -> "Sherpa-ONNX"
                         },
+                        modifier = Modifier.padding(start = 12.dp),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
@@ -223,11 +251,20 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Offline fallback", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "needle3.cact",
+                        "Offline fallback",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "Cloud speech",
+                        modifier = Modifier.padding(start = 12.dp),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (brainError.isNotBlank()) {

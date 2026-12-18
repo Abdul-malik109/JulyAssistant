@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -77,7 +79,7 @@ fun SettingsScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
@@ -576,7 +578,8 @@ private fun SttSlotCard() {
     SectionCard(
         title = "Slot 2 · Speech-to-text",
         subtitle = "Whisper through any OpenAI-compatible endpoint, or the phone's own " +
-            "recogniser. The bundled Whistle model remains the offline fallback."
+            "recogniser. If neither is available, July asks you to check your connection " +
+            "or configure speech in Settings."
     ) {
         ChoiceChips(
             options = listOf(
@@ -1183,7 +1186,7 @@ private fun ModelHealthCard() {
     ) {
         Text(
             "Active: " + when {
-                activeProvider.isBlank() -> "On-device Needle (nothing cloud used yet)"
+                activeProvider.isBlank() -> "Cloud Brain not configured"
                 activeModel.isBlank() -> activeProvider
                 else -> "$activeProvider · $activeModel"
             },
@@ -1280,18 +1283,29 @@ private fun PermissionRow(
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 detail,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
         if (on) {
             StatusPill("On", true)
         } else {
-            OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) {
-                Text("Enable", style = MaterialTheme.typography.labelSmall)
+            OutlinedButton(
+                onClick = onClick,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.padding(start = 12.dp)
+            ) {
+                Text("Enable", style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
         }
     }

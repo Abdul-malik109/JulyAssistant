@@ -55,22 +55,13 @@ class ToolRegistryTest {
     }
 
     @Test
-    fun needleSchemaIsValidJsonWithNames() {
-        val arr = JSONArray(ToolRegistry.needleJson())
+    fun groqSchemaIsValidJsonWithNames() {
+        val arr: JSONArray = ToolRegistry.groqJson()
         assertEquals(ToolRegistry.ALL.size, arr.length())
         for (i in 0 until arr.length()) {
-            assertTrue(arr.getJSONObject(i).getString("name").isNotBlank())
-        }
-    }
-
-    @Test
-    fun needleCoreSchemaIsASubset() {
-        val all = JSONArray(ToolRegistry.needleJson())
-        val core = JSONArray(ToolRegistry.needleJson(onlyCore = true))
-        assertTrue(core.length() in 1 until all.length())
-        val allNames = (0 until all.length()).map { all.getJSONObject(it).getString("name") }.toSet()
-        for (i in 0 until core.length()) {
-            assertTrue(core.getJSONObject(i).getString("name") in allNames)
+            assertTrue(
+                arr.getJSONObject(i).getJSONObject("function").getString("name").isNotBlank()
+            )
         }
     }
 

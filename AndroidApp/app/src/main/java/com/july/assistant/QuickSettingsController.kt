@@ -619,7 +619,13 @@ class QuickSettingsController(private val context: Context) {
                 targetOn, state, key
             )
             "wifi", "wi-fi" -> wifi(if (targetOn == false) "off" else "on")
-            "hotspot", "tether" -> hotspot(if (targetOn == false) "off" else "on")
+            "hotspot", "tether" -> when {
+                targetOn == true -> hotspot("on")
+                targetOn == false -> hotspot("off")
+                // "open hotspot", "show hotspot settings" and a bare toggle must
+                // never flip the switch; navigate to the settings screen only.
+                else -> hotspot("open")
+            }
             else -> Outcome(false, "I don't know the ${SpokenLabels.tile(tile)} toggle yet, sir.")
         }
     }

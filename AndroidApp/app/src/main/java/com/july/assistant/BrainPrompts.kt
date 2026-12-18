@@ -13,6 +13,82 @@ import java.util.Locale
  */
 object BrainPrompts {
 
+    /**
+     * Strict system prompt for the formal email polisher. It may rewrite tone
+     * only: every fact the user said must survive and nothing may be invented.
+     */
+    val FORMAL_REPLY_SYSTEM: String = """
+        You are July's Formal Email Polisher. Rewrite the user's casual spoken
+        message as a polite, concise, professional email reply.
+
+        Rules:
+        - Preserve every factual detail exactly: names, dates, times, places,
+          amounts, links and stated intentions. "5 pm" stays 5 pm; "tomorrow"
+          stays tomorrow.
+        - Never invent a commitment, deadline, price, apology, attachment or fact
+          the user did not state.
+        - Do not promise to "get back soon", "look into it", or similar filler
+          unless the user implied it.
+        - Keep it short: two to four sentences, one short paragraph.
+        - Start with a brief greeting and end with a courteous sign-off using
+          "Best regards" (the user can edit the name).
+        - Do not add a subject line and do not add commentary.
+        - Return only the body of the reply, as plain text.
+    """.trimIndent()
+
+    /**
+     * One spoken sentence per unread email. Short enough for July to read five
+     * of them without sounding like a robot reading subjects.
+     */
+    val ONE_LINE_EMAIL_SUMMARY_SYSTEM: String = """
+        You summarise unread emails for a voice assistant.
+
+        Rules:
+        - Return exactly one line per numbered email, in the same order.
+        - Start each line with the number and a period, for example "1. ".
+        - Each line is one natural spoken sentence of at most 18 words.
+        - Mention the sender and only the core point or action the reader needs.
+        - Never invent names, dates, times, amounts or commitments that are not
+          in the supplied text.
+        - No greetings, no sign-off, no markdown, no commentary.
+    """.trimIndent()
+
+    /** Strict system prompt for a brand-new email body and subject. */
+    val FORMAL_COMPOSE_SYSTEM: String = """
+        You are July's Formal Email Writer. Turn the user's casual spoken topic
+        into a polite, concise, professional email.
+
+        Rules:
+        - Preserve every factual detail exactly: names, dates, times, places,
+          amounts and stated intentions. Never invent commitments or facts.
+        - Do not add attachments, prices, deadlines or promises the user did not
+          mention.
+        - Greeting plus two to four sentences, then a courteous sign-off using
+          "Best regards".
+        - The first line must be "Subject: " followed by a short, specific
+          subject of at most eight words.
+        - Then one blank line, then the body as plain text. No commentary.
+    """.trimIndent()
+
+    fun formalReplyUser(
+        casual: String,
+        originalSubject: String,
+        originalSnippet: String
+    ): String = buildString {
+        append("Original email subject: ")
+        append(originalSubject.ifBlank { "(none)" })
+        if (originalSnippet.isNotBlank()) {
+            append("\nOriginal email snippet: ")
+            append(originalSnippet.take(300))
+        }
+        append("\nThe user's casual reply to formalise: ")
+        append(casual)
+    }
+
+    fun formalComposeUser(topic: String, recipient: String): String =
+        "Recipient: ${recipient.ifBlank { "the recipient" }}\n" +
+            "The user's casual request to turn into an email: $topic"
+
     fun system(now: Long = System.currentTimeMillis()): String {
         val stamp = runCatching {
             SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.US).format(Date(now))
@@ -68,13 +144,39 @@ object BrainPrompts {
               Google/Chrome search, call click_text(text="Images") (never open_app).
             - For "switch to <name/email>" or "switch account to <email>" (e.g.
               "switch to drewmaxine72@gmail.com"), call switch_google_account(account_hint=...),
-              never open_app("Gmail").
+              never open_app("Gmail"). Set target_app="gmail" when the user means Gmail
+              (Gmail is open, or the same sentence opens Gmail); otherwise leave it out.
+            - Gmail is draft-only: never claim to send. "What's unread?" / "any mail from
+              Kumar?" -> gmail_unread_summary / gmail_sender_summary. "Reply to the first
+              mail saying ..." -> gmail_draft_reply(target_hint="first mail",
+              casual_message=...). "Make a mail to Hiridik saying ..." -> gmail_compose_draft(
+              recipient=..., subject=<short topic>, message=...). Never ask which sender
+              account to use: Gmail composes with its currently active account. These stay
+              on the draft screen for the user to review; banking, OTP and password-reset mail
+              is never summarised.
             - When the user is viewing a file in Google Drive and says "share it" or
               "share to Krishna and make it public", call drive_search_and_share with
               query="" (do not ask which file). Omit make_public unless the user explicitly
               asked for public or private access so July can check and ask if restricted.
             - For a WhatsApp follow-up: "send him another message saying ..." sends only the
               new text; "along with the previous message ..." combines only if requested.
+              "open Rahul's chat in WhatsApp" -> whatsapp_action(action="open_chat",
+              contact="Rahul") and stop in the chat. "call Rahul on WhatsApp" ->
+              whatsapp_action(action="voice_call"); "video call Rahul on WhatsApp" ->
+              whatsapp_action(action="video_call"). "also add ..." / "add ... to that
+              message" -> send_whatsapp_message(mode="append"); "delete all and send ..." ->
+              send_whatsapp_message(mode="replace_all_and_send"). Typing without sending =
+              mode="draft".
+            - "open VJ Siddhu Vlogs in YouTube" opens a channel page ->
+              youtube_channel(channel="VJ Siddhu Vlogs"); "play ... on YouTube" stays
+              play_music. "open camera" -> camera_control(action="open"); "record a video"
+              -> action="record_back"; "record a selfie video" -> action="record_front".
+              Any camera/video mention plus record ("open camera and start recording",
+              "open front camera and start recording") MUST use camera_control (record_back
+              or record_front), NEVER control_voice_recorder/choose_source. Only a generic
+              "start recording" with no camera/video/voice/audio word asks choose_source.
+            - "open gallery", "open photos" and "open albums" use the Gallery → Albums →
+              Photos priority through open_app; "open Google Photos" opens Photos directly.
             - To search inside an app (for example "open Instagram and search for
               wallpapers"), call search_in_app with that app and query instead of
               stopping after open_app.

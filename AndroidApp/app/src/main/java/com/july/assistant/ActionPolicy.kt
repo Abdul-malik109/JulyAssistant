@@ -326,9 +326,49 @@ object ActionPolicy {
      */
     private val READ_ONLY_TOOLS = setOf(
         "get_device_status", "read_notifications", "read_screen",
-        "look_at_screen_or_camera",
+        "look_at_screen_or_camera", "gmail_unread_summary", "gmail_sender_summary",
         "go_home", "press_back", "scroll_down"
     )
 
     fun isReadOnlyTool(name: String): Boolean = name in READ_ONLY_TOOLS
 }
+
+/**
+ * Strict privacy filter for Gmail summaries. Banking, UPI, OTP, verification
+ * and password-reset mail is never read aloud and never leaves the phone, even
+ * to the cloud model that writes replies.
+ *
+ * Kept pure so the exclusion list can be tested without Android.
+ */
+object GmailPrivacy {
+
+    /** Always sensitive, even as a substring ("OTP", "2FA"). */
+    private val ALWAYS = listOf(
+        "otp", "one-time password", "one time password", "verification code",
+        "verify your", "verification", "two-factor", "two factor", "2fa",
+        "password reset", "reset your password", "security alert",
+        "security code", "sign-in attempt", "login attempt", "suspicious sign",
+        "unusual activity", "account recovery", "authentication code"
+    )
+
+    /** Sensitive only as whole words, so "banking" mail is caught but not "embankment". */
+    private val WORDS = listOf(
+        "bank", "banking", "upi", "ifsc", "neft", "imps", "cheque",
+        "transaction", "transactions", "debited", "credited", "refund",
+        "wallet", "loan", "emi", "statement", "invoice", "payment",
+        "billing", "credit", "debit", "card", "netbanking"
+    )
+
+    fun isSensitive(sender: String?, subject: String?, snippet: String? = null): Boolean {
+        val hay = listOf(sender, subject, snippet)
+            .joinToString(" ")
+            .lowercase(java.util.Locale.US)
+            .replace(Regex("\\s+"), " ")
+        if (hay.isBlank()) return false
+        if (ALWAYS.any { hay.contains(it) }) return true
+        return WORDS.any { word ->
+            Regex("\\b${Regex.escape(word)}\\b").containsMatchIn(hay)
+        }
+    }
+}
+

@@ -128,8 +128,20 @@ class MainActivity : ComponentActivity() {
             !granted(Manifest.permission.POST_NOTIFICATIONS)
         ) needed += Manifest.permission.POST_NOTIFICATIONS
         if (!granted(Manifest.permission.READ_CONTACTS)) needed += Manifest.permission.READ_CONTACTS
+        if (!granted(Manifest.permission.READ_CALENDAR)) {
+            needed += Manifest.permission.READ_CALENDAR
+        }
+        if (!granted(Manifest.permission.WRITE_CALENDAR)) {
+            needed += Manifest.permission.WRITE_CALENDAR
+        }
         if (!granted(Manifest.permission.CAMERA)) needed += Manifest.permission.CAMERA
         if (!granted(Manifest.permission.CALL_PHONE)) needed += Manifest.permission.CALL_PHONE
+        if (!granted(Manifest.permission.READ_PHONE_STATE)) {
+            needed += Manifest.permission.READ_PHONE_STATE
+        }
+        if (!granted(Manifest.permission.READ_CALL_LOG)) {
+            needed += Manifest.permission.READ_CALL_LOG
+        }
         if (Build.VERSION.SDK_INT >= 26 &&
             !granted(Manifest.permission.ANSWER_PHONE_CALLS)
         ) needed += Manifest.permission.ANSWER_PHONE_CALLS

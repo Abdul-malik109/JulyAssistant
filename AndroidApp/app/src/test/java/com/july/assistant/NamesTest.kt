@@ -63,6 +63,14 @@ class NamesTest {
     }
 
     @Test
+    fun unrelatedNameDoesNotMatchInsideLongPhoneticKey() {
+        // "krishna srm" -> krsnsrm; "ansari" -> nsr. The short consonant
+        // skeleton is a substring, but the names are unrelated.
+        assertEquals(0.0, Names.score("krishna srm", "ansari"), 0.0)
+        assertEquals(0.0, Names.score("Kissah", "ansari"), 0.0)
+    }
+
+    @Test
     fun phoneticVariantKissahMatchesKrishna() {
         assertTrue(
             "expected phonetic hit, was ${Names.score("Krishna", "kissah")}",

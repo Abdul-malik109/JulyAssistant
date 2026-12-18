@@ -15,8 +15,9 @@ import java.util.Locale
  * Three wire formats are supported behind the same interface: OpenAI-compatible
  * (`/chat/completions`), Anthropic (`/v1/messages`) and Google Gemini
  * (`:generateContent`). The rest of the app only sees a [BrainReply]; it never
- * talks to a vendor directly. The on-device Needle model remains the offline
- * fallback.
+ * talks to a vendor directly. When no cloud provider is configured, July says so
+ * clearly and still runs its local command grammar; there is no bundled offline
+ * language model.
  *
  * Privacy: only the recognised command text and a short conversation history are
  * sent. Profile values, contacts, screen text and audio never leave the phone
@@ -95,7 +96,7 @@ object Brain {
         val provider = BrainState.lastProvider.value
         val model = BrainState.lastModelId.value
         return when {
-            provider.isBlank() -> "On-device Needle (needle3.cact)"
+            provider.isBlank() -> "Cloud Brain not configured"
             model.isBlank() || model.equals(provider, ignoreCase = true) -> provider
             else -> "$provider ($model)"
         }
@@ -464,6 +465,39 @@ object Brain {
 
     // ------------------------------------------------------------------ complete
 
+    /**
+     * One-shot completion with a bespoke system prompt, no tools and no chat
+     * history. Used for the formal email polisher so the assistant prompt and
+     * the user's recent commands cannot leak into the draft.
+     */
+    fun completePlain(system: String, userText: String, maxTokens: Int = 700): String? {
+        val key = brainKey()
+        if (key.isEmpty()) return null
+        val format = format()
+        val base = baseUrl(key)
+        var index = 0
+        val chain = brainModels()
+        while (index < chain.size && index < 4) {
+            val model = chain[index++]
+            when (val result = callOnce(
+                format, base, key, model, system, userText, JSONArray(), true,
+                includeHistory = false, maxTokens = maxTokens
+            )) {
+                is BrainResult.Ok -> {
+                    val text = result.reply.text.trim()
+                    if (text.isNotEmpty()) return text
+                }
+                is BrainResult.Fail -> {
+                    if (result.kind == BrainFailure.AUTH ||
+                        result.kind == BrainFailure.NO_KEY ||
+                        result.kind == BrainFailure.NETWORK
+                    ) return null
+                }
+            }
+        }
+        return null
+    }
+
     fun complete(userText: String): BrainReply? {
         val key = brainKey()
         if (key.isEmpty()) {
@@ -554,10 +588,12 @@ object Brain {
         system: String,
         userText: String,
         tools: JSONArray,
-        sendTools: Boolean
+        sendTools: Boolean,
+        includeHistory: Boolean = true,
+        maxTokens: Int = 500
     ): BrainResult {
         val (url, body) = requestOf(
-            format, base, model, system, userText, 500, tools, sendTools
+            format, base, model, system, userText, maxTokens, tools, sendTools, includeHistory
         )
         val label = format.label
         var conn: HttpURLConnection? = null
@@ -604,18 +640,20 @@ object Brain {
         userText: String?,
         maxTokens: Int,
         tools: JSONArray,
-        sendTools: Boolean
+        sendTools: Boolean,
+        includeHistory: Boolean = true
     ): Pair<String, JSONObject> {
+        val historyTurns = if (includeHistory) history.toList() else emptyList()
         val prompt = if (sendTools) system else system + STRUCTURED_INSTRUCTIONS
         return when (format) {
             ApiFormat.OPENAI -> {
                 val messages = JSONArray()
                     .put(JSONObject().put("role", "system").put("content", prompt))
                 if (userText != null) {
-                    for (turn in history) {
+                    for (turn in historyTurns) {
                         messages.put(JSONObject().put("role", turn.role).put("content", turn.content))
                     }
-                    messages.put(JSONObject().put("role", "user").put("content", userText.take(400)))
+                    messages.put(JSONObject().put("role", "user").put("content", userText.take(4000)))
                 } else {
                     messages.put(JSONObject().put("role", "user").put("content", "Reply with OK."))
                 }
@@ -633,14 +671,14 @@ object Brain {
             ApiFormat.ANTHROPIC -> {
                 val messages = JSONArray()
                 if (userText != null) {
-                    for (turn in history) {
+                    for (turn in historyTurns) {
                         messages.put(
                             JSONObject()
                                 .put("role", if (turn.role == "assistant") "assistant" else "user")
                                 .put("content", turn.content)
                         )
                     }
-                    messages.put(JSONObject().put("role", "user").put("content", userText.take(400)))
+                    messages.put(JSONObject().put("role", "user").put("content", userText.take(4000)))
                 } else {
                     messages.put(JSONObject().put("role", "user").put("content", "Reply with OK."))
                 }
@@ -659,7 +697,7 @@ object Brain {
             ApiFormat.GEMINI -> {
                 val contents = JSONArray()
                 if (userText != null) {
-                    for (turn in history) {
+                    for (turn in historyTurns) {
                         contents.put(
                             JSONObject()
                                 .put("role", if (turn.role == "assistant") "model" else "user")
@@ -672,7 +710,7 @@ object Brain {
                     contents.put(
                         JSONObject()
                             .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", userText.take(400))))
+                            .put("parts", JSONArray().put(JSONObject().put("text", userText.take(4000))))
                     )
                 } else {
                     contents.put(

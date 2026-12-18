@@ -9,8 +9,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- phone calls and contact lookup for the call_contact tool -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- calendar modify/delete; adding an event uses the insert screen and works without it -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- optional ranking hint for contact resolution; denied is fully supported -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <!-- SMS tool: sending asks first; reading skips codes and bank alerts -->
@@ -106,6 +110,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.JulyAssistant"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

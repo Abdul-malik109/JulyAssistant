@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.july.assistant.AuditEntry
 import com.july.assistant.AuditLog
@@ -39,7 +40,7 @@ fun ChatsScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
@@ -141,8 +142,11 @@ private fun ActivityRow(entry: AuditEntry) {
         ) {
             Text(
                 entry.kind.uppercase(),
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = when (entry.kind) {
                     "blocked", "failed" -> MaterialTheme.colorScheme.error
                     "confirm" -> MaterialTheme.colorScheme.tertiary
@@ -152,8 +156,10 @@ private fun ActivityRow(entry: AuditEntry) {
             Text(
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
                     .format(java.util.Date(entry.at)),
+                modifier = Modifier.padding(start = 12.dp),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
         }
         Text(

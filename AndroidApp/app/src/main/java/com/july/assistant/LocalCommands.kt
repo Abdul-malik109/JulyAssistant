@@ -92,6 +92,12 @@ object LocalCommands {
         RegexOption.IGNORE_CASE
     )
 
+    /** "play the recent video from VJ Siddhu Vlogs" / "latest video of X". */
+    private val RECENT_VIDEO_REQUEST = Regex(
+        "\\b(?:recent|latest|newest)\\s+videos?\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Explicit "play <something>" requests that should reach a music app. */
     private val PLAY_QUERY = Regex(
         "^\\s*(?:please\\s+)?(?:play|put on|start playing)\\s+(.+?)\\s*[.!]?$",
@@ -113,6 +119,49 @@ object LocalCommands {
         "\\b(?:turn on|start|open|launch|begin)\\b.*\\b(?:voice\\s*recorder|voice\\s*recording|" +
             "record(?:ing)?|dubbing|voice\\s*note|voice\\s*memo)\\b|" +
             "\\brecord\\s+my\\s+voice\\b|\\bstart\\s+recording\\b",
+        RegexOption.IGNORE_CASE
+    )
+    /**
+     * Any explicit camera mention wins over the generic recorder/choose-source
+     * rules. It is evaluated before every "start recording" pattern.
+     */
+    private val CAMERA_HINT = Regex(
+        "\\b(?:camera|cam|camcorder|selfie|rear\\s+camera|back\\s+camera|front\\s+camera)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Camera + recording/video/photo/lens phrases must stay one command even
+     * when spoken with "and" ("open camera and start recording"). Checked
+     * before CommandSplitter splits an utterance into chained steps.
+     */
+    private val CAMERA_WORD = Regex(
+        "\\b(?:camera|camcorder|selfie)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val CAMERA_TOGETHER_DETAIL = Regex(
+        "\\b(?:record(?:ing)?|video|photo|picture|capture|front|rear|back)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Pre-split guard shared with [CommandSplitter]. */
+    fun keepCameraUtteranceWhole(text: String): Boolean =
+        CAMERA_WORD.containsMatchIn(text) && CAMERA_TOGETHER_DETAIL.containsMatchIn(text)
+
+    /** A generic "start a recording" with no medium: ask recorder vs camera. */
+    private val GENERIC_RECORD = Regex(
+        "^\\s*(?:please\\s+)?(?:start|begin)\\s+(?:a\\s+|the\\s+)?recording\\s*[.!]?$|" +
+            "^\\s*(?:please\\s+)?record\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_VOICE = Regex(
+        "\\b(?:voice|audio|sound|recorder|voice\\s*notes?|voice\\s*memos?|dubbing)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECORDER_VIDEO = Regex(
+        "\\b(?:record(?:ing)?|capture)\\b.*\\b(?:video|camera|camcorder)\\b|" +
+            "\\b(?:video|camera|camcorder)\\b.*\\b(?:record(?:ing)?|capture)\\b|" +
+            "\\b(?:record|capture)\\s+(?:a\\s+|the\\s+)?video\\b",
         RegexOption.IGNORE_CASE
     )
     /** "play my last recording" belongs to the recorder, never the music app. */
@@ -303,6 +352,80 @@ object LocalCommands {
         "^\\s*(?:please\\s+)?(?:call|phone|dial|ring)\\s+(.+?)\\s*[.!]?$",
         RegexOption.IGNORE_CASE
     )
+
+    /** "attend the call", "answer on speaker", "pick up". */
+    private val CALL_ATTEND = Regex(
+        "\\b(?:attend|answer|accept|pick\\s*up|take)\\b.*\\b(?:call|phone)\\b|" +
+            "\\banswer\\b.*\\bspeaker(?:phone)?\\b|" +
+            "^\\s*(?:attend|answer|accept|pick\\s*up)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "cut the call", "decline", "reject", "hang up". */
+    private val CALL_DECLINE = Regex(
+        "\\b(?:cut|decline|reject|end|disconnect|hang\\s*up)\\b.*\\b(?:call|phone)\\b|" +
+            "^\\s*(?:hang\\s*up|cut|decline|reject)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * "mute the call", "silence the call", "mute ringtone", "stop ringing".
+     * This is the power-button behaviour: neither answer nor decline.
+     */
+    private val CALL_SILENCE = Regex(
+        "\\b(?:mute|silence|silent)\\b.*\\b(?:call|ring(?:ing|tone)?|ringer|phone)\\b|" +
+            "\\b(?:mute|silence|silent)\\s+(?:the\\s+)?ringtone\\b|" +
+            "\\bstop\\s+(?:the\\s+)?ring(?:ing|tone)?\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CALL_SPEAKER = Regex(
+        "\\b(?:on\\s+(?:the\\s+)?)?(?:speaker\\s?phone|loud\\s?speaker|speaker)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "check my gmail", "any unread mail", "summarise my inbox". */
+    private val GMAIL_UNREAD = Regex(
+        "\\b(?:check|read|open|show|summari[sz]e|scan|any|how many)\\b[^.]*" +
+            "\\b(?:unread|inbox|gmail|mails?|emails?)\\b|" +
+            "\\b(?:unread|new)\\s+(?:mails?|emails?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "what is from Kumar?", "any mail from Kumar", "what is from Jia from Unstop". */
+    private val GMAIL_FROM = Regex(
+        "\\b(?:what(?:'s| is| are)|anything|any\\s+(?:mail|email)s?|mails?|emails?)\\b" +
+            "[^.]*?\\bfrom\\s+(.+?)\\s*[.!?]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Calendar add/modify/delete. Mentioning the app by name is not enough. */
+    private val CALENDAR_WORD = Regex(
+        "\\b(?:calendar|event|appointment)\\b", RegexOption.IGNORE_CASE
+    )
+    private val CAL_CREATE = Regex(
+        "\\b(?:add|create|schedule|put|set|make|new)\\b", RegexOption.IGNORE_CASE
+    )
+    private val CAL_MODIFY = Regex(
+        "\\b(?:modify|change|move|reschedule|update|rename|edit)\\b", RegexOption.IGNORE_CASE
+    )
+    private val CAL_DELETE = Regex(
+        "\\b(?:delete|remove|cancel|erase|trash)\\b", RegexOption.IGNORE_CASE
+    )
+    private val CAL_DATE = Regex(
+        "\\b(?:day\\s+after\\s+tomorrow|tomorrow|tmrw|today|" +
+            "next\\s+(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)|" +
+            "(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|" +
+            "august|aug|september|sep|october|oct|november|nov|december|dec)\\.?\\s+\\d{1,2}" +
+            "(?:st|nd|rd|th)?|\\d{4}-\\d{1,2}-\\d{1,2})\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val CAL_TIME = Regex(
+        "\\b(?:at\\s+|by\\s+|around\\s+)?(\\d{1,2}(?:\\s*[:.]\\s*\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)|" +
+            "\\d{1,2}\\s*o'?clock)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     /** A complex request must reach the model, not the app launcher. */
     private val COMPLEX = Regex(
         "\\b(and|then|search|find|message|send|" +
@@ -323,11 +446,22 @@ object LocalCommands {
         if (clean.isEmpty()) return null
         return when {
             SAVE_DEBUG.containsMatchIn(clean) -> response("save_debug_log", JSONObject())
+            timerDelete(clean) != null -> timerDelete(clean)!!
             DISMISS_TIMER.containsMatchIn(clean) -> response("dismiss_timer", JSONObject())
             DELETE_ALARM.containsMatchIn(clean) && !SET_ALARM.containsMatchIn(clean) ->
                 deleteAlarm(clean)
             SET_ALARM.containsMatchIn(clean) -> alarm(clean)
             SET_TIMER.containsMatchIn(clean) -> timer(clean)
+            // Camera first: never let "camera" fall through to the generic
+            // "Voice Recorder or Camera?" / control_voice_recorder rules.
+            CAMERA_HINT.containsMatchIn(clean) || cameraCommand(clean) != null ->
+                cameraCommand(clean)
+                    ?: response("camera_control", JSONObject().put("action", "open"))
+            GENERIC_RECORD.matches(clean) -> response(
+                "control_voice_recorder", JSONObject().put("action", "choose_source")
+            )
+            RECORDER_VIDEO.containsMatchIn(clean) && !RECORDER_VOICE.containsMatchIn(clean) ->
+                response("open_app", JSONObject().put("app_name", "Camera"))
             RECORDER_RESUME.containsMatchIn(clean) -> response(
                 "control_voice_recorder", JSONObject().put("action", "resume")
             )
@@ -352,8 +486,14 @@ object LocalCommands {
             )
             clearRecentApp(clean) != null -> clearRecentApp(clean)!!
             shareLocalFile(clean) != null -> shareLocalFile(clean)!!
+            whatsappCommand(clean) != null -> whatsappCommand(clean)!!
             quickControl(clean) != null -> quickControl(clean)!!
+            callControl(clean) != null -> callControl(clean)!!
+            gmailCommand(clean) != null -> gmailCommand(clean)!!
             volume(clean) != null -> volume(clean)
+            // Recent/latest/newest video from a channel is a YouTube channel
+            // flow, never Echo Music or generic media control.
+            youtubeChannel(clean) != null -> youtubeChannel(clean)!!
             playlist(clean) != null -> playlist(clean)!!
             playMusic(clean) != null -> playMusic(clean)
             media(clean) != null -> media(clean)
@@ -370,9 +510,115 @@ object LocalCommands {
             filterTab(clean) != null -> filterTab(clean)
             call(clean) != null -> call(clean)
             system(clean) != null -> system(clean)
+            calendarCommand(clean) != null -> calendarCommand(clean)!!
+            aiAppSearch(clean) != null -> aiAppSearch(clean)!!
+            galleryCommand(clean) != null -> galleryCommand(clean)!!
             openApp(clean) != null -> openApp(clean)
             else -> null
         }
+    }
+
+    /** WhatsApp chat open, voice/video call, and message-buffer edits. */
+    private fun whatsappCommand(text: String): JSONObject? {
+        val request = WhatsAppCommand.parse(text) ?: return null
+        if (request.action == WhatsAppCommand.Action.MESSAGE) {
+            // A bare "also add ..." must not hijack grocery lists. It is only
+            // routed when it clearly refers to a WhatsApp message buffer.
+            val namesBuffer = Regex(
+                "\\b(?:that|this|the)\\s+message\\b|\\bwhatsapp\\b|\\bsaying\\b",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(text)
+            val replaceSend = request.mode == WhatsAppCommand.Mode.REPLACE_SEND
+            val normalSend = request.mode == WhatsAppCommand.Mode.SEND ||
+                request.mode == WhatsAppCommand.Mode.DRAFT
+            val bareAlsoAdd = (request.mode == WhatsAppCommand.Mode.APPEND ||
+                request.mode == WhatsAppCommand.Mode.APPEND_SEND) &&
+                Regex("^\\s*also\\s+add\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            if (!namesBuffer && !replaceSend && !normalSend && !bareAlsoAdd) return null
+            if (request.contact.isBlank() && request.mode != WhatsAppCommand.Mode.APPEND &&
+                request.mode != WhatsAppCommand.Mode.APPEND_SEND &&
+                request.mode != WhatsAppCommand.Mode.REPLACE_SEND
+            ) return null
+            val args = JSONObject()
+                .put("mode", when (request.mode) {
+                    WhatsAppCommand.Mode.SEND -> "send"
+                    WhatsAppCommand.Mode.DRAFT -> "draft"
+                    WhatsAppCommand.Mode.APPEND -> "append"
+                    WhatsAppCommand.Mode.APPEND_SEND -> "append_and_send"
+                    WhatsAppCommand.Mode.REPLACE_SEND -> "replace_all_and_send"
+                })
+                .put("message", request.message)
+            if (request.contact.isNotBlank()) args.put("contact", request.contact)
+            return response("send_whatsapp_message", args)
+        }
+        if (request.contact.isBlank()) return null
+        val action = when (request.action) {
+            WhatsAppCommand.Action.OPEN_CHAT -> "open_chat"
+            WhatsAppCommand.Action.VOICE_CALL -> "voice_call"
+            WhatsAppCommand.Action.VIDEO_CALL -> "video_call"
+            WhatsAppCommand.Action.MESSAGE -> "open_chat"
+        }
+        return response("whatsapp_action", JSONObject().put("action", action)
+            .put("contact", request.contact))
+    }
+
+    /** "open camera", "record a video using the front camera". */
+    private fun cameraCommand(text: String): JSONObject? {
+        val request = CameraCommand.parseRequest(text) ?: return null
+        val action = when (request.action) {
+            CameraCommand.Action.OPEN, CameraCommand.Action.OPEN_VIDEO,
+            CameraCommand.Action.OPEN_PHOTO -> "open"
+            CameraCommand.Action.FLIP_FRONT, CameraCommand.Action.FLIP_BACK -> "switch"
+            CameraCommand.Action.RECORD_BACK -> "record_back"
+            CameraCommand.Action.RECORD_FRONT -> "record_front"
+        }
+        val args = JSONObject().put("action", action)
+        request.mode?.let { args.put("mode", it) }
+        request.lens?.let { args.put("lens", it) }
+        return response("camera_control", args)
+    }
+
+    /** "open gallery / photos / albums" with Gallery → Albums → Photos. */
+    private fun galleryCommand(text: String): JSONObject? {
+        if (!GalleryPriority.isGalleryRequest(text)) return null
+        val app = if (text.contains("google photos", ignoreCase = true)) {
+            "Google Photos"
+        } else {
+            text.replace(
+                Regex("^(?:please\\s+)?(?:open|launch|show|start|go\\s+to)\\s+(?:the\\s+|my\\s+)?",
+                    RegexOption.IGNORE_CASE),
+                ""
+            ).trim().trim('.', '!')
+        }
+        return response("open_app", JSONObject().put("app_name", app))
+    }
+
+    /** "open VJ Siddhu Vlogs in YouTube" — never a playback request. */
+    private fun youtubeChannel(text: String): JSONObject? {
+        YouTubeChannelCommand.parseRecent(text)?.let { channel ->
+            return response(
+                "youtube_channel",
+                JSONObject().put("channel", channel).put("recent", true)
+            )
+        }
+        val channel = YouTubeChannelCommand.parse(text) ?: return null
+        return response("youtube_channel", JSONObject().put("channel", channel))
+    }
+
+    /**
+     * "open ChatGPT and search algorithms" / "ask Gemini what is an API".
+     * These must use the AI app's own prompt box, never Google web search.
+     */
+    private fun aiAppSearch(text: String): JSONObject? {
+        val request = AiAppCommand.parse(text) ?: return null
+        return response(
+            "search_in_app",
+            JSONObject()
+                .put("app_name", request.appName)
+                .put("query", request.query)
+                .put("new_chat", request.newChat)
+                .put("read_answer", request.readAnswer)
+        )
     }
 
     /** Builds a recorder action, carrying an optional save name or target title. */
@@ -591,6 +837,9 @@ object LocalCommands {
     }
 
     private fun playMusic(text: String): JSONObject? {
+        // Even when STT drops "youtube", a recent/latest/newest video request
+        // must never route to Echo Music.
+        if (RECENT_VIDEO_REQUEST.containsMatchIn(text)) return null
         val raw = PLAY_QUERY.find(text)?.groupValues?.get(1)?.trim() ?: return null
         var query = raw
         var app: String? = null
@@ -619,6 +868,7 @@ object LocalCommands {
     }
 
     private fun media(text: String): JSONObject? {
+        if (RECENT_VIDEO_REQUEST.containsMatchIn(text)) return null
         if (!MEDIA_TARGET.containsMatchIn(text)) return null
         val match = MEDIA_ACTION.find(text) ?: return null
         val action = when (match.groupValues[1].lowercase()) {
@@ -827,6 +1077,63 @@ object LocalCommands {
         return response("get_device_status", JSONObject().put("field", field))
     }
 
+    /** Builds a calendar_action from "add/change/delete event ... on ... at ...". */
+    private fun calendarCommand(text: String): JSONObject? {
+        if (!CALENDAR_WORD.containsMatchIn(text)) return null
+        val action = when {
+            CAL_DELETE.containsMatchIn(text) && CALENDAR_WORD.containsMatchIn(text) -> "delete"
+            CAL_MODIFY.containsMatchIn(text) && CALENDAR_WORD.containsMatchIn(text) -> "modify"
+            CAL_CREATE.containsMatchIn(text) && CALENDAR_WORD.containsMatchIn(text) -> "add"
+            else -> return null
+        }
+        // "open calendar" / "launch the calendar app" is app launching, not an edit.
+        if (Regex("^\\s*(?:open|launch|show)\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(text) && action == "add"
+        ) return null
+
+        val dateText = CAL_DATE.find(text)?.value?.trim()
+        val timeText = CAL_TIME.find(text)?.value?.trim()
+        var title = text
+            .replace(CAL_TIME, " ")
+            .replace(CAL_DATE, " ")
+            .replace(CALENDAR_WORD, " ")
+            .replace(
+                Regex(
+                    "\\b(?:add|create|schedule|put|set|make|new|an?|the|on|at|for|to|my|" +
+                        "please|modify|change|move|reschedule|update|rename|edit|delete|" +
+                        "remove|cancel|erase|trash|called|named|titled)\\b",
+                    RegexOption.IGNORE_CASE
+                ),
+                " "
+            )
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', ',', '.', '!', '?', '"', '\'')
+        // "rename X to Y": keep Y as the new title.
+        var newTitle: String? = null
+        if (action == "modify" && Regex("\\brename\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(text)
+        ) {
+            val whole = Regex("\\brename\\b\\s+(.+?)\\s+\\bto\\b\\s+(.+?)\\s*$",
+                RegexOption.IGNORE_CASE).find(text)
+            if (whole != null) {
+                title = whole.groupValues[1].trim()
+                newTitle = whole.groupValues[2].trim()
+            }
+        }
+        if (title.isBlank() || title.length > 80) return null
+
+        val args = JSONObject()
+            .put("action", action)
+            .put("title", title)
+        if (!dateText.isNullOrBlank()) args.put("date_text", dateText)
+        if (!timeText.isNullOrBlank()) {
+            args.put("time_text", timeText)
+            if (action == "modify") args.put("new_time", timeText)
+        }
+        if (!newTitle.isNullOrBlank()) args.put("new_title", newTitle)
+        return response("calendar_action", args)
+    }
+
     private fun openApp(text: String): JSONObject? {
         val raw = OPEN_APP.find(text)?.groupValues?.get(1)?.trim() ?: return null
         if (COMPLEX.containsMatchIn(raw)) return null
@@ -840,6 +1147,48 @@ object LocalCommands {
         return response("open_app", JSONObject().put("app_name", app))
     }
 
+    /** Incoming-call commands: answer (optionally on speaker), decline, or silence. */
+    private fun callControl(text: String): JSONObject? {
+        // Silence wins over the generic "mute" volume rule, and never answers.
+        if (CALL_SILENCE.containsMatchIn(text) && !CALL_ATTEND.containsMatchIn(text)) {
+            return response("silence_call", JSONObject())
+        }
+        if (CALL_DECLINE.containsMatchIn(text)) {
+            return response("decline_call", JSONObject())
+        }
+        if (CALL_ATTEND.containsMatchIn(text)) {
+            val speaker = CALL_SPEAKER.containsMatchIn(text)
+            return response("answer_call", JSONObject().put("speaker", speaker))
+        }
+        return null
+    }
+
+    /** Gmail summaries. Drafting needs the model, so it is not routed here. */
+    private fun gmailCommand(text: String): JSONObject? {
+        // "call Kumar" and "message Kumar" must never be mistaken for mail.
+        if (Regex("\\b(?:call|dial|phone|ring|message|whatsapp|sms|text)\\b",
+                RegexOption.IGNORE_CASE).containsMatchIn(text)
+        ) return null
+
+        GMAIL_FROM.find(text)?.let { match ->
+            val sender = match.groupValues[1]
+                .replace(Regex("\\b(?:mail|mails|email|emails|gmail|inbox|please)\\b",
+                    RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', '.', ',', '!', '?', '"', '\'')
+            if (sender.isNotEmpty() && sender.length <= 40) {
+                return response(
+                    "gmail_sender_summary",
+                    JSONObject().put("sender_name", sender)
+                )
+            }
+        }
+        if (GMAIL_UNREAD.containsMatchIn(text)) {
+            return response("gmail_unread_summary", JSONObject())
+        }
+        return null
+    }
+
     private fun call(text: String): JSONObject? {
         // "ring volume", "phone torch" and similar are device commands, not calls.
         if (Regex("\\b(volume|wi-?fi|bluetooth|torch|settings|screen|status|battery|model)\\b")
@@ -847,28 +1196,34 @@ object LocalCommands {
         ) return null
         val raw = CALL.find(text)?.groupValues?.get(1)?.trim() ?: return null
         if (COMPLEX.containsMatchIn(raw)) return null
+        // "call Jawan from SIM 1" / "call Jawan on SIM 2".
+        val simRegex = Regex(
+            "\\b(?:from|on|using)\\s+(?:sim\\s*)?([12])\\b",
+            RegexOption.IGNORE_CASE
+        )
+        val sim = simRegex.find(raw)?.groupValues?.get(1)?.toIntOrNull()
         val name = raw
+            .replace(simRegex, " ")
             .replace(Regex("^(?:the|my)\\s+"), "")
             .replace(Regex("\\s+on\\s+(?:the\\s+)?speaker(?:phone)?$"), "")
+            .replace(Regex("\\s+"), " ")
             .trim()
         if (name.isEmpty() || name.length > 60) return null
-        return response("call_contact", JSONObject().put("name_or_number", name))
+        val args = JSONObject().put("name_or_number", name)
+        if (sim != null) args.put("sim", sim)
+        return response("call_contact", args)
     }
 
     private fun alarm(text: String): JSONObject? {
         val (hour, minute) = parseTime(text) ?: return null
-        val label = when {
-            text.contains("tomorrow") || text.contains("tmrw") -> "July alarm (tomorrow)"
-            text.contains("work") -> "Work alarm"
-            else -> "July alarm"
-        }
-        return response(
-            "set_alarm",
-            JSONObject()
-                .put("hour", hour)
-                .put("minute", minute)
-                .put("label", label)
-        )
+        val note = AlarmNotes.parse(text)
+        val args = JSONObject()
+            .put("hour", hour)
+            .put("minute", minute)
+        // Only attach a label when the user actually gave a purpose. A bare
+        // "alarm at 5 am" must not get a bogus "July alarm" note.
+        if (note.isNotBlank()) args.put("label", note)
+        return response("set_alarm", args)
     }
 
     private fun timer(text: String): JSONObject? {
@@ -884,6 +1239,15 @@ object LocalCommands {
         }
         if (totalSeconds !in 1..86_400) return null
         return response("set_timer", JSONObject().put("seconds", totalSeconds))
+    }
+
+    /** "delete all timers" vs "delete the 5 minute timer". */
+    private fun timerDelete(text: String): JSONObject? {
+        val spec = TimerDeleteRequest.parse(text) ?: return null
+        val args = JSONObject()
+        if (spec.deleteAll) args.put("delete_all", true)
+        else spec.seconds?.let { args.put("seconds", it) }
+        return response("delete_timer", args)
     }
 
     /** Returns 24-hour (hour, minute), or null when no usable time is present. */

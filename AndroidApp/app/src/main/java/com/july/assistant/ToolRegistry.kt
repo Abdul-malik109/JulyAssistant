@@ -7,8 +7,8 @@ import org.json.JSONObject
  * Single source of truth for the tools July can call.
  *
  * Add a tool here and implement it in AssistantService.executeAction(). The Groq
- * schema and the on-device Needle schema are generated from this list, so they can
- * never drift apart again.
+ * schema is generated from this list, so it can never drift apart from the
+ * implementations.
  */
 data class ToolSpec(
     val name: String,
@@ -68,20 +68,65 @@ object ToolRegistry {
         ),
         tool(
             "send_whatsapp_message",
-            "Send a WhatsApp text message to a contact. Use for commands like 'message Krishna on WhatsApp saying I will be late'.",
+            "Send, draft or edit a WhatsApp message. Use for \"message Krishna on WhatsApp " +
+                "saying I will be late\". mode=append adds text to the existing message box; " +
+                "mode=replace_all_and_send clears the box, writes the new text and sends.",
             risk = Risk.CONFIRM,
-            required = listOf("contact", "message"),
+            required = listOf("message"),
             properties = arrayOf(
-                "contact" to prop("string", "Contact or chat name"),
-                "message" to prop("string", "The exact message to send")
+                "contact" to prop("string", "Contact or chat name; omit for append/replace"),
+                "message" to prop("string", "The exact message, or the extra text to append"),
+                "mode" to prop(
+                    "string",
+                    "send, draft, append or replace_all_and_send. Defaults to send."
+                )
+            )
+        ),
+        tool(
+            "whatsapp_action",
+            "Open a WhatsApp chat without sending, or start a WhatsApp voice/video call. " +
+                "Use for \"open Rahul's chat in WhatsApp\" and \"call Rahul on WhatsApp\".",
+            risk = Risk.CONFIRM,
+            required = listOf("action", "contact"),
+            properties = arrayOf(
+                "action" to prop("string", "open_chat, voice_call or video_call"),
+                "contact" to prop("string", "Contact name or phone number")
+            )
+        ),
+        tool(
+            "camera_control",
+            "Open the camera, switch Photo/Video mode or the front/back lens, or prepare a " +
+                "video recording (Video mode tab, optional front lens flip). Never taps the " +
+                "Record shutter; July silently pauses for manual recording. Use for " +
+                "\"open camera\", \"open camera and start recording\", " +
+                "\"open front camera and start recording\", \"open camera in video mode\" " +
+                "and \"record a selfie video\". Generic \"start recording\" with no camera/" +
+                "video mention stays with control_voice_recorder(choose_source).",
+            properties = arrayOf(
+                "action" to prop("string", "open, switch, record_back or record_front"),
+                "mode" to prop("string", "Optional photo or video mode"),
+                "lens" to prop("string", "Optional front or back camera")
+            )
+        ),
+        tool(
+            "youtube_channel",
+            "Open a YouTube channel page without playing a video, or play its latest video. " +
+                "Use recent=true for \"play the recent video from VJ Siddhu Vlogs\".",
+            required = listOf("channel"),
+            properties = arrayOf(
+                "channel" to prop("string", "Channel name to search for"),
+                "recent" to prop("boolean", "True to open the Videos tab and play the newest upload")
             )
         ),
         tool(
             "call_contact",
-            "Phone a contact by name or phone number.",
+            "Phone a contact by name or phone number. July always asks before dialling.",
             risk = Risk.CONFIRM,
             required = listOf("name_or_number"),
-            properties = arrayOf("name_or_number" to prop("string", "Contact name or number"))
+            properties = arrayOf(
+                "name_or_number" to prop("string", "Contact name or number"),
+                "sim" to prop("integer", "Optional SIM slot: 1 or 2")
+            )
         ),
         tool(
             "answer_call",
@@ -93,6 +138,11 @@ object ToolRegistry {
         tool(
             "decline_call",
             "Decline or end the current phone call.",
+            properties = emptyArray()
+        ),
+        tool(
+            "silence_call",
+            "Mute or silence the incoming-call ringtone without answering or declining it.",
             properties = emptyArray()
         ),
         tool(
@@ -232,6 +282,25 @@ object ToolRegistry {
             )
         ),
         tool(
+            "calendar_action",
+            "Add, modify or delete a calendar event. Supports natural date and time text " +
+                "(\"tomorrow\", \"December 20\", \"4 PM\"). When date_text is omitted on an add, " +
+                "July reuses the date from the previous calendar command. Modifying and deleting " +
+                "match an existing event by title, and deleting always asks first.",
+            required = listOf("action", "title"),
+            properties = arrayOf(
+                "action" to prop("string", "One of: add, modify, delete"),
+                "title" to prop("string", "Event title, or the title to find for modify/delete"),
+                "date_text" to prop(
+                    "string",
+                    "Natural date such as tomorrow, today, December 20 or 2026-01-15"
+                ),
+                "time_text" to prop("string", "Natural time such as 4 PM, 16:30 or 9 in the morning"),
+                "new_title" to prop("string", "New title when action is modify"),
+                "new_time" to prop("string", "New time when action is modify")
+            )
+        ),
+        tool(
             "navigate_to",
             "Open maps navigation to a place or address.",
             required = listOf("destination"),
@@ -344,6 +413,17 @@ object ToolRegistry {
             properties = emptyArray()
         ),
         tool(
+            "delete_timer",
+            "Delete a timer from the Clock app. Use delete_all true for every timer, or provide " +
+                "seconds or duration_text to delete only the matching timer and leave other " +
+                "running timers untouched.",
+            properties = arrayOf(
+                "seconds" to prop("integer", "Length of the specific timer to delete"),
+                "duration_text" to prop("string", "Spoken duration, e.g. \"5 minutes\""),
+                "delete_all" to prop("boolean", "True to delete every visible timer")
+            )
+        ),
+        tool(
             "delete_alarm",
             "Delete one named alarm or every alarm from the Clock app. Provide label for a " +
                 "specific alarm, or delete_all true to remove all visible alarms.",
@@ -357,13 +437,15 @@ object ToolRegistry {
             "Control the phone's Voice Recorder app. July pauses its own microphone while an " +
                 "external recording runs and resumes afterwards. Actions: start, pause, resume, " +
                 "stop, save, list, play_recent, delete, delete_all, favorite, create_category, " +
-                "select_category. Use play_recent for 'play my last recording' (never a music app).",
+                "select_category, choose_source. Use choose_source only for a generic 'start " +
+                "recording' with no camera/video/voice/audio word; use play_recent for 'play my " +
+                "last recording' (never a music app). Never use for camera/video recording.",
             required = listOf("action"),
             properties = arrayOf(
                 "action" to prop(
                     "string",
                     "start, pause, resume, stop, save, list, play_recent, delete, delete_all, " +
-                        "favorite, create_category or select_category"
+                        "favorite, create_category, select_category or choose_source"
                 ),
                 "file_name" to prop("string", "Optional name to save the recording as"),
                 "target_name" to prop(
@@ -394,20 +476,25 @@ object ToolRegistry {
         ),
         tool(
             "switch_google_account",
-            "Switch the Google account used by Google Drive by opening the Drive profile menu " +
-                "and tapping the matching name or email.",
+            "Switch the Google account used by Gmail or Google Drive. Opens the app's " +
+                "profile menu and taps the matching name or email. Use target_app=\"gmail\" " +
+                "when Gmail is open or the user is working in Gmail; otherwise Drive is used.",
             required = listOf("account_hint"),
             properties = arrayOf(
-                "account_hint" to prop("string", "Account name or email fragment to switch to")
+                "account_hint" to prop("string", "Account name or email fragment to switch to"),
+                "target_app" to prop(
+                    "string",
+                    "Either gmail or drive. Optional; inferred from the foreground app."
+                )
             )
         ),
         tool(
             "drive_search_and_share",
             "Share a Google Drive file. With a query it searches Drive first; with an empty " +
                 "query it shares the file or folder currently open in Drive. Omit make_public unless " +
-                "the user explicitly asks for public or private access — when omitted, July checks " +
-                "whether the file is already public and asks if it is still restricted. Can send " +
-                "the copied link to a WhatsApp contact.",
+                "the user explicitly asks for public or private access — when omitted, July always " +
+                "asks whether to make the file public or keep it private before changing access " +
+                "or copying the link. Can send the copied link to a WhatsApp contact.",
             risk = Risk.AUTO,
             properties = arrayOf(
                 "query" to prop(
@@ -419,6 +506,50 @@ object ToolRegistry {
                     "Set only when the user explicitly asks to make public (true) or keep private (false)"
                 ),
                 "whatsapp_contact" to prop("string", "Optional WhatsApp contact to send the link to")
+            )
+        ),
+        tool(
+            "gmail_unread_summary",
+            "Read unread Gmail aloud grouped by sender. Banking, UPI, OTP and password-reset " +
+                "mail is skipped and only counted privately. Optionally switch Gmail account first.",
+            properties = arrayOf(
+                "account_hint" to prop(
+                    "string",
+                    "Optional signed-in account name or email to switch to before reading"
+                )
+            )
+        ),
+        tool(
+            "gmail_sender_summary",
+            "Read unread Gmail from one sender aloud, one crisp line per message.",
+            required = listOf("sender_name"),
+            properties = arrayOf(
+                "sender_name" to prop("string", "Sender name to summarise, e.g. Kumar"),
+                "account_hint" to prop("string", "Optional account name or email to switch to")
+            )
+        ),
+        tool(
+            "gmail_draft_reply",
+            "Draft a formal reply to a Gmail message and leave it on the draft screen. " +
+                "Never sends. target_hint can be ordinal (\"first mail\", \"2nd email\", " +
+                "\"last one\") or the subject/topic (\"the can we go out mail\").",
+            required = listOf("target_hint", "casual_message"),
+            properties = arrayOf(
+                "target_hint" to prop("string", "Ordinal or subject/topic of the message"),
+                "casual_message" to prop("string", "The user's casual reply to formalise")
+            )
+        ),
+        tool(
+            "gmail_compose_draft",
+            "Compose a new Gmail draft to a recipient and leave it on the draft screen. " +
+                "Never sends. Uses Gmail's currently active account and fills To, Subject " +
+                "and Body from the spoken context; derive a short subject and message when " +
+                "the user gives only a topic.",
+            required = listOf("recipient"),
+            properties = arrayOf(
+                "recipient" to prop("string", "Contact name or email address"),
+                "subject" to prop("string", "Optional short subject"),
+                "message" to prop("string", "Optional topic or message body")
             )
         ),
         tool(
@@ -458,8 +589,10 @@ object ToolRegistry {
         ),
         tool(
             "hotspot_control",
-            "Control the personal hotspot: turn it on or off, change the password, set the device " +
-                "limit, or open its settings. Password and limit changes always ask first.",
+            "Navigate to the personal hotspot settings, or turn the hotspot on or off when the " +
+                "user explicitly asks. Navigation-only commands (\"open hotspot\", \"go to hotspot " +
+                "settings\", \"mobile hotspot\") open the Hotspot & Tethering screen and never " +
+                "toggle or edit any field. Password and limit changes always ask first.",
             required = listOf("action"),
             properties = arrayOf(
                 "action" to prop("string", "on, off, set_password, set_limit or configure"),
@@ -538,17 +671,32 @@ object ToolRegistry {
             RegexOption.IGNORE_CASE
         ) to listOf("send_message", "send_whatsapp_message", "send_sms"),
         Regex(
-            "\\b(call|dial|phone|ring|answer|decline|hang up|கால்)\\b",
+            "\\b(call|dial|phone|ring|answer|attend|decline|reject|hang up|silence|mute|கால்)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("call_contact", "answer_call", "decline_call"),
+        ) to listOf("call_contact", "answer_call", "decline_call", "silence_call"),
         Regex(
             "\\b(play|pause|resume|next|previous|song|music|spotify|volume|mute)\\b",
             RegexOption.IGNORE_CASE
         ) to listOf("media_control", "set_volume", "youtube_search", "play_music"),
+        // Camera mentions are matched first and the recorder group explicitly
+        // excludes them, so "open camera and start recording" can never be
+        // routed to control_voice_recorder/choose_source.
         Regex(
-            "\\b(record|recording|recorder|voice note|voice memo|dub|dubbing)\\b",
+            "\\b(camera|camcorder|selfie|front camera|back camera|rear camera)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf("camera_control"),
+        Regex(
+            "^(?!.*\\b(?:camera|camcorder|selfie|video)\\b).*" +
+                "\\b(record|recording|recorder|voice note|voice memo|dub|dubbing)\\b",
             RegexOption.IGNORE_CASE
         ) to listOf("control_voice_recorder"),
+        Regex(
+            "\\b(gmail|unread|inbox|e-?mail|mail|draft|compose|sender|reply)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf(
+            "gmail_unread_summary", "gmail_sender_summary",
+            "gmail_draft_reply", "gmail_compose_draft"
+        ),
         Regex(
             "\\b(drive|google drive|account|share|link|public|upload|document|file|gmail|email|switch to)\\b|@",
             RegexOption.IGNORE_CASE
@@ -556,11 +704,11 @@ object ToolRegistry {
         Regex(
             "\\b(alarm|timer|remind|wake|snooze|dismiss|minutes?|seconds?|மணி)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("set_alarm", "set_timer", "dismiss_timer"),
+        ) to listOf("set_alarm", "set_timer", "dismiss_timer", "delete_timer"),
         Regex(
             "\\b(calendar|event|meeting|appointment|schedule|reminder)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("create_calendar_event"),
+        ) to listOf("create_calendar_event", "calendar_action"),
         Regex(
             "\\b(navigate|navigation|direction|directions|map|maps|route|" +
                 "take me|petrol|fuel|atm)\\b",
@@ -651,36 +799,4 @@ object ToolRegistry {
         }
         return arr
     }
-
-    /** Needle's statically-declared tool schema. */
-    fun needleJson(onlyCore: Boolean = false): String {
-        val arr = JSONArray()
-        ALL.filter { it.local }
-            .filter { !onlyCore || it.name in CORE }
-            .forEach { spec ->
-                arr.put(
-                    JSONObject()
-                        .put("name", spec.name)
-                        .put("description", spec.description)
-                        .put("parameters", spec.parameters)
-                )
-            }
-        return arr.toString()
-    }
-
-    /** Needle schema for one command, so small prompts stay fast. */
-    fun needleJsonFor(command: String): String {
-        val arr = JSONArray()
-        subsetFor(command).filter { it.local }.forEach { spec ->
-            arr.put(
-                JSONObject()
-                    .put("name", spec.name)
-                    .put("description", spec.description)
-                    .put("parameters", spec.parameters)
-            )
-        }
-        return arr.toString()
-    }
-
-    private val CORE = setOf("open_app", "click_text", "type_text", "send_whatsapp_message")
 }

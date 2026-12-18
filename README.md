@@ -6,9 +6,9 @@
 
 [![Android](https://img.shields.io/badge/Platform-Android%20(API%2026%2B)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Abdul-malik109/JulyAssistant)
 [![Kotlin](https://img.shields.io/badge/Language-Kotlin%20%2B%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://github.com/Abdul-malik109/JulyAssistant)
-[![APK Size](https://img.shields.io/badge/APK%20Size-~63.6%20MB-00B4D8?style=for-the-badge)](https://github.com/Abdul-malik109/JulyAssistant)
+[![APK Size](https://img.shields.io/badge/APK%20Size-~12%20MB-00B4D8?style=for-the-badge)](https://github.com/Abdul-malik109/JulyAssistant)
 [![BYOK](https://img.shields.io/badge/AI%20Routing-OpenAI%20%7C%20Anthropic%20%7C%20Gemini-FF6B6B?style=for-the-badge)](https://github.com/Abdul-malik109/JulyAssistant)
-[![Offline Ready](https://img.shields.io/badge/Offline%20Fallback-Cactus%20%2B%20Sherpa--ONNX-F59E0B?style=for-the-badge)](https://github.com/Abdul-malik109/JulyAssistant)
+[![Offline TTS](https://img.shields.io/badge/Offline%20Voice-Sherpa--ONNX-F59E0B?style=for-the-badge)](https://github.com/Abdul-malik109/JulyAssistant)
 
 </div>
 
@@ -18,7 +18,7 @@
 
 **July Assistant** turns any Android smartphone (including 4 GB RAM hardware) into a hands-free voice agent capable of controlling hardware switches, navigating apps, managing Google Drive, handling phone calls, and answering questions in English or Tamil/Tanglish.
 
-Unlike assistants locked to a single cloud vendor, July uses a **Universal 3-Slot Bring-Your-Own-Key (BYOK)** architecture—plug in API keys from **Groq**, **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, or any future OpenAI-compatible endpoint with zero code changes, backed by deterministic **0-token local commands** and offline neural models (`needle3.cact` + `Sherpa-ONNX`).
+Unlike assistants locked to a single cloud vendor, July uses a **Universal 3-Slot Bring-Your-Own-Key (BYOK)** architecture—plug in API keys from **Groq**, **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, or any future OpenAI-compatible endpoint with zero code changes. Deterministic **0-token local commands** handle hardware and app actions, and `Sherpa-ONNX` provides offline neural text-to-speech. There is no bundled offline LLM: cloud answers need a key, while local commands keep working without one.
 
 ---
 
@@ -29,8 +29,8 @@ flowchart TD
     User([🗣️ Voice / Quick Command]) --> EchoGate[Acoustic Echo Canceler & Media Gate]
     EchoGate --> LocalRouter{0-Token Local Command?}
     LocalRouter -- Yes --> InstantExec[⚡ Instant Hardware / App Execution]
-    LocalRouter -- No --> STT[Slot 2: STT Engine\nWhisper / Android Speech / Whistle]
-    STT --> Brain[Slot 1: Brain LLM\nOpenAI-Compat / Anthropic / Gemini / Needle Offline]
+    LocalRouter -- No --> STT[Slot 2: STT Engine\nWhisper / Android Speech]
+    STT --> Brain[Slot 1: Brain LLM\nOpenAI-Compat / Anthropic / Gemini]
     Brain --> Policy{ActionPolicy Safety Gate\nBlocks UPI, Banking & Passwords}
     Policy -- Safe --> Exec[Accessibility UI Automation & System Intents]
     Policy -- Sensitive --> Confirm[🗣️ Spoken User Confirmation]
@@ -59,7 +59,7 @@ flowchart TD
 ### 1. Prerequisites
 * **Android Device:** Android 8.0+ (API 26+), tested on 4 GB RAM devices
 * **Build Tools:** Android Studio Ladybug+ or JDK 17 + Android SDK
-* **API Keys (Optional for offline mode):** Free or paid key from [Groq](https://console.groq.com/), [OpenAI](https://platform.openai.com/), [Anthropic](https://console.anthropic.com/), or [Google AI Studio](https://aistudio.google.com/)
+* **API Keys (Required for AI answers):** Free or paid key from [Groq](https://console.groq.com/), [OpenAI](https://platform.openai.com/), [Anthropic](https://console.anthropic.com/), or [Google AI Studio](https://aistudio.google.com/). Local hardware/app commands and offline Sherpa TTS work without any key.
 
 ### 2. Clone & Build
 ```bash
@@ -76,7 +76,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 1. **Accessibility Service:** Open **Settings → Accessibility → July Assistant Access** and turn it **ON** (enables UI tapping, scrolling, and Quick Settings automation).
 2. **Modify System Settings:** Grant **Allow modify system settings** for direct brightness and screen timeout writes.
 3. **Do Not Disturb Access:** Grant **Do Not Disturb access** so July can switch the phone to **Silent / Mute** mode.
-4. **Configure 3-Slot BYOK:** Open **July → Settings**, paste your **Brain**, **STT**, and **TTS** keys (or select offline engines), and tap **Test All 3 Slots**.
+4. **Configure 3-Slot BYOK:** Open **July → Settings**, paste your **Brain**, **STT**, and **TTS** keys and tap **Test All 3 Slots**. Use **Android Speech** for on-device STT and **Sherpa-ONNX** for offline TTS. Brain and STT still need a cloud key for AI answers; local commands work without one.
 
 ---
 
@@ -106,7 +106,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### ✅ Completed & Working
 - [x] **3-Slot BYOK Engine:** Auto-detection for `gsk_` (Groq), `sk-ant-` (Anthropic), `AIza` (Gemini), `sk-or-` (OpenRouter), and `sk-` (OpenAI) + custom Base URL & Model IDs
-- [x] **4 GB RAM Optimization:** Lightweight ~63.6 MB footprint with `needle3.cact` offline LLM and `Sherpa-ONNX` neural TTS
+- [x] **4 GB RAM Optimization:** Lightweight ~12 MB footprint with `Sherpa-ONNX` offline neural TTS and Android on-device STT fallback
 - [x] **Security Guardrails:** Keystore-encrypted API keys and `ActionPolicy.kt` banking/UPI/password screen protection
 - [x] **Bilingual NLU:** English and Tamil/Tanglish voice command understanding
 - [x] **Draggable Floating Status Pill:** Repositionable overlay so keyboard typing is never obstructed

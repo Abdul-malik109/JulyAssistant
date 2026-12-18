@@ -94,6 +94,17 @@ object JevBoxLocator {
             svc.tapPixelPoint(box.centerX(0), box.centerY(0))
         }
     }
+
+    /**
+     * Taps [target] when Jev Box finds it and Jev is configured; otherwise
+     * returns false without touching the screen. Used as a visual fallback for
+     * icon-only Send/call buttons.
+     */
+    fun locateIfPresent(
+        svc: JulyAccessibilityService?,
+        target: String,
+        imageJpeg: ByteArray? = null
+    ): Boolean = locateAndTap(svc, target, imageJpeg)
 }
 
 object JevDisambiguator {
@@ -215,7 +226,9 @@ object JevIntentRouter {
             "switch_google_account" -> {
                 val hint = Regex("\\b(?:to|into)\\s+(.+?)(?:\\s+account)?\\s*$", RegexOption.IGNORE_CASE)
                     .find(clean)?.groupValues?.get(1)?.trim() ?: return null
-                "switch_google_account" to JSONObject().put("account_hint", hint)
+                val args = JSONObject().put("account_hint", hint)
+                GoogleAccountTarget.explicitTarget(clean)?.let { args.put("target_app", it) }
+                "switch_google_account" to args
             }
             "wifi_control" -> {
                 val action = when {

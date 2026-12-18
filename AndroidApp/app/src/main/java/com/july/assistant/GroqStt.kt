@@ -19,7 +19,7 @@ import java.util.Locale
  * better than most OEM recognisers.
  *
  * Every failure (no key, offline, 429, server error) returns null so the caller
- * can fall back to the phone's recogniser or the bundled Whistle model.
+ * can fall back to the phone's built-in recogniser.
  */
 object GroqStt {
 
