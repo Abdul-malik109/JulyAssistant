@@ -611,14 +611,13 @@ object LocalCommands {
      */
     private fun aiAppSearch(text: String): JSONObject? {
         val request = AiAppCommand.parse(text) ?: return null
-        return response(
-            "search_in_app",
-            JSONObject()
-                .put("app_name", request.appName)
-                .put("query", request.query)
-                .put("new_chat", request.newChat)
-                .put("read_answer", request.readAnswer)
-        )
+        val args = JSONObject()
+            .put("app_name", request.appName)
+            .put("query", request.query)
+            .put("new_chat", request.newChat)
+            .put("read_answer", request.readAnswer)
+        if (request.foregroundAi) args.put("foreground_ai", true)
+        return response("search_in_app", args)
     }
 
     /** Builds a recorder action, carrying an optional save name or target title. */

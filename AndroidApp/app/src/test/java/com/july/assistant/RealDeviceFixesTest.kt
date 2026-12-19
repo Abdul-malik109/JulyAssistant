@@ -1313,6 +1313,28 @@ class RealDeviceFixesTest {
     }
 
     @Test
+    fun youtubeRecentVideoRowIncludesTopUploadAndSkipsChipsAndBottomNav() {
+        // Logged channel tree: tab bar bottom=236, bottom nav top=1490;
+        // first real upload is [0,320][720,503], not below a 30% screen floor.
+        val tabBottom = 236
+        val navTop = 1490
+        val minTop = tabBottom + 2
+        assertTrue(YouTubeChannelPage.isVideosListRow(320, 503, minTop, navTop))
+        assertTrue(YouTubeChannelPage.isVideosListRow(587, 770, minTop, navTop))
+        // Channel header/Collaborations above the first row and tab row fail.
+        assertFalse(YouTubeChannelPage.isVideosListRow(236, 320, minTop, navTop))
+        assertFalse(YouTubeChannelPage.isVideosListRow(152, 236, minTop, navTop))
+        // A card overlapping the bottom nav bar is rejected.
+        assertFalse(YouTubeChannelPage.isVideosListRow(1410, 1590, minTop, navTop))
+        // Sort chips Latest/Popular/Oldest are not video rows.
+        assertTrue(YouTubeChannelPage.isVideosSortChip("Latest"))
+        assertTrue(YouTubeChannelPage.isVideosSortChip("Popular"))
+        assertTrue(YouTubeChannelPage.isVideosSortChip("Oldest"))
+        assertTrue(YouTubeChannelPage.isVideosSortChip("Recently uploaded"))
+        assertFalse(YouTubeChannelPage.isVideosSortChip("Dayangaram Official Teaser"))
+    }
+
+    @Test
     fun youtubeChannelCompoundLatestVideoStaysOneRecentCommand() {
         val utterance = "go to vj sidhu vlogs on youtube and play the latest video."
         assertEquals(listOf(utterance), CommandSplitter.split(utterance))

@@ -158,11 +158,45 @@ object ToolRegistry {
         ),
         tool(
             "search_in_app",
-            "Open an app and search inside it. Use for 'open Instagram and search for wallpapers'.",
+            "Open an app and search inside it, e.g. 'open Instagram and search for wallpapers', " +
+                "'search pizza on Swiggy', 'search for photo editor on Play Store'. " +
+                "For ChatGPT/Gemini/Claude: new_chat=true starts a new chat, false (default) " +
+                "continues the active chat; read_answer=true asks July to read the reply aloud. " +
+                "Search only: never install/update/buy or add to cart/checkout/order.",
             required = listOf("app_name", "query"),
             properties = arrayOf(
                 "app_name" to prop("string", "App to open, e.g. Instagram or YouTube"),
-                "query" to prop("string", "What to search for inside the app")
+                "query" to prop("string", "What to search for inside the app"),
+                "new_chat" to prop(
+                    "boolean",
+                    "AI apps only: true to tap New chat/New conversation first; default false"
+                ),
+                "read_answer" to prop(
+                    "boolean",
+                    "AI apps only: true only when the user explicitly asks to read the answer aloud"
+                )
+            )
+        ),
+        tool(
+            "open_social_messages",
+            "Open the messages/chats/DMs section of Instagram, Facebook or Messenger. " +
+                "Optionally search within messages for a contact or chat.",
+            required = listOf("app_name"),
+            properties = arrayOf(
+                "app_name" to prop("string", "Instagram, Facebook or Messenger"),
+                "query" to prop("string", "Optional chat/contact name to find in messages")
+            )
+        ),
+        tool(
+            "browser_tab",
+            "Manage browser tabs in Chrome or Google: open a new tab, switch/next/previous " +
+                "tab, or close the current tab. Never clears history, cache, cookies or site data.",
+            required = listOf("action"),
+            properties = arrayOf(
+                "action" to prop("string", "new, switch, next, previous or close"),
+                "app_name" to prop("string", "Optional: Chrome or Google"),
+                "target" to prop("string", "Optional tab title/text to switch to"),
+                "index" to prop("integer", "Optional 1-based tab position to switch to")
             )
         ),
         tool(
@@ -302,10 +336,13 @@ object ToolRegistry {
         ),
         tool(
             "navigate_to",
-            "Open maps navigation to a place or address.",
+            "Open maps navigation to a place or address. Omit origin (or use " +
+                "\"current location\") to start from the phone's current location; July waits " +
+                "up to 5 seconds for GPS and refuses to claim navigation on timeout.",
             required = listOf("destination"),
             properties = arrayOf(
-                "destination" to prop("string", "Place or address to navigate to")
+                "destination" to prop("string", "Place or address to navigate to"),
+                "origin" to prop("string", "Optional starting point; omit or 'current location'")
             )
         ),
         tool(
@@ -667,9 +704,19 @@ object ToolRegistry {
     private val GROUPS: List<Pair<Regex, List<String>>> = listOf(
         Regex(
             "\\b(message|whatsapp|text|sms|send|tell|telegram|instagram|insta|" +
-                "signal|messenger|chat|reply|forward|anuppu|அனுப்பு)\\b",
+                "signal|messenger|facebook|chat|chats|dms?|messages?|inbox|reply|forward|anuppu|அனுப்பு)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("send_message", "send_whatsapp_message", "send_sms"),
+        ) to listOf(
+            "open_social_messages", "send_message", "send_whatsapp_message",
+            "send_sms", "search_in_app"
+        ),
+        Regex(
+            "\\b(chrome|browser|google|tab|tabs|new\\s+tab|close\\s+tab|switch\\s+tab|" +
+                "play\\s*store|google\\s+play|swiggy|zomato|food)\\b",
+            RegexOption.IGNORE_CASE
+        ) to listOf(
+            "open_social_messages", "browser_tab", "search_in_app", "web_search"
+        ),
         Regex(
             "\\b(call|dial|phone|ring|answer|attend|decline|reject|hang up|silence|mute|கால்)\\b",
             RegexOption.IGNORE_CASE
@@ -715,9 +762,13 @@ object ToolRegistry {
             RegexOption.IGNORE_CASE
         ) to listOf("navigate_to"),
         Regex(
-            "\\b(search|google|look up|lookup|find|youtube|result)\\b",
+            "\\b(search|google|look up|lookup|find|youtube|result|instagram|insta|" +
+                "facebook|play\\s*store|swiggy|zomato)\\b",
             RegexOption.IGNORE_CASE
-        ) to listOf("web_search", "youtube_search", "open_search_result", "search_in_app"),
+        ) to listOf(
+            "web_search", "youtube_search", "open_search_result", "search_in_app",
+            "open_social_messages"
+        ),
         Regex(
             "\\b(form|fill|apply|application|submit|register|admission|" +
                 "details|profile)\\b",

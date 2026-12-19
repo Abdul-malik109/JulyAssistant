@@ -599,16 +599,32 @@ object YouTubeChannelPage {
     }
 
     /**
+     * True only for a real channel tab-row node: tabs_bar_text_tab_view, a
+     * real TabLayout/tabs_bar container, or the same horizontal band as
+     * sibling channel tabs. A Home-body heading labeled "Videos" has none of
+     * these and is rejected.
+     */
+    fun isRealChannelTab(candidate: VideosTabCandidate): Boolean {
+        if (!candidate.exactLabel) return false
+        val id = candidate.viewId.lowercase(Locale.US)
+        val cls = candidate.className.lowercase(Locale.US)
+        val idTab = id.contains("tabs_bar_text_tab_view") || id.contains("tabs_bar")
+        val realContainer = candidate.inTabContainer &&
+            (idTab || cls.contains("tab"))
+        return idTab || realContainer || candidate.hasTabSiblings
+    }
+
+    /**
      * Picks the best exact "Videos" tab across the whole tree. Prefers a
      * clickable tab-row node (tabs_bar_text_tab_view / TabLayout / sibling row
      * with Home, Shorts, Playlists, Live or Posts) instead of rejecting nodes
-     * outside the old Subscribe band.
+     * outside the old Subscribe band. Non-tab body headings are rejected.
      */
     fun pickVideosTab(
         candidates: List<VideosTabCandidate>,
         subscribeBottom: Int?
     ): VideosTabCandidate? {
-        val scored = candidates.filter { it.exactLabel }
+        val scored = candidates.filter { it.exactLabel && isRealChannelTab(it) }
         if (scored.isEmpty()) return null
         return scored.maxWithOrNull(
             compareBy<VideosTabCandidate> { it.score(subscribeBottom) }
@@ -616,4 +632,55 @@ object YouTubeChannelPage {
                 .thenBy { -kotlin.math.abs(it.top - (subscribeBottom ?: it.top)) }
         )
     }
+
+    /**
+     * A real Videos-list row starts below the tab bar and ends above the
+     * bottom navigation bar. Using the row's top (not its center) keeps the
+     * first upload visible when it sits high under the tab bar.
+     */
+    fun isVideosListRow(
+        top: Int,
+        bottom: Int,
+        tabBarBottom: Int,
+        bottomNavTop: Int
+    ): Boolean = bottom > top && top >= tabBarBottom && bottom <= bottomNavTop
+
+    /** Sort/filter chips on the Videos tab are navigation controls, not videos. */
+    fun isVideosSortChip(label: String?): Boolean {
+        val normalized = normalizeTabLabel(label)
+        return normalized == "latest" || normalized == "popular" ||
+            normalized == "oldest" || normalized == "recently uploaded" ||
+            normalized == "sort by" || normalized.startsWith("sort ") ||
+            normalized.endsWith(" latest")
+    }
+
+    /** Videos-tab-only sort chips that positively identify the Videos list. */
+    fun isVideosSortEvidence(label: String?): Boolean {
+        val normalized = normalizeTabLabel(label)
+        return normalized == "latest" || normalized == "popular" ||
+            normalized == "oldest"
+    }
+
+    fun isLatestSortChip(label: String?): Boolean =
+        normalizeTabLabel(label) == "latest"
+
+    /**
+     * Hard gate after tapping Videos. Accepts either a selected real Videos
+     * tab/container or visible Videos-only sort chips (Latest/Popular/Oldest)
+     * with Home selection cleared. Never accepts a Home-body "Videos" heading.
+     */
+    fun isVideosTabVerified(
+        candidates: List<VideosTabCandidate>,
+        visibleLabels: List<String>,
+        homeTabSelected: Boolean
+    ): Boolean {
+        val realTabs = candidates.filter { isRealChannelTab(it) }
+        if (realTabs.any { it.selected }) return true
+        val hasSortEvidence = visibleLabels.any { isVideosSortEvidence(it) }
+        return hasSortEvidence && !homeTabSelected
+    }
+
+    /** Tap Latest only when the chip exists and is not already selected. */
+    fun shouldTapLatestSort(visibleLabels: List<String>, latestSelected: Boolean): Boolean =
+        visibleLabels.any { isLatestSortChip(it) } && !latestSelected
 }

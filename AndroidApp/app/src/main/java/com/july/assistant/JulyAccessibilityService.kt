@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -19,6 +20,9 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -496,6 +500,280 @@ class JulyAccessibilityService : AccessibilityService() {
         return true
     }
 
+    /** Social app in-app search (Instagram/Facebook/Messenger). */
+    fun searchInSocialAppBlocking(appName: String, query: String): Boolean {
+        val started = SystemClock.elapsedRealtime()
+        val ok = searchInAppBlocking(query)
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "social_search",
+            "$appName: $query",
+            ok,
+            "elapsed=${SystemClock.elapsedRealtime() - started}ms"
+        )
+        return ok
+    }
+
+    /**
+     * Opens the messages/chats/DMs area of Instagram or Facebook, or the
+     * Messenger inbox, and optionally searches inside messages for [query].
+     */
+    fun openSocialMessagesBlocking(appName: String, query: String? = null): Boolean {
+        val diag = DiagnosticLogger.current
+        val started = SystemClock.elapsedRealtime()
+        val q = query?.trim().orEmpty()
+        var opened = false
+        if (appName.equals("Messenger", ignoreCase = true) ||
+            currentPackage() == SocialAppAssistant.MESSENGER
+        ) {
+            opened = true
+        } else {
+            val labels = listOf(
+                "Messages", "Direct messages", "DMs", "Chats", "Inbox",
+                "Messenger", "Message"
+            )
+            for (label in labels) {
+                if (clickDescriptionBlocking(label, tries = 2) ||
+                    clickOnTextBlocking(label, maxScrolls = 0, allowRisky = true)
+                ) {
+                    opened = true
+                    break
+                }
+            }
+        }
+        Thread.sleep(900)
+        var searched = false
+        if (opened && q.isNotEmpty()) {
+            searched = searchInAppBlocking(q)
+        }
+        val hay = screenTexts().joinToString(" ").lowercase(Locale.US)
+        val verified = opened && (
+            appName.equals("Messenger", ignoreCase = true) ||
+                currentPackage() == SocialAppAssistant.MESSENGER ||
+                searched ||
+                Regex("\\b(?:messages?|chats?|dms?|inbox|direct\\s+messages?)\\b")
+                    .containsMatchIn(hay)
+            )
+        DiagnosticLogger.action(
+            diag,
+            "social_messages",
+            if (q.isEmpty()) appName else "$appName: $q",
+            verified,
+            "opened=$opened searched=$searched elapsed=${SystemClock.elapsedRealtime() - started}ms"
+        )
+        return verified
+    }
+
+    /** Play Store search-only flow; never taps Install/Update/Buy. */
+    fun searchPlayStoreBlocking(query: String): Boolean {
+        val started = SystemClock.elapsedRealtime()
+        val ok = searchInAppBlocking(query)
+        val diag = DiagnosticLogger.current
+        DiagnosticLogger.action(
+            diag,
+            "play_store_search",
+            query,
+            ok,
+            "search-only; elapsed=${SystemClock.elapsedRealtime() - started}ms"
+        )
+        DiagnosticLogger.action(
+            diag,
+            "play_store_guard",
+            "Install/Update/Buy",
+            false,
+            "never tapped automatically; search-only"
+        )
+        return ok
+    }
+
+    /** Swiggy/Zomato search-only flow; never taps cart/checkout/pay/order. */
+    fun searchFoodAppBlocking(appName: String, query: String): Boolean {
+        val started = SystemClock.elapsedRealtime()
+        val ok = searchInAppBlocking(query)
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "food_search",
+            "$appName: $query",
+            ok,
+            "search-only; elapsed=${SystemClock.elapsedRealtime() - started}ms"
+        )
+        return ok
+    }
+
+    /** Chrome/Google in-app search used by Batch 3 browser search. */
+    fun searchInBrowserAppBlocking(appName: String, query: String): Boolean {
+        val started = SystemClock.elapsedRealtime()
+        val ok = searchInAppBlocking(query)
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "browser_search",
+            "$appName: $query",
+            ok,
+            "elapsed=${SystemClock.elapsedRealtime() - started}ms"
+        )
+        return ok
+    }
+
+    /** Finds the main browser tab switcher button. */
+    private fun openBrowserTabSwitcherBlocking(): Boolean {
+        val labels = listOf(
+            "Switch or close tabs", "Tab switcher", "Show tabs", "Open tabs",
+            "Tabs", "All tabs"
+        )
+        for (label in labels) {
+            if (clickDescriptionBlocking(label, tries = 2) ||
+                clickOnTextBlocking(label, maxScrolls = 0, allowRisky = true)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun collectBrowserTabItems(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int = 0
+    ) {
+        if (depth > 32) return
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val label = listOf(text, desc).filter { it.isNotEmpty() }.joinToString(" ")
+            val low = label.lowercase(Locale.US)
+            val excluded = low.contains("new tab") || low.contains("close tab") ||
+                low.contains("menu") || low.contains("more options") ||
+                low.contains("switch or close") || low.contains("tab switcher") ||
+                low.contains("close all") || low.contains("incognito")
+            if (!excluded && label.length in 2..120) {
+                val clickable = nearestClickable(node)
+                if (clickable != null && clickable.isClickable) {
+                    val r = Rect()
+                    clickable.getBoundsInScreen(r)
+                    if (r.width() > 40 && r.height() > 30) out.add(clickable)
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectBrowserTabItems(child, out, depth + 1)
+        }
+    }
+
+    private fun browserTabItems(): List<AccessibilityNodeInfo> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val raw = mutableListOf<AccessibilityNodeInfo>()
+        collectBrowserTabItems(root, raw)
+        return raw.distinctBy {
+            val r = Rect()
+            it.getBoundsInScreen(r)
+            "${r.left},${r.top},${r.right},${r.bottom}"
+        }.sortedWith(compareBy({ it.let { n -> Rect().also { r -> n.getBoundsInScreen(r) }.top } },
+            { it.let { n -> Rect().also { r -> n.getBoundsInScreen(r) }.left } }))
+    }
+
+    /**
+     * Browser tab management for Chrome/Google: new, switch, next, previous
+     * or close. Never touches history, cache, cookies or site data.
+     */
+    fun browserTabBlocking(action: String, target: String = "", index: Int = 0): Boolean {
+        val diag = DiagnosticLogger.current
+        val started = SystemClock.elapsedRealtime()
+        val act = action.trim().lowercase(Locale.US)
+        var ok = false
+        var reason = ""
+        when (act) {
+            "new" -> {
+                ok = clickDescriptionBlocking("New tab", tries = 2) ||
+                    clickOnTextBlocking("New tab", maxScrolls = 0, allowRisky = true) ||
+                    clickDescriptionBlocking("Open a new tab", tries = 1)
+                if (!ok) {
+                    // Chrome overflow menu fallback.
+                    if (clickDescriptionBlocking("More options", tries = 2) ||
+                        clickDescriptionBlocking("Menu", tries = 2)
+                    ) {
+                        Thread.sleep(500)
+                        ok = clickOnTextBlocking("New tab", maxScrolls = 1, allowRisky = true) ||
+                            clickDescriptionBlocking("New tab", tries = 2)
+                    }
+                }
+                if (!ok) reason = "no New tab control found"
+                if (ok) Thread.sleep(900)
+            }
+            "switch", "next", "previous" -> {
+                if (openBrowserTabSwitcherBlocking()) {
+                    Thread.sleep(800)
+                    when (act) {
+                        "switch" -> {
+                            val root = rootInActiveWindow
+                            var node: AccessibilityNodeInfo? = null
+                            if (target.isNotBlank() && root != null) {
+                                node = findNodeByText(root, target)
+                                    ?: findNodeByDescriptionContains(root, target)
+                                    ?: findNodeByText(root, target, exact = false)
+                            }
+                            if (node == null && index > 0) {
+                                node = browserTabItems().getOrNull(index - 1)
+                            }
+                            if (node != null) {
+                                ok = tapNode(node)
+                                if (!ok) reason = "matched tab could not be tapped"
+                            } else {
+                                reason = "no tab matched target='$target' index=$index"
+                            }
+                        }
+                        else -> {
+                            val items = browserTabItems()
+                            val pick = if (act == "next") {
+                                items.getOrNull(1) ?: items.firstOrNull()
+                            } else {
+                                items.lastOrNull()
+                            }
+                            if (pick != null) {
+                                ok = tapNode(pick)
+                                if (!ok) reason = "tab item could not be tapped"
+                            } else {
+                                reason = "tab switcher showed no tabs"
+                            }
+                        }
+                    }
+                    if (ok) Thread.sleep(900)
+                } else {
+                    reason = "tab switcher button not found"
+                }
+            }
+            "close" -> {
+                if (openBrowserTabSwitcherBlocking()) {
+                    Thread.sleep(800)
+                    ok = clickDescriptionBlocking("Close tab", tries = 2) ||
+                        clickOnTextBlocking("Close tab", maxScrolls = 0, allowRisky = true) ||
+                        clickDescriptionBlocking("Close current tab", tries = 1)
+                    if (!ok) {
+                        val items = browserTabItems()
+                        if (items.isNotEmpty() && clickDescriptionBlocking("Close", tries = 2)) {
+                            ok = true
+                        }
+                    }
+                    if (!ok) reason = "no Close tab control found"
+                    if (ok) Thread.sleep(900)
+                } else {
+                    reason = "tab switcher button not found"
+                }
+            }
+            else -> reason = "unsupported tab action: $act"
+        }
+        DiagnosticLogger.action(
+            diag,
+            "browser_tab",
+            listOf(act, target, index.toString()).filter { it.isNotBlank() && it != "0" }
+                .joinToString(" "),
+            ok,
+            if (ok) "elapsed=${SystemClock.elapsedRealtime() - started}ms"
+            else "$reason elapsed=${SystemClock.elapsedRealtime() - started}ms"
+        )
+        return ok
+    }
+
     // ------------------------------------------------------------------ AI apps
 
     enum class AiAskResult { ASKED, NEED_CONVERSATION_CHOICE, FAILED }
@@ -506,6 +784,509 @@ class JulyAccessibilityService : AccessibilityService() {
      * Jev bottom bar), SET_TEXT with clipboard-paste fallback, then Send arrow
      * with IME Enter only as the last resort.
      */
+    private fun collectChatGptUiNodes(
+        node: AccessibilityNodeInfo,
+        refs: MutableList<AccessibilityNodeInfo>,
+        infos: MutableList<ChatGptNewChatUi.NodeInfo>,
+        depth: Int
+    ) {
+        if (depth > 60 || refs.size >= 600) return
+        refs.add(node)
+        infos.add(
+            ChatGptNewChatUi.NodeInfo(
+                viewIdResourceName = node.viewIdResourceName.orEmpty(),
+                text = node.text?.toString().orEmpty(),
+                contentDescription = node.contentDescription?.toString().orEmpty(),
+                className = node.className?.toString().orEmpty(),
+                clickable = node.isClickable,
+                visible = node.isVisibleToUser,
+                editable = node.isEditable
+            )
+        )
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectChatGptUiNodes(child, refs, infos, depth + 1)
+        }
+    }
+
+    private fun chatGptScreenSnapshot(): Pair<List<AccessibilityNodeInfo>, List<ChatGptNewChatUi.NodeInfo>> {
+        val root = rootInActiveWindow ?: return emptyList<AccessibilityNodeInfo>() to
+            emptyList<ChatGptNewChatUi.NodeInfo>()
+        val refs = mutableListOf<AccessibilityNodeInfo>()
+        val infos = mutableListOf<ChatGptNewChatUi.NodeInfo>()
+        runCatching { collectChatGptUiNodes(root, refs, infos, 0) }
+        return refs to infos
+    }
+
+    /**
+     * Waits for the fresh ChatGPT conversation composer to appear and stop
+     * changing before the query is typed, so it can never land in the old chat.
+     */
+    private fun waitForChatGptFreshComposerBlocking(
+        diag: DiagnosticLogger.CommandContext?,
+        beforeSignature: String
+    ): Boolean {
+        val started = SystemClock.uptimeMillis()
+        var lastSignature = ""
+        var stableSince = started
+        while (SystemClock.uptimeMillis() - started < 3_200L) {
+            val now = SystemClock.uptimeMillis()
+            val texts = screenTexts(40)
+            val signature = texts.joinToString("|")
+            if (signature != lastSignature) {
+                lastSignature = signature
+                stableSince = now
+            }
+            val root = rootInActiveWindow
+            val field = root?.let { focusedEditable(it) ?: findFirstEditText(it) }
+            val usable = field != null && !isPasswordNode(field) && !isCollapsedAiInput(field)
+            val changed = signature != beforeSignature
+            if (usable && now - started >= 650L &&
+                (changed || now - started >= 1_600L) && now - stableSince >= 200L
+            ) {
+                DiagnosticLogger.action(
+                    diag,
+                    "chatgpt_new_chat_settled",
+                    "composer",
+                    true,
+                    "elapsed=${now - started}ms changed=$changed"
+                )
+                return true
+            }
+            Thread.sleep(180)
+        }
+        DiagnosticLogger.action(
+            diag,
+            "chatgpt_new_chat_settled",
+            "composer",
+            false,
+            "fresh composer did not settle within 3200ms; continuing with prompt scan"
+        )
+        return false
+    }
+
+    /**
+     * Taps ChatGPT's New chat control. Handles both a direct top-bar compose /
+     * New chat button and a drawer-first layout (sidebar/menu toggle first,
+     * then New chat inside the drawer). Uses ACTION_CLICK on the node or its
+     * clickable ancestor and falls back to dispatchGesture. Logs the matched
+     * branch/node (or the miss) as chatgpt_new_chat.
+     */
+    private fun openChatGptNewChatBlocking(diag: DiagnosticLogger.CommandContext?): Boolean {
+        val pkg = currentPackage()
+        if (pkg != "com.openai.chatgpt") {
+            DiagnosticLogger.action(
+                diag,
+                "chatgpt_new_chat",
+                "New chat",
+                false,
+                "missed: foreground pkg=${pkg ?: "none"}"
+            )
+            return false
+        }
+        val beforeSignature = screenTexts(40).joinToString("|")
+        val deadline = SystemClock.uptimeMillis() + 2_600L
+        var sidebarTapped = false
+        while (SystemClock.uptimeMillis() < deadline) {
+            val (refs, infos) = chatGptScreenSnapshot()
+            val direct = ChatGptNewChatUi.pick(infos, ChatGptNewChatUi.Kind.DIRECT_NEW_CHAT)
+            if (direct != null && direct.index in refs.indices) {
+                val node = refs[direct.index]
+                var tapped = tapNode(node)
+                var via = "ACTION_CLICK/ancestor"
+                if (!tapped) {
+                    tapped = gestureTap(node)
+                    via = "dispatchGesture"
+                }
+                DiagnosticLogger.action(
+                    diag,
+                    "chatgpt_new_chat",
+                    direct.label.ifBlank { "New chat" },
+                    tapped,
+                    "branch=${if (sidebarTapped) "drawer_new_chat" else "direct_button"} " +
+                        "by=${direct.matchedBy} node=$via"
+                )
+                if (tapped) {
+                    waitForChatGptFreshComposerBlocking(diag, beforeSignature)
+                    return true
+                }
+            } else if (!sidebarTapped) {
+                val sidebar = ChatGptNewChatUi.pick(infos, ChatGptNewChatUi.Kind.SIDEBAR_TOGGLE)
+                if (sidebar != null && sidebar.index in refs.indices) {
+                    val node = refs[sidebar.index]
+                    var tapped = tapNode(node)
+                    var via = "ACTION_CLICK/ancestor"
+                    if (!tapped) {
+                        tapped = gestureTap(node)
+                        via = "dispatchGesture"
+                    }
+                    DiagnosticLogger.action(
+                        diag,
+                        "chatgpt_new_chat",
+                        sidebar.label.ifBlank { "Sidebar" },
+                        tapped,
+                        "branch=sidebar_toggle by=${sidebar.matchedBy} node=$via " +
+                            "then=poll drawer for New chat"
+                    )
+                    if (tapped) {
+                        sidebarTapped = true
+                        Thread.sleep(750)
+                        continue
+                    }
+                }
+            }
+            Thread.sleep(180)
+        }
+        DiagnosticLogger.action(
+            diag,
+            "chatgpt_new_chat",
+            "New chat",
+            false,
+            "missed: no direct New chat button" +
+                if (sidebarTapped) " and no New chat inside opened drawer"
+                else " and no sidebar/menu toggle found"
+        )
+        return false
+    }
+
+    // ------------------------------------------------------------------ Gemini new chat
+
+    private fun collectGeminiUiNodes(
+        node: AccessibilityNodeInfo,
+        refs: MutableList<AccessibilityNodeInfo>,
+        infos: MutableList<GeminiNewChatUi.NodeInfo>,
+        depth: Int
+    ) {
+        if (depth > 60 || refs.size >= 700) return
+        refs.add(node)
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        infos.add(
+            GeminiNewChatUi.NodeInfo(
+                viewIdResourceName = node.viewIdResourceName.orEmpty(),
+                text = node.text?.toString().orEmpty(),
+                contentDescription = node.contentDescription?.toString().orEmpty(),
+                className = node.className?.toString().orEmpty(),
+                clickable = node.isClickable,
+                visible = node.isVisibleToUser,
+                editable = node.isEditable,
+                top = r.top,
+                bottom = r.bottom,
+                left = r.left,
+                right = r.right
+            )
+        )
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectGeminiUiNodes(child, refs, infos, depth + 1)
+        }
+    }
+
+    private fun geminiScreenSnapshot(): Pair<List<AccessibilityNodeInfo>, List<GeminiNewChatUi.NodeInfo>> {
+        val root = rootInActiveWindow ?: return emptyList<AccessibilityNodeInfo>() to
+            emptyList<GeminiNewChatUi.NodeInfo>()
+        val refs = mutableListOf<AccessibilityNodeInfo>()
+        val infos = mutableListOf<GeminiNewChatUi.NodeInfo>()
+        runCatching { collectGeminiUiNodes(root, refs, infos, 0) }
+        return refs to infos
+    }
+
+    /** Visible conversation text used to prove the old Gemini chat closed. */
+    private fun geminiConversationTexts(root: AccessibilityNodeInfo): List<String> {
+        val out = mutableListOf<String>()
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || out.size >= 80 || !node.isVisibleToUser) return
+            val id = node.viewIdResourceName.orEmpty()
+            if (id.endsWith("assistant_robin_user_message_text") ||
+                id.endsWith("assistant_robin_text") ||
+                id.contains("assistant_robin_message_stopped_message_divider_text")
+            ) {
+                val t = node.text?.toString()?.trim().orEmpty()
+                if (t.length >= 2) out.add(t)
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return out
+    }
+
+    private fun tapGeminiControl(node: AccessibilityNodeInfo): Pair<String, Boolean> {
+        var n: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (n != null && hops < 6) {
+            if (n.isClickable) {
+                val ok = runCatching {
+                    n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }.getOrDefault(false)
+                if (ok) return "action_click_ancestor" to true
+            }
+            n = n.parent
+            hops++
+        }
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0 &&
+            gestureAt(r.centerX().toFloat(), r.centerY().toFloat())
+        ) {
+            return "dispatch_gesture" to true
+        }
+        return "failed" to false
+    }
+
+    /**
+     * Polls a fresh Gemini tree until the old conversation is gone and an
+     * empty composer is present and stable. Never returns true on stale nodes.
+     */
+    private fun waitForGeminiFreshChatBlocking(
+        beforeSignature: String,
+        oldTexts: List<String>,
+        geminiPackages: Set<String>
+    ): Boolean {
+        val started = SystemClock.uptimeMillis()
+        var lastSignature = ""
+        var stableSince = started
+        while (SystemClock.uptimeMillis() - started < 3_400L) {
+            val now = SystemClock.uptimeMillis()
+            val root = rootInActiveWindow
+            if (root != null && currentPackage() in geminiPackages) {
+                val composer = findNodeByViewId(
+                    root,
+                    "assistant_robin_input_collapsed_text_half_sheet",
+                    exactSuffix = true
+                ) ?: findGeminiEditable(root)
+                val composerOk = composer != null && !isPasswordNode(composer)
+                val nowTexts = geminiConversationTexts(root)
+                val oldStillVisible = if (oldTexts.isNotEmpty()) {
+                    nowTexts.any { t -> oldTexts.any { o -> t == o || t.contains(o) || o.contains(t) } }
+                } else {
+                    nowTexts.isNotEmpty()
+                }
+                val texts = screenTexts(40)
+                val signature = texts.joinToString("|")
+                if (signature != lastSignature) {
+                    lastSignature = signature
+                    stableSince = now
+                }
+                val changed = signature != beforeSignature
+                if (composerOk && !oldStillVisible &&
+                    (changed || now - started >= 1_400L) &&
+                    now - stableSince >= 180L
+                ) {
+                    return true
+                }
+            }
+            Thread.sleep(160)
+        }
+        return false
+    }
+
+    /**
+     * Gemini-only New chat: direct top-bar "New chat" first, then the
+     * "Open sidebar" drawer toggle and the "New chat" row inside it. Verifies
+     * the old chat closed and a fresh composer settled before returning.
+     */
+    private fun openGeminiNewChatBlocking(diag: DiagnosticLogger.CommandContext?): Boolean {
+        val geminiPackages = aiForegroundPackages("Gemini")
+        val pkg = currentPackage()
+        if (pkg != null && pkg !in geminiPackages) {
+            DiagnosticLogger.action(
+                diag,
+                "gemini_new_chat",
+                "New chat",
+                false,
+                "missed: foreground pkg=$pkg expected=${geminiPackages.joinToString(",")}"
+            )
+            return false
+        }
+        val rootBefore = rootInActiveWindow
+        val beforeSignature = screenTexts(40).joinToString("|")
+        val oldTexts = rootBefore?.let { geminiConversationTexts(it) } ?: emptyList()
+        val deadline = SystemClock.uptimeMillis() + 3_200L
+        var sidebarTapped = false
+        var directAttempts = 0
+        var lastReason = "no direct New chat button"
+        while (SystemClock.uptimeMillis() < deadline) {
+            val (refs, infos) = geminiScreenSnapshot()
+            val direct = GeminiNewChatUi.pick(infos, GeminiNewChatUi.Kind.DIRECT_NEW_CHAT)
+            if (direct != null && direct.index in refs.indices && directAttempts < 2) {
+                directAttempts++
+                val node = refs[direct.index]
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val (via, tapped) = tapGeminiControl(node)
+                DiagnosticLogger.action(
+                    diag,
+                    "gemini_new_chat",
+                    direct.label.ifBlank { "New chat" },
+                    tapped,
+                    "branch=${if (sidebarTapped) "drawer_new_chat" else "direct_button"} " +
+                        "by=${direct.matchedBy} bounds=${bounds.toShortString()} action=$via"
+                )
+                if (tapped) {
+                    if (waitForGeminiFreshChatBlocking(beforeSignature, oldTexts, geminiPackages)) {
+                        DiagnosticLogger.action(
+                            diag,
+                            "gemini_new_chat_settled",
+                            "fresh_chat",
+                            true,
+                            "verified: old conversation closed, fresh composer settled"
+                        )
+                        return true
+                    }
+                    lastReason = "tap did not settle a fresh empty chat composer"
+                }
+            } else if (!sidebarTapped) {
+                val sidebar = GeminiNewChatUi.pick(infos, GeminiNewChatUi.Kind.SIDEBAR_TOGGLE)
+                if (sidebar != null && sidebar.index in refs.indices) {
+                    val node = refs[sidebar.index]
+                    val bounds = Rect()
+                    node.getBoundsInScreen(bounds)
+                    val (via, tapped) = tapGeminiControl(node)
+                    DiagnosticLogger.action(
+                        diag,
+                        "gemini_new_chat",
+                        sidebar.label.ifBlank { "Open sidebar" },
+                        tapped,
+                        "branch=sidebar_toggle by=${sidebar.matchedBy} " +
+                            "bounds=${bounds.toShortString()} action=$via then=poll drawer New chat"
+                    )
+                    if (tapped) {
+                        sidebarTapped = true
+                        Thread.sleep(720)
+                        continue
+                    }
+                }
+            }
+            Thread.sleep(170)
+        }
+        DiagnosticLogger.action(
+            diag,
+            "gemini_new_chat_settled",
+            "fresh_chat",
+            false,
+            "aborted: $lastReason; sidebarTapped=$sidebarTapped directAttempts=$directAttempts"
+        )
+        return false
+    }
+
+    private fun geminiRootHasQuery(root: AccessibilityNodeInfo, query: String): Boolean {
+        findGeminiEditable(root)?.let { if (aiNodeHasQuery(it, query)) return true }
+        val edits = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, edits)
+        return edits.any { aiNodeHasQuery(it, query) }
+    }
+
+    private fun waitForGeminiQueryCleared(query: String, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            val root = rootInActiveWindow
+            val stillPresent = root?.let { geminiRootHasQuery(it, query) } ?: false
+            if (!stillPresent) return true
+            if (SystemClock.uptimeMillis() >= deadline) return false
+            Thread.sleep(160)
+        }
+    }
+
+    private data class GeminiSendOutcome(
+        val sendMatched: Boolean,
+        val enabled: Boolean,
+        val clicked: Boolean,
+        val submitted: Boolean,
+        val via: String
+    )
+
+    /**
+     * Verifies the fresh composer still holds [query], finds the exact enabled
+     * "Send" control, ACTION_CLICKs its clickable ancestor and falls back to a
+     * center dispatchGesture if the click fails or the query does not clear.
+     * Polls fresh roots so the same Send is never fired twice.
+     */
+    private fun geminiSendAndVerify(
+        diag: DiagnosticLogger.CommandContext?,
+        query: String,
+        queryPresentBefore: Boolean
+    ): GeminiSendOutcome {
+        val findDeadline = SystemClock.uptimeMillis() + 1_500L
+        var send: AccessibilityNodeInfo? = null
+        while (SystemClock.uptimeMillis() < findDeadline) {
+            val root = rootInActiveWindow
+            send = root?.let { findExactDescriptionNode(it, "Send") }
+            if (send != null) break
+            Thread.sleep(170)
+        }
+        val before = rootInActiveWindow?.let { geminiRootHasQuery(it, query) } ?: false
+        if (send == null) {
+            DiagnosticLogger.action(
+                diag,
+                "gemini_send_check",
+                "Send",
+                false,
+                "queryPresent=$queryPresentBefore/$before sendMatched=false enabled=false " +
+                    "clicked=false submitted=false via=none"
+            )
+            return GeminiSendOutcome(false, false, false, false, "none")
+        }
+        var clickable: AccessibilityNodeInfo? = send
+        var hops = 0
+        while (clickable != null && hops < 6 && !clickable.isClickable) {
+            clickable = clickable.parent
+            hops++
+        }
+        val target = clickable ?: send
+        val enabled = target.isEnabled
+        val bounds = Rect()
+        target.getBoundsInScreen(bounds)
+        var clicked = false
+        var via = "none"
+        if (enabled && target.isClickable) {
+            val actionClicked = runCatching {
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            if (actionClicked) {
+                clicked = true
+                via = "action_click"
+            }
+        }
+        var cleared = false
+        if (clicked) {
+            cleared = waitForGeminiQueryCleared(query, 1_600L)
+            if (!cleared) {
+                // ACTION_CLICK did not clear/submit: center-tap the fresh Send.
+                val freshSend = rootInActiveWindow?.let { findExactDescriptionNode(it, "Send") }
+                val freshBounds = Rect()
+                freshSend?.getBoundsInScreen(freshBounds)
+                if (freshBounds.width() > 0 && freshBounds.height() > 0 &&
+                    gestureAt(freshBounds.centerX().toFloat(), freshBounds.centerY().toFloat())
+                ) {
+                    clicked = true
+                    via += "+dispatch_gesture"
+                    cleared = waitForGeminiQueryCleared(query, 1_900L)
+                }
+            }
+        } else if (bounds.width() > 0 && bounds.height() > 0) {
+            if (gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())) {
+                clicked = true
+                via = "dispatch_gesture"
+                cleared = waitForGeminiQueryCleared(query, 1_900L)
+            }
+        }
+        val afterQuery = rootInActiveWindow?.let { geminiRootHasQuery(it, query) } ?: false
+        DiagnosticLogger.action(
+            diag,
+            "gemini_send_check",
+            "Send",
+            cleared,
+            "queryPresent=$queryPresentBefore/$before sendMatched=true enabled=$enabled " +
+                "bounds=${bounds.toShortString()} clicked=$clicked via=$via " +
+                "queryStillVisible=$afterQuery submitted=$cleared"
+        )
+        if (cleared && bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
+        return GeminiSendOutcome(true, enabled, clicked, cleared, via)
+    }
+
     fun aiAskBlocking(appName: String, query: String, forceNewChat: Boolean): AiAskResult {
         if (query.isBlank()) return AiAskResult.FAILED
         val diag = DiagnosticLogger.current
@@ -541,12 +1322,40 @@ class JulyAccessibilityService : AccessibilityService() {
         if (!foreground) return AiAskResult.FAILED
         Thread.sleep(800)
         if (forceNewChat) {
-            val newChat = clickDescriptionBlocking("New chat", tries = 2) ||
-                clickOnTextBlocking("New chat", maxScrolls = 0, allowRisky = true) ||
-                clickDescriptionBlocking("New conversation", tries = 2) ||
-                clickOnTextBlocking("New conversation", maxScrolls = 0, allowRisky = true)
-            DiagnosticLogger.action(diag, "ai_new_chat", appName, newChat)
-            Thread.sleep(900)
+            val isChatGpt = !isGemini && (
+                pkg == "com.openai.chatgpt" ||
+                    appName.contains("chatgpt", ignoreCase = true) ||
+                    appName.contains("chat gpt", ignoreCase = true) ||
+                    appName.trim().equals("gpt", ignoreCase = true)
+                )
+            if (isChatGpt) {
+                val newChat = openChatGptNewChatBlocking(diag)
+                DiagnosticLogger.action(
+                    diag,
+                    "ai_new_chat",
+                    appName,
+                    newChat,
+                    "requested via chatgpt direct-button/drawer flow"
+                )
+            } else if (isGemini) {
+                val newChat = openGeminiNewChatBlocking(diag)
+                DiagnosticLogger.action(
+                    diag,
+                    "ai_new_chat",
+                    appName,
+                    newChat,
+                    "requested via gemini direct-button/drawer flow"
+                )
+                // Never silently type into the old chat when opening failed.
+                if (!newChat) return AiAskResult.FAILED
+            } else {
+                val newChat = clickDescriptionBlocking("New chat", tries = 2) ||
+                    clickOnTextBlocking("New chat", maxScrolls = 0, allowRisky = true) ||
+                    clickDescriptionBlocking("New conversation", tries = 2) ||
+                    clickOnTextBlocking("New conversation", maxScrolls = 0, allowRisky = true)
+                DiagnosticLogger.action(diag, "ai_new_chat", appName, newChat)
+                Thread.sleep(900)
+            }
         }
 
         // ChatGPT can finish opening before its input renders, and Gemini's
@@ -711,27 +1520,23 @@ class JulyAccessibilityService : AccessibilityService() {
         )
         var submitted = false
         if (isGemini) {
-            // The 450 ms wait above lets Compose swap "Open Gemini Live" for
-            // "Send"; each poll re-reads rootInActiveWindow for the fresh tree.
-            val sendTapped = tapGeminiSendButtonExact(1_500)
+            // Re-fetch the fresh active tree: verify the query is present in
+            // the fresh composer, then click exact enabled Send without double-send.
+            val queryPresent = rootInActiveWindow?.let {
+                geminiRootHasQuery(it, query)
+            } ?: false
+            val outcome = geminiSendAndVerify(diag, query, queryPresent)
             DiagnosticLogger.action(
                 diag,
                 "ai_send_button",
                 "Send",
-                sendTapped,
-                "exact contentDescription=Send, clickable ancestor, polled 1500 ms"
+                outcome.clicked && outcome.submitted,
+                "exact contentDescription=Send enabled=${outcome.enabled} " +
+                    "clicked=${outcome.clicked} via=${outcome.via} " +
+                    "submitted=${outcome.submitted}"
             )
-            if (sendTapped) {
-                Thread.sleep(900)
-                submitted = !aiInputHasQuery(query)
-                if (!submitted) {
-                    // One retry on the exact Send button; never IME Enter
-                    // while a Send node exists.
-                    if (tapGeminiSendButtonExact(800)) {
-                        Thread.sleep(900)
-                        submitted = !aiInputHasQuery(query)
-                    }
-                }
+            if (outcome.sendMatched) {
+                submitted = outcome.submitted
             } else {
                 // No "Send" node after ~1.5 s: IME Enter is the allowed fallback.
                 submitted = submitViaImeEnter(diag, inputTarget, query)
@@ -1676,9 +2481,27 @@ class JulyAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Clicks [node] or its nearest clickable ancestor, then falls back to a tap. */
+    /** Calls [node] or its nearest clickable ancestor, then falls back to a tap. */
     private fun tapNode(node: AccessibilityNodeInfo): Boolean {
         if (automationAborted()) return false
+        // Hard package guards: Play Store Install/Update/Buy and food
+        // add-to-cart/checkout/pay/place-order are never tapped, even by
+        // internal helpers that pass allowRisky=true.
+        val pkg = rootInActiveWindow?.packageName?.toString()
+        val labels = listOfNotNull(
+            node.text?.toString(), node.contentDescription?.toString()
+        ).map { it.trim() }.filter { it.isNotEmpty() }
+        if (labels.any { ActionPolicy.isHardBlockedClick(pkg, it) }) {
+            Log.w(TAG, "Hard guard refused tap on $pkg: $labels")
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "hard_click_guard",
+                labels.joinToString(" | "),
+                false,
+                "pkg=${pkg ?: "unknown"} target is hard-blocked"
+            )
+            return false
+        }
         var n: AccessibilityNodeInfo? = node
         var hops = 0
         while (n != null && hops < 6) {
@@ -2946,6 +3769,19 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     fun clickOnText(targetText: String, allowRisky: Boolean = false): Boolean {
+        // Hard package guards ignore allowRisky entirely.
+        val currentPkg = rootInActiveWindow?.packageName?.toString()
+        if (ActionPolicy.isHardBlockedClick(currentPkg, targetText)) {
+            Log.w(TAG, "Hard guard refused risky tap on $currentPkg: $targetText")
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "hard_click_guard",
+                targetText,
+                false,
+                "pkg=${currentPkg ?: "unknown"} target is hard-blocked"
+            )
+            return false
+        }
         if (!allowRisky && ActionPolicy.isBlockedClickTarget(targetText)) {
             Log.w(TAG, "Refused risky tap: $targetText")
             return false
@@ -3013,9 +3849,20 @@ class JulyAccessibilityService : AccessibilityService() {
     fun clickResultMatching(target: String, allowRisky: Boolean = false): Boolean {
         val want = target.trim().removePrefix("www.").lowercase()
         if (want.isEmpty()) return false
+        if (ActionPolicy.isHardBlockedClick(rootInActiveWindow?.packageName?.toString(), target)) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "hard_click_guard",
+                target,
+                false,
+                "clickResultMatching hard-blocked"
+            )
+            return false
+        }
         if (!allowRisky && ActionPolicy.isBlockedClickTarget(target)) return false
         if (secretEntryDetected()) return false
         val root = rootInActiveWindow ?: return false
+        if (ActionPolicy.isHardBlockedClick(root.packageName?.toString(), target)) return false
         val browser = isBrowserPackage(root.packageName?.toString())
         val minTop = if (browser) (resources.displayMetrics.heightPixels * 0.22f).toInt() else 0
         val found = mutableListOf<Pair<AccessibilityNodeInfo, Double>>()
@@ -3528,6 +4375,13 @@ class JulyAccessibilityService : AccessibilityService() {
     fun openYouTubeChannelBlocking(channel: String): Boolean {
         val name = channel.trim()
         if (name.isEmpty()) return false
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "youtube_channel_command",
+            name,
+            true,
+            "open channel page and switch to Videos tab"
+        )
         // A full-screen Premium/upsell overlay can paint right after launch and
         // hides the search UI. Dismiss it before searching for the channel.
         dismissYouTubePromoBlocking()
@@ -3601,73 +4455,96 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Finds and activates the channel's Videos tab. Scans the whole fresh tree
-     * for an exact normalized "Videos" text/contentDescription, preferring the
-     * real tab row (tabs_bar_text_tab_view / TabLayout / siblings Home, Shorts,
-     * Playlists, Live or Posts) instead of restricting to a Subscribe-relative
-     * pixel band. Clicks the tab node/clickable ancestor, falls back to a center
-     * gesture tap, then verifies the tab is actually selected.
+     * Finds and activates the channel's Videos tab with a hard verification
+     * gate. Only a real tab-row candidate (tabs_bar_text_tab_view / TabLayout /
+     * same horizontal band as Home, Shorts, Playlists, Posts...) qualifies; a
+     * Home-body heading "Videos" is rejected. Scrolls only the horizontal tab
+     * strip (or back to the top if the tab row is off-screen), taps the
+     * clickable tab/ancestor with a center dispatchGesture fallback, and
+     * verifies selection or Videos-only sort chips before returning true.
+     * On failure it logs youtube_videos_gate_aborted and returns false.
      */
     private fun ensureYouTubeVideosTab(): Boolean {
-        var hits: List<YouTubeVideosTabHit> = emptyList()
+        val diag = DiagnosticLogger.current
         var subscribeBottom: Int? = null
-        var hit: YouTubeVideosTabHit? = null
-        // Wait briefly for the channel tab row to render after arrival.
-        for (attempt in 0..4) {
-            Thread.sleep(if (attempt == 0) 300 else 450)
-            val root = rootInActiveWindow
-            subscribeBottom = root?.let { findYouTubeSubscribeBottom(it) }
-            hits = root?.let { collectYouTubeVideosTabHits(it) } ?: emptyList()
-            val chosen = YouTubeChannelPage.pickVideosTab(hits.map { it.candidate }, subscribeBottom)
-            hit = chosen?.let { c -> hits.firstOrNull { it.candidate == c } }
-            if (hit != null) break
-        }
-        DiagnosticLogger.action(
-            DiagnosticLogger.current,
-            "youtube_videos_tab_scan",
-            if (subscribeBottom != null) "subscribeBottom=$subscribeBottom" else "no_subscribe",
-            hit != null,
-            if (hit != null) {
-                "candidates=${hits.size} picked=${describeYouTubeVideosTab(hit.candidate)}"
-            } else {
-                "candidates=${hits.size} no exact Videos tab; oldBand=" +
-                    (subscribeBottom?.let { YouTubeChannelPage.videosTabBand(it) }?.toString() ?: "n/a")
+        var hits: List<YouTubeVideosTabHit> = emptyList()
+        var lastCandidate: YouTubeChannelPage.VideosTabCandidate? = null
+        val maxAttempts = 4
+        for (attempt in 0 until maxAttempts) {
+            var hit: YouTubeVideosTabHit? = null
+            // Wait for the channel header/tab row to finish laying out.
+            for (poll in 0..4) {
+                Thread.sleep(if (poll == 0) 300 else 420)
+                val root = rootInActiveWindow
+                subscribeBottom = root?.let { findYouTubeSubscribeBottom(it) }
+                hits = root?.let { collectYouTubeVideosTabHits(it) } ?: emptyList()
+                val chosen = YouTubeChannelPage.pickVideosTab(
+                    hits.map { it.candidate },
+                    subscribeBottom
+                )
+                hit = chosen?.let { c -> hits.firstOrNull { it.candidate == c } }
+                if (hit != null) break
             }
-        )
-        if (hit != null) {
+            DiagnosticLogger.action(
+                diag,
+                "youtube_videos_tab_scan",
+                if (subscribeBottom != null) "subscribeBottom=$subscribeBottom" else "no_subscribe",
+                hit != null,
+                if (hit != null) {
+                    "candidates=${hits.size} picked=${describeYouTubeVideosTab(hit.candidate)}"
+                } else {
+                    "candidates=${hits.size} no real tab-row Videos candidate attempt=$attempt"
+                }
+            )
+            if (hit == null) {
+                // Videos may be off the horizontally scrolled tab strip, or
+                // the page itself may be scrolled down. Never scroll the Home feed.
+                if (attempt < maxAttempts - 1) {
+                    revealYouTubeVideosTab()
+                    Thread.sleep(520)
+                }
+                continue
+            }
             val cand = hit.candidate
+            lastCandidate = cand
             val bounds = Rect(cand.left, cand.top, cand.right, cand.bottom)
             if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
-            if (cand.selected) {
+            if (cand.selected || youtubeVideosTabVerified(rootInActiveWindow)) {
                 lastYouTubeVideosTabBottom = cand.bottom
                 DiagnosticLogger.action(
-                    DiagnosticLogger.current,
+                    diag,
                     "youtube_videos_tab_check",
                     describeYouTubeVideosTab(cand),
                     true,
-                    "selectedBefore=true selectedAfter=true clickResult=already_selected verified=true"
+                    "selectedBefore=true selectedAfter=true clickResult=already_selected " +
+                        "verified=true attempt=$attempt"
                 )
                 return true
             }
             val target = nearestClickable(hit.node)
             val actionClick = runCatching {
-                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }.getOrDefault(false)
-            Thread.sleep(700)
-            var afterRoot = rootInActiveWindow
-            var selectedNow = afterRoot?.let { youtubeVideosTabSelected(it) } ?: false
-            var gestureTap = false
             var clickResult = if (actionClick) "action_click" else "action_click_failed"
+            Thread.sleep(720)
+            var selectedNow = awaitYouTubeVideosVerified(1_400)
             if (!selectedNow) {
-                gestureTap = bounds.width() > 0 && bounds.height() > 0 &&
+                val gestureTap = bounds.width() > 0 && bounds.height() > 0 &&
                     gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
                 clickResult += if (gestureTap) "+gesture_tap" else "+gesture_tap_failed"
-                Thread.sleep(700)
-                afterRoot = rootInActiveWindow
-                selectedNow = afterRoot?.let { youtubeVideosTabSelected(it) } ?: false
+                Thread.sleep(450)
+                selectedNow = awaitYouTubeVideosVerified(1_800)
             }
+            DiagnosticLogger.action(
+                diag,
+                "youtube_videos_tab_check",
+                describeYouTubeVideosTab(cand),
+                selectedNow,
+                "selectedBefore=${cand.selected} selectedAfter=$selectedNow " +
+                    "clickResult=$clickResult verified=$selectedNow attempt=$attempt"
+            )
             if (selectedNow) {
-                val freshTab = afterRoot?.let { freshRoot ->
+                val freshTab = rootInActiveWindow?.let { freshRoot ->
                     val freshHits = collectYouTubeVideosTabHits(freshRoot)
                     val freshChosen = YouTubeChannelPage.pickVideosTab(
                         freshHits.map { it.candidate },
@@ -3676,40 +4553,223 @@ class JulyAccessibilityService : AccessibilityService() {
                     freshHits.firstOrNull { it.candidate == freshChosen }?.candidate
                 }
                 lastYouTubeVideosTabBottom = freshTab?.bottom ?: cand.bottom
+                return true
             }
-            DiagnosticLogger.action(
-                DiagnosticLogger.current,
-                "youtube_videos_tab_check",
-                describeYouTubeVideosTab(cand),
-                selectedNow,
-                "selectedBefore=${cand.selected} selectedAfter=$selectedNow " +
-                    "clickResult=$clickResult verified=$selectedNow"
-            )
-            if (selectedNow) return true
-        } else {
-            DiagnosticLogger.action(
-                DiagnosticLogger.current,
-                "youtube_videos_tab_check",
-                "candidate=none",
-                false,
-                "text='' desc='' bounds=[] selectedBefore=false selectedAfter=false " +
-                    "clickResult=none verified=false"
-            )
+            if (attempt < maxAttempts - 1) {
+                // Retry with a fresh tree, nudging only the tab strip / top.
+                revealYouTubeVideosTab()
+                Thread.sleep(450)
+            }
         }
         lastYouTubeVideosTabBottom = 0
-        val jev = JevBoxLocator.locateIfPresent(
-            this,
-            "Videos tab directly below the Subscribe button on the YouTube channel page"
+        DiagnosticLogger.action(
+            diag,
+            "youtube_videos_gate_aborted",
+            lastCandidate?.let { describeYouTubeVideosTab(it) } ?: "candidate=none",
+            false,
+            "hard gate: Videos tab not positively verified after $maxAttempts attempts; " +
+                "refusing to scroll Home or play a Home-feed video"
         )
+        return false
+    }
+
+    /** Polls fresh roots until the Videos tab hard gate positively passes. */
+    private fun awaitYouTubeVideosVerified(timeoutMs: Long): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            val root = rootInActiveWindow
+            if (root != null && youtubeVideosTabVerified(root)) return true
+            if (SystemClock.uptimeMillis() >= deadline) return false
+            Thread.sleep(220)
+        }
+    }
+
+    /** Visible sort-chip labels around the Videos tab header/list. */
+    private fun collectYouTubeSortLabels(root: AccessibilityNodeInfo): List<String> {
+        val out = mutableListOf<String>()
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || out.size >= 20 || !node.isVisibleToUser) return
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (YouTubeChannelPage.isVideosSortChip(text)) out.add(text)
+            if (YouTubeChannelPage.isVideosSortChip(desc)) out.add(desc)
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return out.distinct()
+    }
+
+    /** Finds the exact Latest sort chip node when it is visible. */
+    private fun findYouTubeLatestSortNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var found: AccessibilityNodeInfo? = null
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || found != null || !node.isVisibleToUser) return
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (YouTubeChannelPage.isLatestSortChip(text) ||
+                YouTubeChannelPage.isLatestSortChip(desc)
+            ) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) {
+                    found = node
+                    return
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return found
+    }
+
+    /**
+     * True when a real channel tab-row node for [label] reports selected /
+     * checked. Bottom-nav "Home" buttons have no tab-row signal and are ignored.
+     */
+    private fun isChannelTabSelected(root: AccessibilityNodeInfo, label: String): Boolean {
+        val want = YouTubeChannelPage.normalizeTabLabel(label)
+        var found = false
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || found || !node.isVisibleToUser) return
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val cls = node.className?.toString().orEmpty()
+            val id = node.viewIdResourceName.orEmpty()
+            val labelMatch = YouTubeChannelPage.normalizeTabLabel(text) == want ||
+                YouTubeChannelPage.normalizeTabLabel(desc) == want
+            if (labelMatch) {
+                val idTab = id.contains("tabs_bar", ignoreCase = true)
+                val clsTab = cls.contains("TabLayout", ignoreCase = true) ||
+                    cls.contains("tab", ignoreCase = true)
+                val siblings = siblingLabels(node)
+                val channelSiblings = siblings
+                    .map { YouTubeChannelPage.normalizeTabLabel(it) }
+                    .filter { it in CHANNEL_TAB_LABELS && it != want }
+                    .distinct()
+                val hasSib = channelSiblings.size >= 2
+                if ((idTab || clsTab || hasSib) &&
+                    (isNodeSelectionActive(node) || hasSelectedTabAncestor(node))
+                ) {
+                    found = true
+                    return
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return found
+    }
+
+    private val CHANNEL_TAB_LABELS = setOf(
+        "home", "videos", "shorts", "live", "playlists", "posts", "community",
+        "podcasts", "about", "channels", "store", "releases"
+    )
+
+    /**
+     * Hard-gate verification of the active Videos tab: a selected real Videos
+     * tab/container, OR Videos-only sort chips (Latest/Popular/Oldest) visible
+     * with Home-only selection cleared.
+     */
+    private fun youtubeVideosTabVerified(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        val hits = collectYouTubeVideosTabHits(root)
+        val sortLabels = collectYouTubeSortLabels(root)
+        val homeSelected = isChannelTabSelected(root, "Home")
+        return YouTubeChannelPage.isVideosTabVerified(
+            hits.map { it.candidate },
+            sortLabels,
+            homeSelected
+        )
+    }
+
+    /**
+     * Reveals off-screen Videos tab. Scrolls only the horizontal tab strip
+     * when it is visible; if the page is scrolled down and the tab row is not
+     * visible, scrolls back to the top. Never scrolls the Home feed down.
+     */
+    private fun revealYouTubeVideosTab(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val anchor = findYouTubeTabStripNode(root)
+        if (anchor != null) {
+            val r = Rect()
+            anchor.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0) {
+                val y = r.centerY().toFloat()
+                val dm = resources.displayMetrics
+                val fromX = dm.widthPixels * 0.84f
+                val toX = dm.widthPixels * 0.16f
+                val path = Path().apply {
+                    moveTo(fromX, y)
+                    lineTo(toX, y)
+                }
+                val stroke = GestureDescription.StrokeDescription(path, 0, 260)
+                val dispatched = runCatching {
+                    dispatch(GestureDescription.Builder().addStroke(stroke).build())
+                }.getOrDefault(false)
+                DiagnosticLogger.action(
+                    DiagnosticLogger.current,
+                    "youtube_videos_tab_scroll",
+                    "horizontal tab strip",
+                    dispatched,
+                    "bounds=${r.toShortString()} fromX=$fromX toX=$toX y=$y"
+                )
+                if (dispatched) return true
+            }
+        }
+        // Tab row off-screen: move the page back up to the channel header.
+        val scrolled = scrollUp()
         DiagnosticLogger.action(
             DiagnosticLogger.current,
-            "youtube_videos_tab_jev",
-            "Videos tab directly below the Subscribe button on the YouTube channel page",
-            jev
+            "youtube_videos_tab_scroll",
+            "back_to_top",
+            scrolled,
+            "no visible tab strip; scrolled page up to reveal channel tabs"
         )
-        Thread.sleep(800)
-        // Only report success once Accessibility confirms the Videos tab is active.
-        return youtubeVideosTabSelected()
+        return scrolled
+    }
+
+    private fun findYouTubeTabStripNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var found: AccessibilityNodeInfo? = null
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || found != null || !node.isVisibleToUser) return
+            val id = node.viewIdResourceName.orEmpty()
+            val cls = node.className?.toString().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val isTabNode = id.contains("tabs_bar", ignoreCase = true) ||
+                cls.contains("TabLayout", ignoreCase = true) ||
+                YouTubeChannelPage.normalizeTabLabel(text) in CHANNEL_TAB_LABELS &&
+                    siblingLabels(node).any {
+                        YouTubeChannelPage.normalizeTabLabel(it) in CHANNEL_TAB_LABELS
+                    } ||
+                YouTubeChannelPage.normalizeTabLabel(desc) in CHANNEL_TAB_LABELS &&
+                    siblingLabels(node).any {
+                        YouTubeChannelPage.normalizeTabLabel(it) in CHANNEL_TAB_LABELS
+                    }
+            if (isTabNode) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0 && r.height() <= dp(180)) {
+                    found = node
+                    return
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return found
     }
 
     private fun describeYouTubeVideosTab(
@@ -3775,7 +4835,6 @@ class JulyAccessibilityService : AccessibilityService() {
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
         val container = inTabContainer ||
             cls.contains("TabLayout", ignoreCase = true) ||
-            cls.contains("HorizontalScrollView", ignoreCase = true) ||
             id.contains("tabs_bar", ignoreCase = true)
         if (YouTubeChannelPage.isExactVideosTabLabel(text) ||
             YouTubeChannelPage.isExactVideosTabLabel(desc)
@@ -3812,12 +4871,27 @@ class JulyAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Labels of siblings in the same horizontal band as [node]. A body heading
+     * sitting in a vertical list has no same-band channel siblings, while the
+     * channel tab row (Home / Videos / Shorts / Playlists / Posts...) does.
+     */
     private fun siblingLabels(node: AccessibilityNodeInfo): List<String> {
         val parent = node.parent ?: return emptyList()
+        val nodeRect = Rect()
+        node.getBoundsInScreen(nodeRect)
+        if (nodeRect.height() <= 0 || nodeRect.height() > dp(180)) return emptyList()
         val labels = mutableListOf<String>()
         val count = minOf(parent.childCount, 16)
         for (i in 0 until count) {
             val sib = parent.getChild(i) ?: continue
+            if (sib === node || !sib.isVisibleToUser) continue
+            val r = Rect()
+            sib.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.height() <= 0 || r.height() > dp(180)) continue
+            val sameBand = kotlin.math.abs(r.centerY() - nodeRect.centerY()) <=
+                maxOf(dp(24), minOf(nodeRect.height(), r.height()) / 2)
+            if (!sameBand) continue
             val t = sib.text?.toString()?.trim().orEmpty()
             val d = sib.contentDescription?.toString()?.trim().orEmpty()
             if (t.isNotEmpty()) labels.add(t)
@@ -3881,7 +4955,7 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     private fun youtubeVideosTabSelected(root: AccessibilityNodeInfo): Boolean =
-        collectYouTubeVideosTabHits(root).any { it.candidate.selected }
+        youtubeVideosTabVerified(root)
 
     private fun findYouTubeChannelCard(channel: String): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
@@ -3941,67 +5015,294 @@ class JulyAccessibilityService : AccessibilityService() {
     private var lastYouTubeVideosTabBottom: Int = 0
 
     /**
-     * Opens the channel page via the working openYouTubeChannelBlocking path
-     * (promo dismissal -> search channel -> tap channel card -> Videos tab),
-     * waits 800 ms for the Videos list, then taps the first video card below
-     * the tab bar. Channel headers, Subscribe buttons, Shorts rows and sort
-     * chips (Latest/Popular/Oldest) are skipped.
+     * Opens the channel exactly like the working "go to channel" path, verifies
+     * the Videos tab is active, waits for the list to settle, then taps the
+     * topmost real video row below the tab bar and above the bottom nav.
      */
     fun openYouTubeChannelRecentBlocking(channel: String): Boolean {
-        // Promo dismissal, channel search/card tap and Videos tab navigation.
+        val diag = DiagnosticLogger.current
+        DiagnosticLogger.action(
+            diag,
+            "youtube_channel_command",
+            channel,
+            true,
+            "recent=true; open channel, gate Videos tab, tap latest upload"
+        )
+        // Promo dismissal, channel search/card tap and channel page arrival.
         if (!openYouTubeChannelBlocking(channel)) return false
-        // Never scroll/play the Home feed blindly: verify the Videos tab is
-        // actually active first, retrying the tab switch once if needed.
-        if (!youtubeVideosTabSelected()) {
+        // Hard gate: never scroll or tap the Home feed. Verify the Videos tab
+        // is actually active (selected real tab or Videos-only sort chips).
+        if (!youtubeVideosTabVerified(rootInActiveWindow)) {
             val switched = ensureYouTubeVideosTab()
-            val active = switched || youtubeVideosTabSelected()
+            val active = switched || youtubeVideosTabVerified(rootInActiveWindow)
             DiagnosticLogger.action(
-                DiagnosticLogger.current,
+                diag,
                 "youtube_videos_tab_check",
                 if (active) "verified_before_recent" else "not_verified_before_recent",
                 active,
                 "selectedBefore=false selectedAfter=$active " +
                     "clickResult=retry_ensure verified=$active"
             )
-            if (!active) return false
+            if (!active) {
+                lastYouTubeVideosTabBottom = 0
+                DiagnosticLogger.action(
+                    diag,
+                    "youtube_videos_gate_aborted",
+                    "channel=$channel",
+                    false,
+                    "Videos tab unconfirmed after channel open; refusing to scroll Home " +
+                        "or tap Home-feed rows"
+                )
+                return false
+            }
+        } else {
+            DiagnosticLogger.action(
+                diag,
+                "youtube_videos_tab_check",
+                "verified_after_channel_open",
+                true,
+                "selectedAfter=true clickResult=already_selected verified=true"
+            )
         }
+        // Let the Videos list finish laying out below the tab row.
         Thread.sleep(800)
+        // Sort chip: if a visible Latest chip is not already selected, tap it.
+        val sortRoot = rootInActiveWindow
+        val sortLabels = sortRoot?.let { collectYouTubeSortLabels(it) } ?: emptyList()
+        var latestNode = sortRoot?.let { findYouTubeLatestSortNode(it) }
+        var latestSelected = latestNode?.let {
+            isNodeSelectionActive(it) || hasSelectedTabAncestor(it)
+        } ?: false
+        var sortTapped = false
+        var sortVia = "none"
+        if (latestNode != null &&
+            YouTubeChannelPage.shouldTapLatestSort(sortLabels, latestSelected)
+        ) {
+            val r = Rect()
+            latestNode.getBoundsInScreen(r)
+            val target = nearestClickable(latestNode)
+            val clicked = runCatching {
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            if (clicked) {
+                sortTapped = true
+                sortVia = "action_click"
+            } else if (r.width() > 0 && r.height() > 0 &&
+                gestureAt(r.centerX().toFloat(), r.centerY().toFloat())
+            ) {
+                sortTapped = true
+                sortVia = "dispatch_gesture"
+            }
+            Thread.sleep(650)
+            val freshRoot = rootInActiveWindow
+            latestNode = freshRoot?.let { findYouTubeLatestSortNode(it) }
+            latestSelected = latestNode?.let {
+                isNodeSelectionActive(it) || hasSelectedTabAncestor(it)
+            } ?: false
+            if (!latestSelected && r.width() > 0 && r.height() > 0 &&
+                sortVia != "dispatch_gesture" &&
+                gestureAt(r.centerX().toFloat(), r.centerY().toFloat())
+            ) {
+                sortTapped = true
+                sortVia += "+dispatch_gesture"
+                Thread.sleep(550)
+                latestNode = rootInActiveWindow?.let { findYouTubeLatestSortNode(it) }
+                latestSelected = latestNode?.let {
+                    isNodeSelectionActive(it) || hasSelectedTabAncestor(it)
+                } ?: false
+            }
+        }
+        DiagnosticLogger.action(
+            diag,
+            "youtube_recent_sort_check",
+            "Latest",
+            !sortLabels.any { YouTubeChannelPage.isLatestSortChip(it) } || latestSelected,
+            "labels=$sortLabels latestFound=${latestNode != null} " +
+                "selectedBefore=${!YouTubeChannelPage.shouldTapLatestSort(sortLabels, latestSelected)} " +
+                "tapped=$sortTapped via=$sortVia selectedAfter=$latestSelected"
+        )
+        val beforeSignature = youtubeScreenSignature()
         var row = firstYouTubeVideoRow()
         var attempts = 0
-        while (row == null && attempts < 3) {
-            Thread.sleep(300)
+        while (row == null && attempts < 4) {
+            Thread.sleep(400)
             row = firstYouTubeVideoRow()
             attempts++
         }
         if (row == null) {
-            val jev = JevBoxLocator.locateIfPresent(
-                this,
-                "topmost video upload card in the YouTube Videos tab"
+            // At most one small nudge scroll to bring a row inside the
+            // Videos list band; never repeatedly scroll the feed.
+            val dm = resources.displayMetrics
+            val path = Path().apply {
+                moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.68f)
+                lineTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.56f)
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0, 180)
+            val nudged = runCatching {
+                dispatch(GestureDescription.Builder().addStroke(stroke).build())
+            }.getOrDefault(false)
+            if (nudged) {
+                Thread.sleep(700)
+                row = firstYouTubeVideoRow()
+            }
+            DiagnosticLogger.action(
+                diag,
+                "youtube_recent_sort_check",
+                "row_nudge",
+                row != null,
+                "one small nudge after gate passed; nudged=$nudged rowFound=${row != null}"
             )
-            if (!jev) return false
-            Thread.sleep(1600)
-            return youtubePlaybackStarted()
+        }
+        if (row == null) {
+            DiagnosticLogger.action(
+                diag,
+                "youtube_recent_video_tap",
+                "no_video_row",
+                false,
+                "bounds=[] text='' desc='' clickResult=none verified=false"
+            )
+            return false
         }
         val bounds = Rect()
         row.getBoundsInScreen(bounds)
+        val description = describeYouTubeVideoRow(row, bounds)
         if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
-        val clicked = tapNode(row) || (bounds.width() > 0 && gestureAt(
-            bounds.centerX().toFloat(), bounds.centerY().toFloat()
-        ))
-        if (!clicked) return false
-        Thread.sleep(1600)
-        return youtubePlaybackStarted()
+        var clickResult = ""
+        var verified = false
+        val target = nearestClickable(row)
+        val actionClick = runCatching {
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+        clickResult = if (actionClick) "action_click" else "action_click_failed"
+        if (actionClick) {
+            verified = awaitYouTubeRecentPlayback(timeoutMs = 2_500)
+        }
+        if (!verified) {
+            // ACTION_CLICK did not navigate/play: tap the row center instead.
+            val gestureTap = bounds.width() > 0 && bounds.height() > 0 &&
+                gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+            clickResult += if (gestureTap) "+gesture_tap" else "+gesture_tap_failed"
+            verified = awaitYouTubeRecentPlayback(timeoutMs = 3_500)
+        }
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "youtube_recent_video_tap",
+            description,
+            verified,
+            "clickResult=$clickResult verified=$verified " +
+                "beforeSignature='${beforeSignature.take(90)}' " +
+                "afterSignature='${youtubeScreenSignature().take(90)}'"
+        )
+        return verified
+    }
+
+    private fun describeYouTubeVideoRow(row: AccessibilityNodeInfo, bounds: Rect): String {
+        val text = row.text?.toString()?.trim().orEmpty().replace('\n', ' ')
+        val desc = row.contentDescription?.toString()?.trim().orEmpty().replace('\n', ' ')
+        return "bounds=[${bounds.left},${bounds.top}][${bounds.right},${bounds.bottom}] " +
+            "text='${text.take(160)}' desc='${desc.take(160)}'"
+    }
+
+    /** Visible text/description signature used to detect the watch page change. */
+    private fun youtubeScreenSignature(): String {
+        val root = rootInActiveWindow ?: return ""
+        val texts = mutableListOf<String>()
+        collectTexts(root, texts, 40)
+        return texts.joinToString("|")
+    }
+
+    /**
+     * Verifies the tap really navigated to YouTube's player (or the channel tab
+     * row went away and playback controls/audio became active), so a still-live
+     * inline preview on the Videos tab is not mistaken for success.
+     */
+    private fun awaitYouTubeRecentPlayback(
+        timeoutMs: Long = 3_000
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                if (youtubeWatchScreenVisible(root)) return true
+                val tabsActive = youtubeVideosTabSelected(root)
+                val audioActive = getSystemService(AudioManager::class.java)
+                    ?.isMusicActive == true
+                if (!tabsActive &&
+                    (audioActive || hasYouTubePlayerControl(root, 0))
+                ) {
+                    return true
+                }
+            }
+            if (System.currentTimeMillis() >= deadline) return false
+            Thread.sleep(300)
+        }
+    }
+
+    private fun youtubeWatchScreenVisible(root: AccessibilityNodeInfo, depth: Int = 0): Boolean {
+        if (depth > 24) return false
+        val id = root.viewIdResourceName.orEmpty()
+        val desc = root.contentDescription?.toString()?.trim().orEmpty()
+        if (id.contains("watch_player") ||
+            id.contains("player_control_play_pause_replay_button") ||
+            desc.equals("Video player", ignoreCase = true) ||
+            desc.equals("Minimise", ignoreCase = true) ||
+            desc.equals("Minimize", ignoreCase = true)
+        ) {
+            return true
+        }
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            if (youtubeWatchScreenVisible(child, depth + 1)) return true
+        }
+        return false
     }
 
     private fun firstYouTubeVideoRow(): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
         val height = resources.displayMetrics.heightPixels
-        val baseMinTop = (height * 0.30f).toInt()
-        // Never pick the tab bar itself (or the channel header above it).
-        val minTop = maxOf(baseMinTop, lastYouTubeVideosTabBottom + dp(4))
+        // Start directly below the active Videos tab bar (not at a hard 30%
+        // screen fraction, which skipped the top video on the log's tree).
+        val tabBottom = lastYouTubeVideosTabBottom.takeIf { it > 0 }
+            ?: currentYouTubeVideosTabBottom(root)
+            ?: (height * 0.15f).toInt()
+        val minTop = tabBottom + dp(2)
+        // Never cross into the bottom navigation bar.
+        val bottomNavTop = youtubeBottomNavigationTop(root)
+        val maxBottom = minOf(height, bottomNavTop)
+        if (maxBottom <= minTop) return null
         val found = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
-        collectYouTubeVideoRows(root, found, 0, minTop, height)
+        collectYouTubeVideoRows(root, found, 0, minTop, maxBottom)
         return found.minByOrNull { it.second }?.first
+    }
+
+    private fun currentYouTubeVideosTabBottom(root: AccessibilityNodeInfo): Int? {
+        val hits = collectYouTubeVideosTabHits(root)
+        val chosen = YouTubeChannelPage.pickVideosTab(
+            hits.map { it.candidate },
+            findYouTubeSubscribeBottom(root)
+        )
+        return hits.firstOrNull { it.candidate == chosen }?.candidate?.bottom
+    }
+
+    private fun youtubeBottomNavigationTop(root: AccessibilityNodeInfo): Int {
+        val height = resources.displayMetrics.heightPixels
+        var best = height
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || !node.isVisibleToUser) return
+            val label = (node.contentDescription ?: node.text)?.toString()
+                ?.trim()?.lowercase(Locale.US).orEmpty()
+            if (label in youtubeBottomNavLabels) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.top > height * 0.72f && r.top < best) best = r.top
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+        scan(root, 0)
+        return if (best < height) best else (height * 0.94f).toInt()
     }
 
     private fun collectYouTubeVideoRows(
@@ -4015,16 +5316,22 @@ class JulyAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
         val maxHeight = (maxBottom * 0.45f).toInt()
+        val insideVideosList = YouTubeChannelPage.isVideosListRow(
+            bounds.top,
+            bounds.bottom,
+            minTop,
+            maxBottom
+        )
         val candidatesRow = node.isClickable && bounds.width() > 0 &&
             bounds.height() >= dp(56) && bounds.height() <= maxHeight &&
-            bounds.centerY() >= minTop && bounds.centerY() <= maxBottom
+            insideVideosList
         if (candidatesRow && youtubeRowHasMetadata(node) &&
             !youtubeRowIsAd(node) && !youtubeRowIsShorts(node)
         ) {
             val texts = youtubeRowTexts(node)
             val skipRow = texts.any { t ->
-                t == "latest" || t == "popular" || t == "oldest" ||
-                    t == "recently uploaded" || t.endsWith(" latest") ||
+                YouTubeChannelPage.isVideosSortChip(t) ||
+                    t.endsWith(" latest") ||
                     t == "sort by" || t.startsWith("sort ") ||
                     t == "subscribe" || t == "subscribed" ||
                     t.startsWith("subscribe") || t.startsWith("subscribed") ||
@@ -4032,7 +5339,7 @@ class JulyAccessibilityService : AccessibilityService() {
                     t == "playlists" || t == "channel" ||
                     t.startsWith("channel ")
             }
-            if (!skipRow) out.add(node to bounds.centerY())
+            if (!skipRow) out.add(node to bounds.top)
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -4040,15 +5347,231 @@ class JulyAccessibilityService : AccessibilityService() {
         }
     }
 
+    private val youtubeBottomNavLabels = setOf(
+        "home", "shorts", "create", "you", "subscriptions", "library"
+    )
+
     // ------------------------------------------------------------------ Maps
 
-    enum class MapsStep { READY, LOCATION_OFF, NEED_START, FAILED }
+    enum class MapsStep { READY, LOCATION_OFF, NEED_START, LOCATION_TIMEOUT, FAILED }
 
     /**
-     * Opens directions for [destination] from the current Maps screen. Returns
-     * LOCATION_OFF / NEED_START instead of pretending navigation started.
+     * True while Location permission is granted and a provider is on. Used
+     * only for diagnostics; the actual fix wait also polls last-known fixes.
      */
-    fun mapsDirectionsBlocking(destination: String): MapsStep {
+    private fun hasLocationPermission(): Boolean =
+        checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** True when the system Location master toggle is on (no permission needed). */
+    fun deviceLocationEnabled(): Boolean {
+        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { manager.isLocationEnabled }.getOrDefault(false)
+        } else {
+            runCatching {
+                manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ||
+                    manager.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Checks the real system Location state: runtime permission plus the
+     * master Location toggle (LocationManager.isLocationEnabled on API 28+,
+     * provider fallback on older releases). Logs maps_location_state.
+     */
+    fun locationStatus(): MapsAssistant.LocationStatus {
+        val permission = hasLocationPermission()
+        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val enabled = if (manager == null) false else deviceLocationEnabled()
+        val providers = if (manager == null) emptyList() else listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        ).filter { p -> runCatching { manager.isProviderEnabled(p) }.getOrDefault(false) }
+        val status = MapsAssistant.locationStatus(permission, enabled)
+        DiagnosticLogger.action(
+            DiagnosticLogger.current,
+            "maps_location_state",
+            status.name.lowercase(Locale.US),
+            status == MapsAssistant.LocationStatus.ON,
+            "permission=$permission enabled=$enabled " +
+                "providers=${providers.joinToString(",").ifEmpty { "none" }} " +
+                "source=LocationManager api=${Build.VERSION.SDK_INT}"
+        )
+        return status
+    }
+
+    private fun formatCurrentLocation(location: Location): String {
+        val lat = String.format(Locale.US, "%.6f", location.latitude)
+        val lon = String.format(Locale.US, "%.6f", location.longitude)
+        return "$lat,$lon"
+    }
+
+    /**
+     * Waits up to [timeoutMs] (5 seconds by default) for a GPS/network fix.
+     * Uses the freshest last-known fix first, then listens for live updates
+     * with progressive retries. Logs maps_gps_wait, maps_default_origin and
+     * maps_gps_timeout. Returns "lat,lng" or null on timeout/permission denial.
+     */
+    fun currentLocationBlocking(timeoutMs: Long = MapsAssistant.GPS_TIMEOUT_MS): String? {
+        val diag = DiagnosticLogger.current
+        val started = SystemClock.elapsedRealtime()
+        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val status = locationStatus()
+        if (manager == null || status != MapsAssistant.LocationStatus.ON) {
+            DiagnosticLogger.action(
+                diag,
+                "maps_gps_wait",
+                "current location",
+                false,
+                "location status=${status.name.lowercase(Locale.US)} " +
+                    "manager=${manager != null}"
+            )
+            DiagnosticLogger.action(
+                diag,
+                "maps_gps_timeout",
+                "current location",
+                false,
+                "location unavailable: status=${status.name.lowercase(Locale.US)}"
+            )
+            return null
+        }
+        val providers = (
+            listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ) + runCatching { manager.getProviders(true).toList() }.getOrDefault(emptyList())
+            ).distinct().filter { p ->
+            runCatching { manager.isProviderEnabled(p) }.getOrDefault(false)
+        }
+        fun lastKnown(): Location? = providers.mapNotNull { p ->
+            runCatching { manager.getLastKnownLocation(p) }.getOrNull()
+        }.maxByOrNull { it.time }
+
+        var best: Location? = lastKnown()
+        if (best != null) {
+            val formatted = formatCurrentLocation(best!!)
+            val elapsed = SystemClock.elapsedRealtime() - started
+            DiagnosticLogger.action(
+                diag,
+                "maps_gps_wait",
+                "current location",
+                true,
+                "last known fix elapsed=${elapsed}ms"
+            )
+            DiagnosticLogger.action(
+                diag,
+                "maps_default_origin",
+                formatted,
+                true,
+                "origin missing; using last known current location"
+            )
+            return formatted
+        }
+
+        val latch = CountDownLatch(1)
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                if (best == null || location.time >= (best?.time ?: 0L)) {
+                    best = location
+                    latch.countDown()
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+            override fun onProviderEnabled(provider: String) {}
+
+            override fun onProviderDisabled(provider: String) {}
+        }
+        var registered = 0
+        for (provider in providers) {
+            runCatching {
+                manager.requestLocationUpdates(
+                    provider, 0L, 0f, listener, Looper.getMainLooper()
+                )
+                registered++
+            }
+        }
+        var attempts = 0
+        try {
+            while (best == null) {
+                val elapsed = SystemClock.elapsedRealtime() - started
+                if (MapsAssistant.gpsTimedOut(elapsed, timeoutMs)) break
+                val remaining = (timeoutMs - elapsed).coerceAtLeast(1L)
+                val wait = minOf(MapsAssistant.gpsRetryDelayMs(attempts), remaining)
+                val gotUpdate = latch.await(wait, TimeUnit.MILLISECONDS)
+                if (gotUpdate && best != null) break
+                lastKnown()?.let { fix ->
+                    if (best == null) {
+                        best = fix
+                        latch.countDown()
+                    }
+                }
+                attempts++
+            }
+        } finally {
+            runCatching { manager.removeUpdates(listener) }
+        }
+        val elapsed = SystemClock.elapsedRealtime() - started
+        val fix = best
+        if (fix != null) {
+            val formatted = formatCurrentLocation(fix)
+            DiagnosticLogger.action(
+                diag,
+                "maps_gps_wait",
+                "current location",
+                true,
+                "elapsed=${elapsed}ms attempts=$attempts providers=$registered"
+            )
+            DiagnosticLogger.action(
+                diag,
+                "maps_default_origin",
+                formatted,
+                true,
+                "origin missing; using live current location"
+            )
+            return formatted
+        }
+        DiagnosticLogger.action(
+            diag,
+            "maps_gps_wait",
+            "current location",
+            false,
+            "elapsed=${elapsed}ms attempts=$attempts providers=$registered"
+        )
+        DiagnosticLogger.action(
+            diag,
+            "maps_gps_timeout",
+            "current location",
+            false,
+            "no GPS/network fix within ${timeoutMs}ms"
+        )
+        return null
+    }
+
+    /**
+     * Opens directions for [destination] from the current Maps screen. A
+     * missing origin defaults to the phone's current location (waits up to
+     * 5 seconds for GPS). Returns LOCATION_TIMEOUT/LOCATION_OFF/NEED_START
+     * instead of pretending navigation started.
+     */
+    fun mapsDirectionsBlocking(destination: String, origin: String? = null): MapsStep {
+        val startPoint = if (MapsAssistant.needsCurrentLocation(origin)) {
+            if (locationStatus() != MapsAssistant.LocationStatus.ON) {
+                return MapsStep.LOCATION_OFF
+            }
+            currentLocationBlocking() ?: return MapsStep.LOCATION_TIMEOUT
+        } else {
+            origin!!.trim()
+        }
         Thread.sleep(1400)
         if (MapsAssistant.isLocationOff(screenTexts())) return MapsStep.LOCATION_OFF
         var tapped = tapMapsDirections()
@@ -4064,7 +5587,16 @@ class JulyAccessibilityService : AccessibilityService() {
         Thread.sleep(1400)
         val texts = screenTexts()
         if (MapsAssistant.isLocationOff(texts)) return MapsStep.LOCATION_OFF
-        if (mapsStartFieldEmpty()) return MapsStep.NEED_START
+        if (mapsStartFieldEmpty()) {
+            // Missing origin defaults to current location (or the user's
+            // explicit origin); fill it instead of asking for a start point.
+            val filled = mapsFillStartAndDirectionsBlocking(startPoint)
+            return when (filled) {
+                MapsStep.READY -> MapsStep.READY
+                MapsStep.LOCATION_OFF -> MapsStep.LOCATION_OFF
+                else -> if (mapsStartFieldEmpty()) MapsStep.NEED_START else MapsStep.FAILED
+            }
+        }
         return MapsStep.READY
     }
 
@@ -7776,6 +9308,17 @@ class JulyAccessibilityService : AccessibilityService() {
             .sortedBy { it.second }
         val target = rows.getOrNull(n - 1)?.first ?: return false
         val text = target.text?.toString() ?: ""
+        val currentPkg = root.packageName?.toString()
+        if (ActionPolicy.isHardBlockedClick(currentPkg, text)) {
+            DiagnosticLogger.action(
+                DiagnosticLogger.current,
+                "hard_click_guard",
+                text,
+                false,
+                "clickNthResult hard-blocked pkg=${currentPkg ?: "unknown"}"
+            )
+            return false
+        }
         if (!allowRisky && ActionPolicy.isBlockedClickTarget(text)) return false
         if (browser || isWebViewNode(target)) {
             val gestureTarget = nearestClickable(target)

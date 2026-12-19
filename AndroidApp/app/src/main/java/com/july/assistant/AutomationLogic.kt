@@ -1670,12 +1670,22 @@ object YouTubeChannelCommand {
         RegexOption.IGNORE_CASE
     )
 
-    /** "go to <channel> on youtube and play the latest/recent/newest video". */
+    /**
+     * "go to <channel> and play the latest/recent/newest video [from X]",
+     * with or without "on/in YouTube".
+     */
     private val CHANNEL_THEN_RECENT = Regex(
         "^(?:please\\s+)?(?:open|go\\s+to|show(?:\\s+me)?|take\\s+me\\s+to)\\s+(.+?)" +
-            "(?:\\s+channel)?\\s+(?:in|on)\\s+youtube\\s+(?:and\\s+then\\s+|and\\s+)?" +
-            "(?:play|watch|open|start)\\s+(?:the\\s+)?(?:most\\s+)?" +
-            "(?:recent|latest|newest|last|new)\\s+video(?:\\s+(?:on|in)\\s+youtube)?\\s*[.!]?$",
+            "(?:\\s+channel)?(?:\\s+(?:in|on)\\s+youtube)?" +
+            "\\s+and(?:\\s+then)?\\s+(?:play|watch|open|start)\\s+(?:the\\s+)?(?:most\\s+)?" +
+            "(?:recent|latest|newest|last|new)\\s+video" +
+            "(?:\\s+(?:from|of|on|in|by)\\s+(.+?))?\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "go to <channel> channel" without naming YouTube. */
+    private val CHANNEL_SUFFIX_REQUEST = Regex(
+        "^(?:please\\s+)?(?:open|go\\s+to|show(?:\\s+me)?|take\\s+me\\s+to)\\s+(.+?)\\s+channel\\s*[.!]?$",
         RegexOption.IGNORE_CASE
     )
 
@@ -1699,7 +1709,7 @@ object YouTubeChannelCommand {
         if (Regex("^\\s*(?:play|watch)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
             return null
         }
-        val match = REQUEST.find(text) ?: return null
+        val match = REQUEST.find(text) ?: CHANNEL_SUFFIX_REQUEST.find(text) ?: return null
         val channel = match.groupValues[1]
             .trim()
             .replace(Regex("^(?:the|my)\\s+", RegexOption.IGNORE_CASE), "")
@@ -1741,7 +1751,9 @@ object AiAppCommand {
         val appName: String,
         val query: String,
         val newChat: Boolean = false,
-        val readAnswer: Boolean = false
+        val readAnswer: Boolean = false,
+        /** Bare "open a new chat and search X": resolve the active AI app. */
+        val foregroundAi: Boolean = false
     )
 
     private val APPS = mapOf(
@@ -1774,6 +1786,66 @@ object AiAppCommand {
         RegexOption.IGNORE_CASE
     )
     private val NEW_CHAT = Regex("\\b(?:new|fresh|another)\\s+chat\\b", RegexOption.IGNORE_CASE)
+
+    // ChatGPT-only new-chat phrasings that put "new chat" before the app:
+    // "open new chat in chatgpt and find X", "start a new chat in chatgpt
+    // and ask X", "new chat in chatgpt X". Gemini/Claude parsing is untouched.
+    private const val CHATGPT_APP = "(?:chatgpt|chat\\s*gpt|gpt)"
+    private const val NEW_CHAT_WORD = "(?:new|fresh|another)"
+    private val CHATGPT_NEW_CHAT_VERB = Regex(
+        "^(?:please\\s+)?(?:open|start|begin|create|make|launch)\\s+" +
+            "(?:a\\s+|the\\s+)?$NEW_CHAT_WORD\\s+chat\\s+" +
+            "(?:(?:in|on|with|inside)\\s+)?$CHATGPT_APP" +
+            "\\s+(?:and\\s+)?(?:$ASK\\s+)?(?:for\\s+|about\\s+)?(.+?)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val CHATGPT_NEW_CHAT_BARE = Regex(
+        "^(?:please\\s+)?(?:a\\s+)?$NEW_CHAT_WORD\\s+chat\\s+" +
+            "(?:in|on|with|inside)\\s+$CHATGPT_APP" +
+            "\\s+(?:and\\s+)?(?:$ASK\\s+)?(?:for\\s+|about\\s+)?(.+?)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val CHATGPT_OPEN_AND_NEW_CHAT = Regex(
+        "^(?:please\\s+)?(?:open|launch|start|go\\s+to)\\s+$CHATGPT_APP\\s+(?:and\\s+)?" +
+            "(?:start|open|create|begin)\\s+(?:a\\s+|the\\s+)?$NEW_CHAT_WORD\\s+chat" +
+            "\\s*(?:and\\s+)?(?:$ASK\\s+)?(?:for\\s+|about\\s+)?(.+?)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Gemini new-chat phrasings. ChatGPT/Claude parsing above/below stays intact.
+    private const val GEMINI_APP_WORD = "(?:gemini|google\\s+bard|bard)"
+    private const val NEW_CHAT_ASK =
+        "(?:search|find|ask|explain|tell\\s+me|look\\s+up|lookup)"
+    private val GEMINI_NEW_CHAT_VERB = Regex(
+        "^(?:please\\s+)?(?:open|start|begin|create|make|launch)\\s+" +
+            "(?:a\\s+|the\\s+)?$NEW_CHAT_WORD\\s+chat\\s+" +
+            "(?:(?:in|on|with|inside)\\s+)?$GEMINI_APP_WORD\\s+(?:and\\s+)?$NEW_CHAT_ASK\\s+" +
+            "(?:for\\s+|about\\s+)?(.+?)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val GEMINI_NEW_CHAT_BARE = Regex(
+        "^(?:please\\s+)?(?:a\\s+)?$NEW_CHAT_WORD\\s+chat\\s+" +
+            "(?:in|on|with|inside)\\s+$GEMINI_APP_WORD\\s+" +
+            "(?:(?:and\\s+)?$NEW_CHAT_ASK\\s+)?(?:for\\s+|about\\s+)?(.+?)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    // Bare "open a new chat and search X" routes to the active AI app (Gemini
+    // when none is foreground), never to Google/Chrome web search.
+    private val BARE_NEW_CHAT_VERB = Regex(
+        "^(?:please\\s+)?(?:open|start|begin|create|make|launch)\\s+" +
+            "(?:a\\s+|the\\s+)?$NEW_CHAT_WORD\\s+chat\\s+and\\s+$NEW_CHAT_ASK\\s+" +
+            "(?:for\\s+|about\\s+)?(.+?)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Whether an AI request must start a new chat. An explicit new_chat flag
+     * wins; otherwise only an explicit "new/fresh/another chat" phrase in the
+     * query turns it on. The default is to continue the active chat.
+     */
+    fun newChatRequested(explicit: Boolean, query: String?): Boolean =
+        explicit || (!query.isNullOrBlank() && NEW_CHAT.containsMatchIn(query))
+
     private val LEADING_FOR = Regex("^for\\s+", RegexOption.IGNORE_CASE)
     private val READ_ALOUD = Regex(
         "\\b(?:read\\s+(?:it|this|that|the\\s+answer|the\\s+response)|" +
@@ -1796,6 +1868,32 @@ object AiAppCommand {
         if (text.isEmpty()) return null
         val newChat = NEW_CHAT.containsMatchIn(text)
         val readAnswer = READ_ALOUD.containsMatchIn(text)
+        (CHATGPT_NEW_CHAT_VERB.find(text)
+            ?: CHATGPT_NEW_CHAT_BARE.find(text)
+            ?: CHATGPT_OPEN_AND_NEW_CHAT.find(text))?.let { match ->
+            val query = cleanQuery(match.groupValues[1], newChat = true)
+            if (query.isNotBlank()) {
+                return Request("ChatGPT", query, newChat = true, readAnswer = readAnswer)
+            }
+        }
+        (GEMINI_NEW_CHAT_VERB.find(text) ?: GEMINI_NEW_CHAT_BARE.find(text))?.let { match ->
+            val query = cleanQuery(match.groupValues[1], newChat = true)
+            if (query.isNotBlank()) {
+                return Request("Gemini", query, newChat = true, readAnswer = readAnswer)
+            }
+        }
+        BARE_NEW_CHAT_VERB.find(text)?.let { match ->
+            val query = cleanQuery(match.groupValues[1], newChat = true)
+            if (query.isNotBlank()) {
+                return Request(
+                    "Gemini",
+                    query,
+                    newChat = true,
+                    readAnswer = readAnswer,
+                    foregroundAi = true
+                )
+            }
+        }
         OPEN_ASK.find(text)?.let { match ->
             val app = appName(match.groupValues[1])
             val query = cleanQuery(match.groupValues[2], newChat)

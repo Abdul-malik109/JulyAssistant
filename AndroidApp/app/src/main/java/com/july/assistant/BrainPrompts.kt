@@ -179,7 +179,24 @@ object BrainPrompts {
               Photos priority through open_app; "open Google Photos" opens Photos directly.
             - To search inside an app (for example "open Instagram and search for
               wallpapers"), call search_in_app with that app and query instead of
-              stopping after open_app.
+              stopping after open_app. Search inside Instagram/Facebook for a query ->
+              search_in_app; "open Instagram messages", "open Facebook DMs", "open chats"
+              -> open_social_messages(app_name, optional query), never send_message.
+            - Facebook/Instagram support open, in-app search and opening messages/chats/DMs.
+              Chrome/Google support in-app search and tab actions via browser_tab(action=
+              "new"|"switch"|"next"|"previous"|"close", app_name="Chrome"|"Google", optional
+              target/index). NEVER clear browsing history, cache, cookies or site data;
+              refuse destructive browser actions.
+            - Play Store is SEARCH-ONLY: open_app("Play Store") or search_in_app("Play Store",
+              query). NEVER tap Install, Update, Buy or Purchase; refuse spoken install,
+              update or buy requests. Swiggy/Zomato are SEARCH-ONLY: search_in_app for food
+              queries, NEVER add to cart, checkout, pay or place an order; refuse those.
+            - For ChatGPT/Gemini/Claude, search_in_app app_name/query; new_chat=true only
+              when asked to start a new/fresh/another chat (default false continues the
+              active chat); read_answer=true only when explicitly asked to read the answer.
+            - Maps "navigate to X" needs no origin: omit origin (or "current location") and
+              July uses GPS up to 5 seconds; if GPS times out July aborts cleanly and must
+              never claim navigation started. Provide origin only when the user names one.
             - send_message sends to WhatsApp, SMS, Instagram, Telegram or any app.
               Prefer it over send_whatsapp_message / send_sms for new conversations.
             - call_contact dials by name or number.

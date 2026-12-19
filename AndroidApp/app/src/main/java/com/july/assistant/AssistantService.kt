@@ -107,7 +107,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var pendingContact: PendingContact? = null
     private var pendingWhatsAppChoice: PendingWhatsAppChoice? = null
     private var pendingDial: PendingDial? = null
-    private var pendingMaps: PendingMaps? = null
+    private var pendingMaps: MapsAssistant.PendingNavigation? = null
     private var pendingAiQuery: PendingAiQuery? = null
     private var pendingSim: PendingSimChoice? = null
     private var pendingGmailCompose: PendingGmailCompose? = null
@@ -122,7 +122,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     private val UI_TREE_TOOLS = setOf(
         "open_app", "click_text", "type_text", "open_url", "fill_form", "submit_form",
-        "search_in_app", "youtube_search", "web_search", "open_search_result",
+        "search_in_app", "open_social_messages", "browser_tab",
+        "youtube_search", "web_search", "open_search_result",
         "switch_google_account", "drive_search_and_share", "share_local_file",
         "wifi_control", "hotspot_control", "brightness_control", "audio_control",
         "open_qr_scanner", "quick_tile_control", "control_voice_recorder",
@@ -210,16 +211,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val matches: List<ContactsHelper.Match>,
         val action: String,
         val spoken: String
-    )
-
-    /**
-     * A Maps request that could not continue: either Location is off or the
-     * start point is empty. The next sentence is the start point, or "done"/"on"
-     * confirms Location was enabled.
-     */
-    private data class PendingMaps(
-        val destination: String,
-        val waitingForStart: Boolean
     )
 
     /** An AI app question waiting for "this conversation" or "new chat". */
@@ -1830,6 +1821,28 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         queuedSteps.clear()
         lastContactName = null
 
+        // Batch 3 hard spoken refusals (Play Store install/update/buy, food
+        // cart/checkout/pay/order, browser clear history/cache/data). Only
+        // evaluated once July is addressed so wake-word gating is preserved.
+        val addressed = !settings.wakeWordRequired || isAwake ||
+            isPushToTalkBypass() || isCallListeningWindow() ||
+            wakePattern().containsMatchIn(text)
+        if (addressed) {
+            BlockedRequests.check(text)?.let { blocked ->
+                AuditLog.add("blocked", "${blocked.kind}: $text")
+                DiagnosticLogger.action(
+                    diag,
+                    "blocked_request",
+                    blocked.kind,
+                    true,
+                    "refused spoken request: ${text.take(120)}"
+                )
+                DiagnosticLogger.outcome(diag, "BLOCKED", blocked.kind)
+                speak(blocked.speech, force = true) { afterCommand() }
+                return
+            }
+        }
+
         // A resolved outgoing call waiting for "yes" / "call" / "confirm".
         val dial = pendingDial
         if (dial != null) {
@@ -2043,6 +2056,21 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun processVoiceCommand(text: String) {
         updateStatus("Thinking…")
         setActivity("thinking")
+        // Batch 3 hard refusals: Play Store install/update/buy, food cart/
+        // checkout/pay/order, and browser destructive data clearing are
+        // refused aloud before any model or accessibility action can run.
+        BlockedRequests.check(text)?.let { blocked ->
+            AuditLog.add("blocked", "${blocked.kind}: $text")
+            DiagnosticLogger.action(
+                diag,
+                "blocked_request",
+                blocked.kind,
+                true,
+                "refused spoken request: ${text.take(120)}"
+            )
+            speak(blocked.speech, force = true) { afterCommand() }
+            return
+        }
         DeviceContext.refresh(this)
         // The last-action hint is only useful for the next minute.
         if (lastExecutedAt > 0L && System.currentTimeMillis() - lastExecutedAt > 60_000L) {
@@ -2064,6 +2092,22 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 first?.optJSONObject("arguments")
             )
             handleResponse(call)
+            return
+        }
+        // Batch 3 local route (social, browser tabs/search, Play Store/food
+        // search-only, Maps origin). Checked before generic app launching so
+        // "open Instagram messages" routes to open_social_messages.
+        Batch3CommandRouter.route(text)?.let { quick ->
+            BrainState.lastProvider.value = "Local command"
+            BrainState.lastModelId.value = "no model"
+            AuditLog.add("ai", "batch3 local: ${quick.toString().take(200)}")
+            val call = quick.optJSONArray("function_calls")?.optJSONObject(0)
+            DiagnosticLogger.routeLocal(
+                diag,
+                call?.optString("name").orEmpty(),
+                call?.optJSONObject("arguments")
+            )
+            handleResponse(quick.toString())
             return
         }
         // Alarms and timers have a fixed grammar; do the clock arithmetic here
@@ -2515,8 +2559,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     "I need SMS permission to read messages. Open July and allow it."
                 )
             }
-            "create_calendar_event", "navigate_to", "system_control", "calendar_action" ->
-                Decision(Risk.AUTO, "")
+            "create_calendar_event", "navigate_to", "system_control", "calendar_action",
+            "search_in_app", "open_social_messages" -> Decision(Risk.AUTO, "")
+            "browser_tab" -> {
+                val action = clean(args.optString("action")).lowercase(Locale.US)
+                if (action in setOf("new", "switch", "next", "previous", "close")) {
+                    Decision(Risk.AUTO, "")
+                } else {
+                    Decision(Risk.BLOCK, "That browser tab action is not supported.")
+                }
+            }
             else -> Decision(spec.baseRisk, "")
         }
         if (decision.risk.ordinal < spec.baseRisk.ordinal &&
@@ -2698,6 +2750,24 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 }
                 "search_in_app" ->
                     "search ${clean(args.optString("app_name"))} for ${clean(args.optString("query"))}"
+                "open_social_messages" -> {
+                    val app = clean(args.optString("app_name"))
+                    val query = clean(args.optString("query"))
+                    if (query.isBlank()) "open $app messages"
+                    else "open $app messages for $query"
+                }
+                "browser_tab" -> {
+                    val action = clean(args.optString("action"))
+                    val target = clean(args.optString("target"))
+                    when {
+                        target.isNotBlank() && action == "switch" -> "switch to the $target tab"
+                        action == "new" -> "open a new browser tab"
+                        action == "close" -> "close the current browser tab"
+                        action == "next" -> "switch to the next browser tab"
+                        action == "previous" -> "switch to the previous browser tab"
+                        else -> "switch browser tab"
+                    }
+                }
                 "clear_recent_apps" -> {
                     val apps = args.optJSONArray("app_names")
                     val list = if (apps != null) {
@@ -3377,6 +3447,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "share_local_file" -> shareLocalFile(args)
             "get_device_status" -> getDeviceStatus(args)
             "search_in_app" -> searchInApp(args)
+            "open_social_messages" -> openSocialMessages(args)
+            "browser_tab" -> browserTab(args)
             "read_screen" -> readScreen(args)
             "look_at_screen_or_camera" -> lookAt(args)
             "pick_best_on_screen" -> pickBestOnScreen(args)
@@ -3466,7 +3538,20 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     /** Opens an app, uses its search tab/box and submits [query]. */
     private suspend fun searchInApp(args: JSONObject): Boolean {
-        val spoken = clean(args.optString("app_name"))
+        val spokenArg = clean(args.optString("app_name"))
+        // Bare "open a new chat and search X" targets the active AI app,
+        // defaulting to Gemini when July or a non-AI app is foreground.
+        val spoken = if (args.optBoolean("foreground_ai", false)) {
+            when (JulyAccessibilityService.instance?.currentPackage()) {
+                "com.openai.chatgpt" -> "ChatGPT"
+                "com.anthropic.claude" -> "Claude"
+                "com.perplexity.ai" -> "Perplexity"
+                "com.microsoft.copilot" -> "Copilot"
+                else -> "Gemini"
+            }
+        } else {
+            spokenArg
+        }
         var query = clean(args.optString("query"))
         if (spoken.isEmpty() || query.isEmpty()) return false
         val resolved = resolveApp(spoken) ?: run {
@@ -3475,16 +3560,37 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         val (pkg, label) = resolved
         val isAi = pkg in AI_APP_PACKAGES
+        if (PlayStoreAssistant.isPlayStorePackage(pkg) && PlayStoreAssistant.isForbiddenRequest(query)) {
+            DiagnosticLogger.action(
+                diag, "play_store_guard", query, false, "search-only refusal in search_in_app"
+            )
+            speak(PlayStoreAssistant.refusalSpeech(), force = true)
+            return false
+        }
+        if (FoodOrderingAssistant.isFoodPackage(pkg) && FoodOrderingAssistant.isForbiddenRequest(query)) {
+            DiagnosticLogger.action(
+                diag, "food_guard", query, false, "search-only refusal in search_in_app"
+            )
+            speak(FoodOrderingAssistant.refusalSpeech(), force = true)
+            return false
+        }
         val readAnswer = args.optBoolean("read_answer", false)
-        var newChat = args.optBoolean("new_chat", false) ||
-            Regex("\\b(?:new|fresh|another)\\s+chat\\b", RegexOption.IGNORE_CASE)
-                .containsMatchIn(query)
+        val explicitNewChat = args.optBoolean("new_chat", false)
+        var newChat = AiAppCommand.newChatRequested(explicitNewChat, query)
         if (isAi) {
             query = query.replace(
                 Regex("\\b(?:in\\s+a\\s+|start\\s+a\\s+|open\\s+a\\s+)?(?:new|fresh|another)\\s+chat\\b",
                     RegexOption.IGNORE_CASE),
                 ""
             ).trim(' ', ',', '.')
+            DiagnosticLogger.action(
+                diag,
+                "ai_new_chat",
+                label,
+                newChat,
+                if (newChat) "requested (explicit=$explicitNewChat)"
+                else "skipped: continuing active chat"
+            )
             if (query.isEmpty()) return false
         }
         val decision = ActionPolicy.classifyOpenApp(label, pkg)
@@ -3508,11 +3614,31 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         openedThisCommand = true
         lastOpenedPkg = pkg
         if (!isAi) {
+            if (SocialAppAssistant.isSocialPackage(pkg)) {
+                DiagnosticLogger.action(diag, "social_open", label, true, "pkg=$pkg")
+            }
             val ok = withContext(Dispatchers.IO) {
                 if (!svc.waitForPackage(pkg, 10_000)) return@withContext false
                 svc.waitForScreenSettle(4_000)
-                svc.searchInAppBlocking(query)
+                when {
+                    SocialAppAssistant.isSocialPackage(pkg) ->
+                        svc.searchInSocialAppBlocking(label, query)
+                    PlayStoreAssistant.isPlayStorePackage(pkg) ->
+                        svc.searchPlayStoreBlocking(query)
+                    FoodOrderingAssistant.isFoodPackage(pkg) ->
+                        svc.searchFoodAppBlocking(label, query)
+                    BrowserAssistant.isBrowserAppPackage(pkg) ->
+                        svc.searchInBrowserAppBlocking(label, query)
+                    else -> svc.searchInAppBlocking(query)
+                }
             }
+            DiagnosticLogger.action(
+                diag,
+                "search_in_app",
+                "$label: $query",
+                ok,
+                "pkg=$pkg"
+            )
             if (ok) speak("Searching $query on $label, sir.")
             else speak("I couldn't find the search box in $label, sir.", force = true)
             return ok
@@ -3548,6 +3674,126 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 false
             }
         }
+    }
+
+    /** Opens Instagram/Facebook messages/chats/DMs or Messenger's inbox. */
+    private suspend fun openSocialMessages(args: JSONObject): Boolean {
+        val spoken = clean(args.optString("app_name"))
+        val query = clean(args.optString("query"))
+        if (spoken.isEmpty()) return false
+        val app = SocialAppAssistant.canonicalApp(spoken) ?: spoken
+        val resolved = resolveApp(app) ?: run {
+            speak("I'm afraid I couldn't find $app, sir.")
+            return false
+        }
+        val (pkg, label) = resolved
+        val decision = ActionPolicy.classifyOpenApp(label, pkg)
+        if (decision.risk == Risk.BLOCK) {
+            speak(decision.reason, force = true)
+            return false
+        }
+        val alreadyOpen = JulyAccessibilityService.instance?.currentPackage() == pkg
+        if (!alreadyOpen) {
+            if (!launchPackage(pkg)) {
+                speak("I'm afraid I couldn't open $label, sir.")
+                return false
+            }
+        }
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        svc.allowPackage(pkg)
+        openedThisCommand = true
+        lastOpenedPkg = pkg
+        DiagnosticLogger.action(
+            diag,
+            "social_open",
+            label,
+            true,
+            "messages flow pkg=$pkg query=${query.take(80)}"
+        )
+        val ok = withContext(Dispatchers.IO) {
+            if (!svc.waitForPackage(pkg, 10_000)) return@withContext false
+            svc.waitForScreenSettle(3_500)
+            svc.openSocialMessagesBlocking(label, query.ifBlank { null })
+        }
+        if (ok) {
+            if (query.isNotBlank()) speak("Searching $query in $label messages, sir.")
+            else speak("Opening $label messages, sir.")
+        } else {
+            speak("I couldn't open messages in $label, sir.", force = true)
+        }
+        return ok
+    }
+
+    /** Chrome/Google tab actions: new, switch, next, previous, close. */
+    private suspend fun browserTab(args: JSONObject): Boolean {
+        val action = clean(args.optString("action")).lowercase(Locale.US)
+        if (action !in setOf("new", "switch", "next", "previous", "close")) return false
+        val spokenApp = clean(args.optString("app_name"))
+        val target = clean(args.optString("target"))
+        val index = args.optInt("index", 0)
+        val svc = JulyAccessibilityService.instance
+        if (svc == null) {
+            speak("Please turn on the accessibility service first.")
+            return false
+        }
+        val foreground = svc.currentPackage()
+        val explicitApp = BrowserAssistant.canonicalApp(spokenApp)
+        val activeBrowser = when (foreground) {
+            BrowserAssistant.CHROME -> "Chrome"
+            BrowserAssistant.GOOGLE -> "Google"
+            else -> null
+        }
+        val appName = explicitApp ?: activeBrowser
+        if (appName == null && action != "new") {
+            speak("Please open Chrome or Google first, sir.", force = true)
+            return false
+        }
+        val wantedName = appName ?: "Chrome"
+        val wantedPkg = when (wantedName) {
+            "Chrome" -> BrowserAssistant.CHROME
+            else -> BrowserAssistant.GOOGLE
+        }
+        if (foreground != wantedPkg) {
+            if (!launchPackage(wantedPkg)) {
+                speak("I'm afraid I couldn't open $wantedName, sir.", force = true)
+                return false
+            }
+            svc.allowPackage(wantedPkg)
+            openedThisCommand = true
+            lastOpenedPkg = wantedPkg
+            withContext(Dispatchers.IO) {
+                svc.waitForPackage(wantedPkg, 10_000)
+                svc.waitForScreenSettle(3_000)
+            }
+        }
+        DiagnosticLogger.action(
+            diag,
+            "browser_tab_request",
+            listOf(wantedName, action, target, index.toString())
+                .filter { it.isNotBlank() && it != "0" }
+                .joinToString(" "),
+            true,
+            "foreground=$foreground"
+        )
+        val ok = withContext(Dispatchers.IO) {
+            svc.browserTabBlocking(action, target, index)
+        }
+        val speech = when {
+            ok && action == "new" -> "Opened a new tab, sir."
+            ok && action == "close" -> "Closed the tab, sir."
+            ok && action == "switch" && target.isNotBlank() ->
+                "Switched to the $target tab, sir."
+            ok -> "Switched tabs, sir."
+            action == "new" -> "I couldn't open a new tab, sir."
+            action == "close" -> "I couldn't close the tab, sir."
+            else -> "I couldn't switch tabs, sir."
+        }
+        speak(speech, force = !ok)
+        return ok
     }
 
     /** Neutral confirmation after submitting; Gemini uses its natural wording. */
@@ -6892,25 +7138,144 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private suspend fun navigateTo(args: JSONObject): Boolean {
         val destination = clean(args.optString("destination"))
         if (destination.isEmpty()) return false
-        val mapPkg = "com.google.android.apps.maps"
+        val origin = clean(args.optString("origin"))
         val svc = JulyAccessibilityService.instance
-        if (!openMapsSearch(destination)) {
-            speak("I'm afraid I couldn't open a maps app, sir.", force = true)
-            return false
-        }
-        svc?.allowPackage(mapPkg)
         if (svc == null) {
             speak("Please turn on the accessibility service first, sir.", force = true)
             return false
         }
+        if (MapsAssistant.needsCurrentLocation(origin)) {
+            val status = svc.locationStatus()
+            val enabled = svc.deviceLocationEnabled()
+            // Direct google.navigation launch needs only the system Location
+            // toggle; July's own runtime permission is only needed for the
+            // legacy lat/lng pre-fetch, so a missing permission must not block.
+            if (!enabled) {
+                pendingMaps = MapsAssistant.PendingNavigation(
+                    destination = destination,
+                    origin = "",
+                    waitingForStart = false
+                )
+                DiagnosticLogger.action(
+                    diag,
+                    "maps_pending_saved",
+                    destination,
+                    true,
+                    "reason=location_${status.name.lowercase(Locale.US)}; waiting for done"
+                )
+                DiagnosticLogger.action(
+                    diag,
+                    "maps_location_blocked",
+                    destination,
+                    false,
+                    "status=${status.name.lowercase(Locale.US)} enabled=false; directions not started"
+                )
+                setActivity("confirm")
+                speak(
+                    MapsAssistant.locationOffSpeech(
+                        destination,
+                        permissionDenied = status == MapsAssistant.LocationStatus.PERMISSION_DENIED
+                    ),
+                    force = true
+                )
+                return false
+            }
+            return launchCurrentLocationNavigation(svc, destination, resume = false)
+        }
+
+        val mapPkg = "com.google.android.apps.maps"
+        if (!openMapsSearch(destination)) {
+            speak("I'm afraid I couldn't open a maps app, sir.", force = true)
+            return false
+        }
+        svc.allowPackage(mapPkg)
         val step = withContext(Dispatchers.IO) {
             if (!svc.waitForPackage(mapPkg, 10_000)) {
                 return@withContext JulyAccessibilityService.MapsStep.FAILED
             }
             svc.waitForScreenSettle(2_500)
-            svc.mapsDirectionsBlocking(destination)
+            svc.mapsDirectionsBlocking(destination, origin)
         }
-        return announceMapsStep(step, destination)
+        return announceMapsStep(step, destination, origin)
+    }
+
+    /**
+     * Launches Google Maps turn-by-turn navigation directly from the current
+     * location. Maps resolves the device location itself, so July never has
+     * to pre-fetch lat/lng or wait for a 5-second GPS fix first.
+     */
+    private suspend fun launchCurrentLocationNavigation(
+        svc: JulyAccessibilityService,
+        destination: String,
+        resume: Boolean = false
+    ): Boolean {
+        val mapPkg = "com.google.android.apps.maps"
+        val installed = isPackageInstalled(mapPkg)
+        val navigationUri = MapsAssistant.navigationUri(destination)
+        var intent = Intent(Intent.ACTION_VIEW, Uri.parse(navigationUri))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (installed) intent = intent.setPackage(mapPkg)
+        val launched = runCatching { startActivity(intent); true }.getOrDefault(false)
+        DiagnosticLogger.action(
+            diag,
+            "maps_navigation_intent",
+            destination,
+            launched,
+            "uri=$navigationUri pkg=${if (installed) mapPkg else "default"} resume=$resume"
+        )
+        if (!launched) {
+            DiagnosticLogger.action(
+                diag, "maps_navigation_launched", destination, false,
+                "could not launch navigation intent"
+            )
+            speak("I'm afraid I couldn't start navigation to $destination, sir.", force = true)
+            return false
+        }
+        svc.allowPackage(mapPkg)
+        val outcome = withContext(Dispatchers.IO) {
+            if (!svc.waitForPackage(mapPkg, 10_000)) return@withContext "no_maps"
+            svc.waitForScreenSettle(2_200)
+            if (MapsAssistant.isLocationOff(svc.screenTexts())) "location_off" else "ok"
+        }
+        if (outcome == "location_off") {
+            pendingMaps = MapsAssistant.PendingNavigation(
+                destination = destination,
+                origin = "",
+                waitingForStart = false
+            )
+            DiagnosticLogger.action(
+                diag,
+                "maps_pending_saved",
+                destination,
+                true,
+                "reason=maps_location_dialog; waiting for done"
+            )
+            setActivity("confirm")
+            speak(MapsAssistant.locationOffSpeech(destination), force = true)
+            return false
+        }
+        if (outcome == "no_maps") {
+            pendingMaps = null
+            DiagnosticLogger.action(
+                diag, "maps_navigation_launched", destination, false,
+                "Maps package did not come to foreground"
+            )
+            speak(
+                "I opened Maps but couldn't start directions to $destination, sir.",
+                force = true
+            )
+            return false
+        }
+        pendingMaps = null
+        DiagnosticLogger.action(
+            diag,
+            "maps_navigation_launched",
+            destination,
+            true,
+            "uri=$navigationUri resume=$resume"
+        )
+        speak("Navigating to $destination, sir.", force = true)
+        return true
     }
 
     /** Launches Maps on a place search so Directions is a separate tap. */
@@ -6927,7 +7292,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     /** Reacts to a Maps step without ever claiming navigation when blocked. */
     private suspend fun announceMapsStep(
         step: JulyAccessibilityService.MapsStep,
-        destination: String
+        destination: String,
+        origin: String = ""
     ): Boolean = when (step) {
         JulyAccessibilityService.MapsStep.READY -> {
             pendingMaps = null
@@ -6935,19 +7301,54 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             true
         }
         JulyAccessibilityService.MapsStep.LOCATION_OFF -> {
-            pendingMaps = PendingMaps(destination, waitingForStart = false)
-            setActivity("confirm")
-            speak(
-                "Location is turned off, sir. Please turn on Location—let me know once " +
-                    "it's on and I'll start directions.",
-                force = true
+            pendingMaps = MapsAssistant.PendingNavigation(
+                destination = destination,
+                origin = origin,
+                waitingForStart = false
             )
+            DiagnosticLogger.action(
+                diag,
+                "maps_pending_saved",
+                destination,
+                true,
+                "reason=maps_location_dialog; waiting for done"
+            )
+            setActivity("confirm")
+            speak(MapsAssistant.locationOffSpeech(destination), force = true)
             false
         }
         JulyAccessibilityService.MapsStep.NEED_START -> {
-            pendingMaps = PendingMaps(destination, waitingForStart = true)
+            pendingMaps = MapsAssistant.PendingNavigation(
+                destination = destination,
+                origin = origin,
+                waitingForStart = true
+            )
             setActivity("confirm")
             speak("What is your starting point, sir?", force = true)
+            false
+        }
+        JulyAccessibilityService.MapsStep.LOCATION_TIMEOUT -> {
+            pendingMaps = MapsAssistant.PendingNavigation(
+                destination = destination,
+                origin = origin,
+                waitingForStart = false
+            )
+            DiagnosticLogger.action(
+                diag,
+                "maps_pending_saved",
+                destination,
+                true,
+                "reason=gps_timeout; waiting for location on and done"
+            )
+            DiagnosticLogger.action(
+                diag,
+                "maps_location_blocked",
+                destination,
+                false,
+                "gps timeout; saved pending instead of aborting"
+            )
+            setActivity("confirm")
+            speak(MapsAssistant.locationUnavailableSpeech(destination), force = true)
             false
         }
         JulyAccessibilityService.MapsStep.FAILED -> {
@@ -6961,28 +7362,74 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     }
 
     /** Handles "done"/"on" after a Location-off prompt or a spoken start point. */
-    private fun handleMapsFollowUp(pending: PendingMaps, text: String): Boolean {
-        val lower = text.lowercase(Locale.US)
+    private fun handleMapsFollowUp(pending: MapsAssistant.PendingNavigation, text: String): Boolean {
         val svc = JulyAccessibilityService.instance ?: return false
         if (!pending.waitingForStart) {
-            val ready = isYes(text) || lower.contains("done") || lower.contains("turned on") ||
-                lower.contains("location on") || lower == "on" || lower.contains("enabled") ||
-                lower.contains("enabled it")
-            if (!ready) return false
+            val status = svc.locationStatus()
+            val enabled = svc.deviceLocationEnabled()
+            val effective = if (enabled) MapsAssistant.LocationStatus.ON else status
+            val decision = MapsAssistant.resumeDecision(pending, text, effective)
+            if (decision == MapsAssistant.ResumeDecision.NOT_RESUME) return false
+            DiagnosticLogger.action(
+                diag,
+                "maps_resume_triggered",
+                pending.destination,
+                true,
+                "decision=${decision.name} status=${effective.name.lowercase(Locale.US)} " +
+                    "enabled=$enabled heard=${text.take(80)}"
+            )
+            if (decision == MapsAssistant.ResumeDecision.STAY_PAUSED) {
+                pendingMaps = pending
+                DiagnosticLogger.action(
+                    diag,
+                    "maps_pending_saved",
+                    pending.destination,
+                    true,
+                    "reason=location_still_${effective.name.lowercase(Locale.US)}; kept pending"
+                )
+                setActivity("confirm")
+                speak(MapsAssistant.locationStillOffSpeech(pending.destination), force = true)
+                return true
+            }
             scope.launch {
-                pendingMaps = pending.copy(waitingForStart = false)
-                if (!openMapsSearch(pending.destination)) {
-                    speak("I couldn't reopen Maps, sir.", force = true)
+                // Re-check the real system state right before launching.
+                if (!svc.deviceLocationEnabled()) {
+                    val statusNow = svc.locationStatus()
+                    pendingMaps = pending
+                    DiagnosticLogger.action(
+                        diag,
+                        "maps_resume_triggered",
+                        pending.destination,
+                        false,
+                        "recheck status=${statusNow.name.lowercase(Locale.US)}; staying paused"
+                    )
+                    setActivity("confirm")
+                    speak(
+                        MapsAssistant.locationStillOffSpeech(pending.destination),
+                        force = true
+                    )
                     return@launch
                 }
-                val step = withContext(Dispatchers.IO) {
-                    if (!svc.waitForPackage("com.google.android.apps.maps", 10_000)) {
-                        return@withContext JulyAccessibilityService.MapsStep.FAILED
+                if (MapsAssistant.needsCurrentLocation(pending.origin)) {
+                    launchCurrentLocationNavigation(
+                        svc,
+                        pending.destination,
+                        resume = true
+                    )
+                } else {
+                    if (!openMapsSearch(pending.destination)) {
+                        speak("I couldn't reopen Maps, sir.", force = true)
+                        return@launch
                     }
-                    svc.waitForScreenSettle(2_000)
-                    svc.mapsDirectionsBlocking(pending.destination)
+                    val step = withContext(Dispatchers.IO) {
+                        if (!svc.waitForPackage("com.google.android.apps.maps", 10_000)) {
+                            return@withContext JulyAccessibilityService.MapsStep.FAILED
+                        }
+                        svc.waitForScreenSettle(2_000)
+                        svc.mapsDirectionsBlocking(pending.destination, pending.origin)
+                    }
+                    announceMapsStep(step, pending.destination, pending.origin)
                 }
-                announceMapsStep(step, pending.destination)
             }
             return true
         }
@@ -6999,12 +7446,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     speak("Navigating from $start to ${pending.destination}, sir.")
                 }
                 JulyAccessibilityService.MapsStep.LOCATION_OFF -> {
-                    pendingMaps = PendingMaps(pending.destination, waitingForStart = false)
-                    speak(
-                        "Location is turned off, sir. Please turn it on and tell me when " +
-                            "it's ready.",
-                        force = true
+                    pendingMaps = MapsAssistant.PendingNavigation(
+                        destination = pending.destination,
+                        waitingForStart = false,
+                        origin = pending.origin
                     )
+                    DiagnosticLogger.action(
+                        diag,
+                        "maps_pending_saved",
+                        pending.destination,
+                        true,
+                        "reason=location_off_after_start; waiting for done"
+                    )
+                    speak(MapsAssistant.locationOffSpeech(pending.destination), force = true)
                 }
                 else -> {
                     pendingMaps = null
@@ -7600,6 +8054,17 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "youtube" to "com.google.android.youtube",
             "chrome" to "com.android.chrome",
             "browser" to "com.android.chrome",
+            "facebook" to SocialAppAssistant.FACEBOOK,
+            "instagram" to SocialAppAssistant.INSTAGRAM,
+            "insta" to SocialAppAssistant.INSTAGRAM,
+            "messenger" to SocialAppAssistant.MESSENGER,
+            "google" to BrowserAssistant.GOOGLE,
+            "google app" to BrowserAssistant.GOOGLE,
+            "play store" to PlayStoreAssistant.PACKAGE,
+            "google play store" to PlayStoreAssistant.PACKAGE,
+            "google play" to PlayStoreAssistant.PACKAGE,
+            "swiggy" to FoodOrderingAssistant.SWIGGY,
+            "zomato" to FoodOrderingAssistant.ZOMATO,
             "camera" to "com.sec.android.app.camera",
             "settings" to "com.android.settings"
         )

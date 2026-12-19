@@ -109,7 +109,9 @@ object ActionPolicy {
         "buy now", "checkout", "send money", "transfer", "transfer money",
         "withdraw", "invest", "subscribe", "add beneficiary", "scan qr",
         "scan any qr", "net banking", "upi pin", "complete payment",
-        "proceed to pay", "continue to payment", "pay with upi", "authorize payment"
+        "proceed to pay", "continue to payment", "pay with upi", "authorize payment",
+        "add to cart", "add item", "add to bag", "proceed to checkout",
+        "order now", "place your order", "confirm order", "complete order"
     )
 
     private val BLOCKED_CLICK_PREFIXES = listOf(
@@ -195,8 +197,26 @@ object ActionPolicy {
 
     // ---------------------------------------------------------------- clicks
 
-    /** Cheap check used inside the accessibility service on every tap. */
-    fun isBlockedClickTarget(target: String): Boolean {
+    /**
+     * Hard safety guard independent of allowRisky: Play Store never taps
+     * Install/Update/Buy, and food apps never tap cart/checkout/pay/order.
+     */
+    fun isHardBlockedClick(packageName: String?, target: String): Boolean {
+        val pkg = packageName?.lowercase()?.trim().orEmpty()
+        if (pkg == PlayStoreAssistant.PACKAGE && PlayStoreAssistant.isForbiddenLabel(target)) {
+            return true
+        }
+        if (FoodOrderingAssistant.isFoodPackage(pkg) &&
+            FoodOrderingAssistant.isForbiddenLabel(target)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /** True when [target] is never allowed on [packageName]. */
+    fun isBlockedClickTarget(target: String, packageName: String? = null): Boolean {
+        if (packageName != null && isHardBlockedClick(packageName, target)) return true
         val t = target.lowercase().trim()
         if (t in BLOCKED_CLICK_TARGETS) return true
         return BLOCKED_CLICK_PREFIXES.any { t.startsWith(it) }
@@ -229,6 +249,16 @@ object ActionPolicy {
             return Decision(Risk.BLOCK, "This screen looks like a payment or password screen.")
         }
         val t = target.lowercase().trim()
+        if (isHardBlockedClick(packageName, t)) {
+            return Decision(
+                Risk.BLOCK,
+                if (packageName?.lowercase() == PlayStoreAssistant.PACKAGE) {
+                    "On the Play Store I only search, so I won't tap Install, Update or Buy."
+                } else {
+                    "On food apps I only search, so I won't use the cart, checkout or place an order."
+                }
+            )
+        }
         if (isBlockedClickTarget(t)) {
             return Decision(Risk.BLOCK, "That button can move money or complete a payment.")
         }

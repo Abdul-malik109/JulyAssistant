@@ -38,12 +38,57 @@ object CommandSplitter {
         RegexOption.IGNORE_CASE
     )
 
-    /** "go to <channel> on youtube and play the latest video" is one command. */
+    /** "open new chat in chatgpt and find X" must stay one AI request. */
+    private val CHATGPT_NEW_CHAT = Regex(
+        "^(?:please\\s+)?(?:open|start|begin|create|make|launch)\\s+" +
+            "(?:a\\s+|the\\s+)?(?:new|fresh|another)\\s+chat\\s+" +
+            "(?:(?:in|on|with|inside)\\s+)?(?:chatgpt|chat\\s*gpt|gpt)\\b.*$|" +
+            "^(?:please\\s+)?(?:a\\s+)?(?:new|fresh|another)\\s+chat\\s+" +
+            "(?:in|on|with|inside)\\s+(?:chatgpt|chat\\s*gpt|gpt)\\b.*$|" +
+            "^(?:please\\s+)?(?:open|launch|start|go\\s+to)\\s+(?:chatgpt|chat\\s*gpt|gpt)\\s+and\\s+" +
+            "(?:start|open|create|begin)\\s+(?:a\\s+|the\\s+)?(?:new|fresh|another)\\s+chat\\b.*$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Gemini / bare new-chat compound phrases must stay one AI request:
+     * "open a new chat in gemini and search X", "new chat in gemini X",
+     * "open a new chat and search X". Splitting here turned the tail into a
+     * separate Google/Chrome web search command.
+     */
+    private val GEMINI_NEW_CHAT = Regex(
+        "^(?:please\\s+)?(?:" +
+            "(?:open|start|begin|create|make|launch)\\s+(?:a\\s+|the\\s+)?(?:new|fresh|another)\\s+chat\\s+" +
+            "(?:(?:in|on|with|inside)\\s+)?(?:gemini|google\\s+bard|bard)\\b.*|" +
+            "(?:a\\s+)?(?:new|fresh|another)\\s+chat\\s+(?:in|on|with|inside)\\s+" +
+            "(?:gemini|google\\s+bard|bard)\\b.*|" +
+            "(?:open|start|begin|create|make|launch)\\s+(?:a\\s+|the\\s+)?(?:new|fresh|another)\\s+chat\\s+" +
+            "and\\s+(?:search|find|ask|explain|tell\\s+me|look\\s+up)\\b.*" +
+            ")$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "go to <channel> [on youtube] and play the latest video [from X]" is one command. */
     private val YOUTUBE_CHANNEL_RECENT = Regex(
         "^(?:please\\s+)?(?:open|go\\s+to|show(?:\\s+me)?|take\\s+me\\s+to)\\s+.+?" +
-            "(?:\\s+channel)?\\s+(?:in|on)\\s+youtube\\s+(?:and\\s+then\\s+|and\\s+)?" +
-            "(?:play|watch|open|start)\\s+(?:the\\s+)?(?:most\\s+)?" +
-            "(?:recent|latest|newest|last|new)\\s+video\\b.*$",
+            "(?:\\s+channel)?(?:\\s+(?:in|on)\\s+youtube)?" +
+            "\\s+and(?:\\s+then)?\\s+(?:play|watch|open|start)\\s+(?:the\\s+)?(?:most\\s+)?" +
+            "(?:recent|latest|newest|last|new)\\s+video" +
+            "(?:\\s+(?:from|of|on|in|by)\\s+.+?)?\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "open <app> and search ..." / "... and open messages" is one request. */
+    private val BATCH3_APP_OPEN = Regex(
+        "^(?:please\\s+)?(?:open|launch|start|go\\s+to)\\s+(?:the\\s+)?" +
+            "(?:instagram|insta|facebook|messenger|chrome|google|google\\s+app|browser|" +
+            "play\\s*store|google\\s+play\\s*store|swiggy|zomato)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val BATCH3_TAIL = Regex(
+        "^(?:and\\s+)?(?:search|find|look\\s+for|look\\s+up)\\b|" +
+            "\\b(?:open|show|check|read|view)\\s+(?:the\\s+|my\\s+)?" +
+            "(?:messages?|chats?|dms?|direct\\s+messages?|inbox)\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -58,8 +103,16 @@ object CommandSplitter {
         // youtube_channel request; splitting turns the tail into a bogus
         // channel named "the".
         if (YOUTUBE_CHANNEL_RECENT.matches(raw)) return listOf(raw)
+        if (CHATGPT_NEW_CHAT.matches(raw)) return listOf(raw)
+        if (GEMINI_NEW_CHAT.matches(raw)) return listOf(raw)
         val parts = raw.split(SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.size < 2) return listOf(raw)
+
+        // Batch 3: social/browser/store/food open + in-app search or messages
+        // is a single request; splitting would lose the search target.
+        if (BATCH3_APP_OPEN.containsMatchIn(parts.first()) &&
+            parts.drop(1).any { BATCH3_TAIL.containsMatchIn(it) }
+        ) return listOf(raw)
 
         // "open ChatGPT and search algorithms" must stay one request so it can
         // route to search_in_app instead of a Google web search.
