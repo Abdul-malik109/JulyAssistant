@@ -1,2 +1,0 @@
-"""Vendored cactus compatibility helpers."""
-

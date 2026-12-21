@@ -50,10 +50,10 @@ class LocalCommandsTest {
 
     @Test
     fun ignoresComplexCommands() {
-        assertNull(LocalCommands.parse("message Krishna saying I will be late"))
+        assertNull(LocalCommands.parse("message Arun saying I will be late"))
         assertNull(LocalCommands.parse("open Instagram and search for wallpapers"))
         assertNull(LocalCommands.parse("navigate to the nearest petrol pump"))
-        assertNull(LocalCommands.parse("send a message to Amma on WhatsApp"))
+        assertNull(LocalCommands.parse("send a message to Priya on WhatsApp"))
     }
 
     @Test
@@ -195,9 +195,9 @@ class LocalCommandsTest {
 
     @Test
     fun callsContactsLocallyButKeepsConfirmation() {
-        val call = args("call Amma")!!
+        val call = args("call Priya")!!
         assertEquals("call_contact", call.getString("name"))
-        assertEquals("amma", call.getJSONObject("arguments").getString("name_or_number"))
+        assertEquals("priya", call.getJSONObject("arguments").getString("name_or_number"))
     }
 
     @Test

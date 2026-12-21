@@ -1,14 +1,14 @@
-package com.july.assistant
+﻿package com.july.assistant
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
-import android.content.Context
 import android.content.Intent
+import android.view.accessibility.AccessibilityManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
-import android.view.accessibility.AccessibilityManager
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,9 +30,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.july.assistant.ui.ChatsScreen
+import com.july.assistant.ui.GlassBackground
+import com.july.assistant.ui.GlassBottomBar
 import com.july.assistant.ui.HomeScreen
 import com.july.assistant.ui.PeopleScreen
 import com.july.assistant.ui.SettingsScreen
@@ -67,11 +65,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppSettings.init(this)
-        AuditLog.init(this)
         MyPeople.init(this)
         ApiKeys.init(this)
         Profiles.init(this)
         super.onCreate(savedInstanceState)
+        // Settings and API-key entry share this Activity; keep them out of
+        // screenshots, screen recordings and the recent-apps thumbnail.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         setContent {
             JulyAssistantTheme {
@@ -99,8 +99,7 @@ class MainActivity : ComponentActivity() {
                                 Manifest.permission.READ_SMS
                             )
                         )
-                    },
-                    onShare = { text -> shareText(this, text) }
+                    }
                 )
             }
         }
@@ -163,11 +162,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String, val glyph: String) {
-    HOME("Home", "◉"),
-    CHATS("Chats", "▤"),
-    PEOPLE("People", "☺"),
-    SETTINGS("Settings", "⚙")
+private enum class Tab(val label: String) {
+    HOME("Home"),
+    PEOPLE("People"),
+    SETTINGS("Settings")
 }
 
 @Composable
@@ -179,8 +177,7 @@ private fun JulyRoot(
     onInterrupt: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
-    onAllowSms: () -> Unit,
-    onShare: (String) -> Unit
+    onAllowSms: () -> Unit
 ) {
     var tabIndex by rememberSaveable { mutableStateOf(0) }
     val tab = Tab.entries[tabIndex]
@@ -201,7 +198,7 @@ private fun JulyRoot(
                         "It needs Accessibility to tap and type. It never enters passwords, " +
                         "PINs, OTPs or card details, and never touches payment or banking apps.\n\n" +
                         "Only the recognised command text leaves the phone, and only when the " +
-                        "cloud brain is on. Profiles, contacts and history stay on this phone.",
+                        "cloud brain is on. Profiles and contacts stay on this phone.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -214,74 +211,42 @@ private fun JulyRoot(
         )
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                Tab.entries.forEachIndexed { index, item ->
-                    NavigationBarItem(
-                        selected = tabIndex == index,
-                        onClick = { tabIndex = index },
-                        icon = {
-                            Text(
-                                item.glyph,
-                                fontSize = 18.sp,
-                                color = if (tabIndex == index) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        label = {
-                            Text(
-                                item.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (tabIndex == index) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    )
-                }
+    GlassBackground(Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            bottomBar = {
+                GlassBottomBar(
+                    selected = tabIndex,
+                    onSelect = { tabIndex = it }
+                )
+            }
+        ) { padding ->
+            val modifier = Modifier.padding(padding)
+            when (tab) {
+                Tab.HOME -> HomeScreen(
+                    modifier = modifier,
+                    running = running,
+                    modelsReady = modelsReady,
+                    accessibilityEnabled = accessibilityEnabled,
+                    notificationAccess = notificationAccess,
+                    onStart = onStart,
+                    onStop = onStop,
+                    onInterrupt = onInterrupt
+                )
+                Tab.PEOPLE -> PeopleScreen(modifier = modifier)
+                Tab.SETTINGS -> SettingsScreen(
+                    modifier = modifier,
+                    accessibilityEnabled = accessibilityEnabled,
+                    notificationAccess = notificationAccess,
+                    running = running,
+                    onOpenAccessibility = onOpenAccessibility,
+                    onOpenNotificationAccess = onOpenNotificationAccess,
+                    onAllowSms = onAllowSms,
+                    onStart = onStart,
+                    onStop = onStop
+                )
             }
         }
-    ) { padding ->
-        val modifier = Modifier.padding(padding)
-        when (tab) {
-            Tab.HOME -> HomeScreen(
-                modifier = modifier,
-                running = running,
-                modelsReady = modelsReady,
-                accessibilityEnabled = accessibilityEnabled,
-                notificationAccess = notificationAccess,
-                onStart = onStart,
-                onStop = onStop,
-                onInterrupt = onInterrupt,
-                onOpenChats = { tabIndex = Tab.CHATS.ordinal },
-                onOpenSettings = { tabIndex = Tab.SETTINGS.ordinal }
-            )
-            Tab.CHATS -> ChatsScreen(modifier = modifier, onShare = onShare)
-            Tab.PEOPLE -> PeopleScreen(modifier = modifier)
-            Tab.SETTINGS -> SettingsScreen(
-                modifier = modifier,
-                accessibilityEnabled = accessibilityEnabled,
-                notificationAccess = notificationAccess,
-                running = running,
-                onOpenAccessibility = onOpenAccessibility,
-                onOpenNotificationAccess = onOpenNotificationAccess,
-                onAllowSms = onAllowSms,
-                onStart = onStart,
-                onStop = onStop,
-                onShare = onShare
-            )
-        }
-    }
-}
-
-/** Manual export through the system share sheet; nothing is uploaded by July. */
-private fun shareText(context: Context, text: String) {
-    val send = Intent(Intent.ACTION_SEND)
-        .setType("text/plain")
-        .putExtra(Intent.EXTRA_TEXT, text)
-    runCatching {
-        context.startActivity(Intent.createChooser(send, "Share July history"))
     }
 }

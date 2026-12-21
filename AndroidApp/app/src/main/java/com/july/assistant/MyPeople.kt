@@ -1,4 +1,4 @@
-package com.july.assistant
+﻿package com.july.assistant
 
 import android.content.Context
 import android.content.SharedPreferences
@@ -9,9 +9,9 @@ import android.content.SharedPreferences
  *
  * Stored as plain text so it can be edited from the People tab:
  *
- *     Krishna | kissah / krishna | krishna@example.com
- *     Sudharson | sudhar-son / son / sudharson
- *     Hiridik Adersh | hiridik adersh / dik / hiridik | hiridikadersh@gmail.com
+ *     Arun | arun / arun kumar | arun@example.com
+ *     Priya | priya / pri | priya@example.com
+ *     Karthik Adersh | karthik adersh / kart / karthik | karthikadersh@gmail.com
  *
  * Line format (backwards compatible with the old "name | aliases" lines):
  *
@@ -35,8 +35,8 @@ object MyPeople {
 
     const val HELP =
         "One person per line:  saved contact name | words you say | optional email\n" +
-            "Example:\nKrishna | kissah / krishna\n" +
-            "Hiridik Adersh | hiridik adersh / dik / hiridik | hiridikadersh@gmail.com"
+            "Example:\nArun | arun / arun kumar\n" +
+            "Karthik Adersh | karthik adersh / kart / karthik | karthikadersh@gmail.com"
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -98,7 +98,7 @@ object MyPeople {
 
     /**
      * Best matching directory entries for the spoken text, best first. An
-     * exact normalised alias ("sudhar-son", "sudharson", "SON") beats a fuzzy
+     * exact normalised alias ("arun", "arun srm", "kart") beats a fuzzy
      * one, so the saved contact always resolves the way the user intended.
      */
     fun match(spoken: String): List<Entry> = rank(entries(), spoken)

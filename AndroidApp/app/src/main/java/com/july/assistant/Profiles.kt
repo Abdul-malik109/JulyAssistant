@@ -1,4 +1,4 @@
-package com.july.assistant
+﻿package com.july.assistant
 
 import android.content.Context
 import android.content.SharedPreferences
@@ -14,7 +14,7 @@ import java.util.UUID
  * Local, encrypted address book of the user's own details.
  *
  * Values here are NEVER sent to an LLM. The brain only ever receives the profile
- * *labels* ("Drew", "Office") so it can choose which profile to use. July fills
+ * *labels* ("Meera", "Office") so it can choose which profile to use. July fills
  * the real name/phone/email/address from this store on the device.
  */
 data class Profile(
@@ -112,7 +112,7 @@ object Profiles {
         persist(next)
     }
 
-    /** Resolves a spoken label ("use Drew", "the office one"). */
+    /** Resolves a spoken label ("use Meera", "the office one"). */
     fun find(spoken: String): List<Profile> {
         val text = spoken.trim()
         if (text.isEmpty()) return emptyList()

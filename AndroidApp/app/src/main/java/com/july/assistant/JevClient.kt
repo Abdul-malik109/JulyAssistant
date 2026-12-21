@@ -216,12 +216,12 @@ object JevClient {
                     ?.bufferedReader()?.readText()
             }.getOrNull().orEmpty()
             if (code !in 200..299) {
-                Log.w(TAG, "Jev HTTP $code: ${apiError(raw)}")
+                Log.w(TAG, "Jev HTTP $code")
                 return null
             }
             runCatching { JSONObject(raw) }.getOrNull()
         } catch (e: Exception) {
-            Log.w(TAG, "Jev request failed", e)
+            Log.w(TAG, "Jev request failed (${e.javaClass.simpleName})")
             null
         } finally {
             runCatching { conn?.disconnect() }

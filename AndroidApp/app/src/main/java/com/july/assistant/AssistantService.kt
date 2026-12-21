@@ -120,19 +120,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private var lastWhatsAppContact: String = ""
     private var diag: DiagnosticLogger.CommandContext? = null
 
-    private val UI_TREE_TOOLS = setOf(
-        "open_app", "click_text", "type_text", "open_url", "fill_form", "submit_form",
-        "search_in_app", "open_social_messages", "browser_tab",
-        "youtube_search", "web_search", "open_search_result",
-        "switch_google_account", "drive_search_and_share", "share_local_file",
-        "wifi_control", "hotspot_control", "brightness_control", "audio_control",
-        "open_qr_scanner", "quick_tile_control", "control_voice_recorder",
-        "download_image", "dismiss_timer", "delete_timer", "delete_alarm", "set_alarm", "set_timer",
-        "play_music", "create_calendar_event", "calendar_action", "navigate_to", "look_at_screen_or_camera",
-        "pick_best_on_screen", "read_screen", "read_form", "send_whatsapp_message",
-        "send_message", "send_sms", "call_contact", "whatsapp_action", "camera_control",
-        "youtube_channel"
-    )
     private var confirmationJob: Job? = null
     private var awakeJob: Job? = null
     private var focusRequest: AudioFocusRequest? = null
@@ -142,7 +129,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     @Volatile private var liveReady = false
     @Volatile private var liveBlocked = false
 
-    /** Remaining "open WhatsApp → click Krishna → send" steps. */
+    /** Remaining "open WhatsApp → click Arun → send" steps. */
     private val queuedSteps = ArrayDeque<String>()
 
     /** True while a multi-step command that mentions Gmail is still running. */
@@ -269,7 +256,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         AppSettings.init(this)
-        AuditLog.init(this)
         MyPeople.init(this)
         ApiKeys.init(this)
         Profiles.init(this)
@@ -403,10 +389,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         clearPending()
         if (confirm) {
-            AuditLog.add("confirm", "yes (notification)")
             runCalls(pending.calls)
         } else {
-            AuditLog.add("confirm", "no (notification)")
             speak("Very well, sir.", force = true) { afterCommand() }
         }
     }
@@ -608,7 +592,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         AssistantState.pillState.value = AutoPausePolicy.stateFor(trigger)
         AssistantState.activity.value = "paused"
         updateStatus("Paused")
-        AuditLog.add("pause", "auto-paused for ${trigger.name.lowercase(Locale.US)}")
     }
 
     // ------------------------------------------------------------------ speech output
@@ -773,7 +756,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         } else {
             "Very well, sir. This is the English voice."
         }
-        AuditLog.add("july", sample)
         requestAudioFocus()
         isSpeaking = true
         onSpeechDone = null
@@ -842,13 +824,11 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         // Never talk over a live phone call. The confirmation prompt has already
         // been spoken before the call is placed, so silently drop queued lines.
         if (isPausedForCall) {
-            if (text.isNotBlank()) AuditLog.add("july", text)
             then?.invoke()
             return
         }
         // PAUSED and SLEEP are completely silent until the pill returns to LIVE.
         if (AssistantState.pillState.value != PillState.LIVE) {
-            if (text.isNotBlank()) AuditLog.add("july", text)
             then?.invoke()
             return
         }
@@ -856,7 +836,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         // talk over it. Keep the audit trail and callbacks, skip the voice.
         if (live != null && !shuttingDown) {
             if (text.isNotBlank()) {
-                AuditLog.add("july", text)
                 updateStatus(text.take(80))
             }
             then?.invoke()
@@ -869,7 +848,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             then?.invoke()
             return
         }
-        AuditLog.add("july", text)
         val settings = AppSettings.state.value
         val tamil = containsTamil(text)
         // Match the reply language: Tamil in, Tamil out; otherwise Indian English.
@@ -1518,7 +1496,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             val decision = evaluate(call)
             when (decision.risk) {
                 Risk.BLOCK -> {
-                    AuditLog.add("blocked", "$name: ${decision.reason}")
                     AssistantState.lastAction.value = "Blocked $name"
                     reply("Refused. ${decision.reason}")
                     return@launch
@@ -1706,7 +1683,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 seg.add(copy)
                 if (level > threshold * 0.6) quiet = 0 else quiet++
                 // 45 frames ≈ 0.9 s of silence: long enough that a mid-sentence
-                // pause ("…and send Krishna…") does not cut the command in half.
+                // pause ("…and send Arun…") does not cut the command in half.
                 if (quiet >= 45 || seg.size >= 1200) {
                     if (seg.size - quiet >= 10) submit(seg)
                     seg = ArrayList()
@@ -1815,8 +1792,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val settings = AppSettings.state.value
 
         AssistantState.lastHeard.value = text
-        AuditLog.add("heard", text)
-        Log.d(TAG, "Heard: $text")
+        Log.d(TAG, "Heard a ${text.length}-character utterance")
         // Fresh speech replaces any half-finished multi-step command.
         queuedSteps.clear()
         lastContactName = null
@@ -1829,7 +1805,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             wakePattern().containsMatchIn(text)
         if (addressed) {
             BlockedRequests.check(text)?.let { blocked ->
-                AuditLog.add("blocked", "${blocked.kind}: $text")
                 DiagnosticLogger.action(
                     diag,
                     "blocked_request",
@@ -1860,7 +1835,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 }
                 else -> {
                     clearPendingDial()
-                    AuditLog.add("confirm", "changed mind")
                 }
             }
         }
@@ -1977,7 +1951,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 else -> {
                     // The user said something else, so treat it as a new command.
                     clearPending()
-                    AuditLog.add("confirm", "changed mind")
                 }
             }
         }
@@ -1993,7 +1966,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (speakerMusicActive() && !isPlaybackCommand(text) && !isPushToTalkBypass() &&
             !isCallListeningWindow()
         ) {
-            AuditLog.add("ignored", "speaker playback")
             updateStatus(defaultIdleStatus())
             return
         }
@@ -2020,7 +1992,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 processVoiceCommand(text)
                 return
             }
-            AuditLog.add("ignored", "waiting for the wake word")
             updateStatus(defaultIdleStatus())
             return
         }
@@ -2035,7 +2006,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (REPEAT_COMMAND.containsMatchIn(command)) {
             val previous = lastCommand
             if (previous != null) {
-                AuditLog.add("repeat", previous)
                 command = previous
             }
         } else {
@@ -2060,7 +2030,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         // checkout/pay/order, and browser destructive data clearing are
         // refused aloud before any model or accessibility action can run.
         BlockedRequests.check(text)?.let { blocked ->
-            AuditLog.add("blocked", "${blocked.kind}: $text")
             DiagnosticLogger.action(
                 diag,
                 "blocked_request",
@@ -2083,7 +2052,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         bareFollowUpCall(text)?.let { call ->
             BrainState.lastProvider.value = "Local follow-up"
             BrainState.lastModelId.value = "no model"
-            AuditLog.add("ai", "follow-up: " + call.take(200))
             val quick = runCatching { JSONObject(call) }.getOrNull()
             val first = quick?.optJSONArray("function_calls")?.optJSONObject(0)
             DiagnosticLogger.routeLocal(
@@ -2100,7 +2068,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         Batch3CommandRouter.route(text)?.let { quick ->
             BrainState.lastProvider.value = "Local command"
             BrainState.lastModelId.value = "no model"
-            AuditLog.add("ai", "batch3 local: ${quick.toString().take(200)}")
             val call = quick.optJSONArray("function_calls")?.optJSONObject(0)
             DiagnosticLogger.routeLocal(
                 diag,
@@ -2115,7 +2082,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         LocalCommands.parse(text)?.let { quick ->
             BrainState.lastProvider.value = "Local command"
             BrainState.lastModelId.value = "no model"
-            AuditLog.add("ai", "local: ${quick.toString().take(200)}")
             val call = quick.optJSONArray("function_calls")?.optJSONObject(0)
             DiagnosticLogger.routeLocal(
                 diag,
@@ -2136,7 +2102,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 if (focused != null) {
                     BrainState.lastProvider.value = "Jev router"
                     BrainState.lastModelId.value = "$routed · ${JevClient.VERSION}"
-                    AuditLog.add("ai", "jev route: $routed")
                     val payload = JSONObject().put(
                         "function_calls",
                         JSONArray().put(
@@ -2158,7 +2123,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 }
             }
             if (reply != null) {
-                AuditLog.add("ai", "[${reply.provider}] " + reply.calls.joinToString { it.first })
                 DiagnosticLogger.routeBrain(
                     diag,
                     reply.provider,
@@ -2183,7 +2147,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             AssistantState.error.value = message
             BrainState.lastProvider.value = "Cloud Brain unavailable"
             BrainState.lastModelId.value = "no model"
-            AuditLog.add("ai", "brain unavailable")
             DiagnosticLogger.routeOnDevice(diag, "", null)
             speak(message, force = true) { afterCommand() }
         }
@@ -2375,7 +2338,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (reply.calls.isEmpty()) {
             val answer = clean(reply.text)
             if (answer.isNotEmpty()) {
-                AuditLog.add("answer", answer)
                 speak(answer) { afterCommand() }
             } else {
                 speak("I'm afraid I didn't understand that, sir.") { afterCommand() }
@@ -2386,7 +2348,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (ask != null) {
             val question = clean(ask.second.optString("question"))
                 .ifBlank { "Could you tell me a little more, sir?" }
-            AuditLog.add("answer", question)
             Brain.rememberAssistant(question)
             awaitingDetail = true
             setActivity("confirm")
@@ -2418,7 +2379,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (root.optString("type") == "answer") {
             val answer = clean(root.optString("text"))
             if (answer.isNotEmpty()) {
-                AuditLog.add("answer", answer)
                 speak(answer) { afterCommand() }
             } else {
                 speak("I'm afraid I didn't understand that, sir.") { afterCommand() }
@@ -2444,7 +2404,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val blocked = decisions.firstOrNull { it.second.risk == Risk.BLOCK }
         if (blocked != null) {
             val (call, decision) = blocked
-            AuditLog.add("blocked", "${call.first}: ${decision.reason}")
             AssistantState.lastAction.value = "Blocked ${call.first}"
             speak("I can't do that. ${decision.reason}", force = true) { afterCommand() }
             return
@@ -2452,7 +2411,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         if (AppSettings.state.value.dryRun) {
             val plan = describe(calls)
-            AuditLog.add("dry", plan)
             AssistantState.lastAction.value = "Dry run: $plan"
             speak("Dry run, sir. I would $plan. Nothing was changed.", force = true) {
                 afterCommand()
@@ -2880,16 +2838,13 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 for ((i, call) in calls.withIndex()) {
                     if (!AutomationGuard.shouldContinue()) {
                         commandAbortedByUser = true
-                        AuditLog.add("aborted", "user touched the screen")
                         break
                     }
                     val ok = executeAction(call.first, call.second)
                     if (!ok) {
                         if (AutomationGuard.automationAbortedByUser) {
                             commandAbortedByUser = true
-                            AuditLog.add("aborted", "user touched the screen")
                         }
-                        AuditLog.add("failed", "${call.first} did not complete")
                         break
                     }
                     if (i < calls.lastIndex) delay(200)
@@ -2990,7 +2945,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return
         }
         clearPendingContact()
-        AuditLog.add("confirm", "chose ${chosen.name}")
         completeContactChoice(pending, chosen)
     }
 
@@ -3052,7 +3006,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 val chosen = pick?.let { options.getOrNull(it.index) }
                 if (chosen != null) {
                     clearPendingContact()
-                    AuditLog.add("confirm", "jev chose ${chosen.name}")
                     completeContactChoice(pending, chosen)
                 } else {
                     speak(prompt, force = true)
@@ -3392,8 +3345,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private suspend fun executeAction(name: String, args: JSONObject): Boolean {
         AssistantState.lastAction.value = describe(listOf(name to args))
         val svc = JulyAccessibilityService.instance
-        val wantsTree = name in UI_TREE_TOOLS
-        val before = if (wantsTree) svc?.diagnosticTree().orEmpty() else emptyList()
         DiagnosticLogger.action(
             diag,
             "tool",
@@ -3406,7 +3357,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             when (name) {
             "open_app" -> openApp(args)
             "click_text" -> clickText(args)
-            "highlight_on_screen" -> highlightOnScreen(args)
             "type_text" -> typeText(args)
             "send_whatsapp_message" -> sendWhatsApp(args)
             "whatsapp_action" -> whatsAppAction(args)
@@ -3486,7 +3436,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "download_image" -> downloadImage()
             "dismiss_timer" -> dismissTimer()
             "delete_alarm" -> deleteAlarm(args)
-            "save_debug_log" -> saveDebugLog()
             "press_back" -> JulyAccessibilityService.instance?.pressBack() == true
             "go_home" -> JulyAccessibilityService.instance?.goHome() == true
             "scroll_down" -> JulyAccessibilityService.instance?.scrollDown() == true
@@ -3495,45 +3444,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
         } catch (t: Throwable) {
             DiagnosticLogger.failure(
-                diag, "ERROR", svc?.diagnosticTree().orEmpty(),
+                diag, "ERROR", emptyList(),
                 error = t.message ?: t.javaClass.simpleName
             )
             false
         }
         AutomationGuard.end()
-        if (wantsTree && svc != null) {
-            Thread.sleep(700)
-            DiagnosticLogger.uiTree(diag, "UI_TREE_BEFORE", before)
-            DiagnosticLogger.uiTree(diag, "UI_TREE_AFTER", svc.diagnosticTree())
-        }
         if (ok) {
             DiagnosticLogger.outcome(diag, "SUCCESS")
             rememberExecuted(name, args)
         } else {
-            DiagnosticLogger.failure(
-                diag, "NODE_NOT_FOUND", svc?.diagnosticTree().orEmpty()
-            )
+            DiagnosticLogger.failure(diag, "NODE_NOT_FOUND", emptyList())
         }
-        AuditLog.add(if (ok) "action" else "failed", describe(listOf(name to args)))
         return ok
-    }
-
-    /** On-demand manual snapshot for "save debug log" / "dump screen log". */
-    private fun saveDebugLog(): Boolean {
-        val svc = JulyAccessibilityService.instance
-        val nodes = svc?.diagnosticTree().orEmpty()
-        val file = DiagnosticLogger.writeManualSnapshot(
-            this,
-            nodes,
-            svc?.currentPackage(),
-            note = "Voice command: save debug log"
-        )
-        if (file == null) {
-            speak("I couldn't save the debug report, sir.", force = true)
-            return false
-        }
-        speak("Saved the debug report, sir.", force = true)
-        return true
     }
 
     /** Opens an app, uses its search tab/box and submits [query]. */
@@ -4228,7 +4151,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         AssistantState.pillState.value = AutoPausePolicy.stateFor(AutoPauseTrigger.VOICE_RECORDER)
         AssistantState.activity.value = "paused"
         updateStatus("Paused")
-        AuditLog.add("pause", "auto-paused for voice recorder")
     }
 
     private fun startRecorderWatcher() {
@@ -4309,7 +4231,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (!isPausedForExternalRecorder) return
         isPausedForExternalRecorder = false
         cleanupRecorderHandoff()
-        AuditLog.add("recorder", reason)
         if (!running) return
         if (AssistantState.pillState.value == PillState.PAUSED) {
             AssistantState.activity.value = "paused"
@@ -5003,7 +4924,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             speak("I need the file name and the WhatsApp contact, sir.")
             return false
         }
-        // Resolve phonetic/misspelled spoken names ("kissah" -> "Krishna")
+        // Resolve phonetic/misspelled spoken names ("arun" -> "Arun")
         // before opening any app so the right chat is targeted.
         val matches = resolveContacts(contact)
         if (matches.isNotEmpty()) contact = matches.first().name
@@ -5154,24 +5075,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         return openResolvedApp(PackageResolver.Launchable(label, pkg))
     }
 
-    /** "Show me where X is": draw the lasso ring and describe the position. */
-    private fun highlightOnScreen(args: JSONObject): Boolean {
-        val target = clean(args.optString("target"))
-        if (target.isEmpty()) return false
-        val svc = JulyAccessibilityService.instance
-        if (svc == null) {
-            speak("Please turn on the accessibility service first.")
-            return false
-        }
-        val where = svc.highlightOnScreen(target)
-        if (where == null) {
-            speak("I couldn't see $target on this screen, sir.")
-            return false
-        }
-        speak("I've circled $target, $where, sir.")
-        return true
-    }
-
     private suspend fun clickText(args: JSONObject): Boolean {
         val raw = clean(args.optString("text"))
         val target = raw.replace("contact", "", true).replace("chat", "", true).trim()
@@ -5275,7 +5178,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
 
         // Resolve through the people directory + fuzzy contact match so
-        // "sudharson" reaches the contact saved as "Sudhar-son". This happens
+        // "priya" reaches the contact saved as "Priya". This happens
         // before WhatsApp is opened, so no app ever shows the wrong chat.
         val spokenDigits = ContactsHelper.normalizeNumber(contact)
         val looksLikeNumber = contact.count { it.isDigit() } >= 6 &&
@@ -5444,7 +5347,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return
         }
         clearPendingContact()
-        AuditLog.add("confirm", "chose ${chosen.name} on WhatsApp")
         scope.launch {
             performWhatsAppAction(chosen, chosen.name, pending.action)
             afterCommand()
@@ -5466,7 +5368,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         val waPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
         if (action == "voice_call" || action == "video_call") {
-            // Always resolve the MyPeople alias ("kissah" -> "Krishna") BEFORE
+            // Always resolve the MyPeople alias ("arun" -> "Arun") BEFORE
             // searching WhatsApp; never type the raw spoken alias.
             val myPeopleResolved = MyPeople.entryFor(spoken)?.contactName?.trim().orEmpty()
             val contactName = WhatsAppContactRouting.searchQuery(
@@ -5805,7 +5707,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 spokenName.ifBlank { name },
                 target?.number.orEmpty()
             )
-            if (ok) AuditLog.add("sent", "WhatsApp → ${target?.name ?: name}")
             return ok
         }
         if (app?.kind == Messaging.Kind.SMS && target != null) {
@@ -5891,7 +5792,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         formSession = FormSession(
             raw.map { FormField(it.index, it.label, it.hint, it.filled, it.sensitive) }
         )
-        AuditLog.add("form", "${raw.size} fields found")
         startFormProfileChoice()
         return true
     }
@@ -5960,7 +5860,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             }
             count
         }
-        AuditLog.add("form", "filled $filled fields from ${profile?.label ?: "manual"}")
         val who = profile?.label
         when {
             filled > 0 && who != null ->
@@ -6010,7 +5909,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return
         }
         // Never log the value itself; the audit log is shared on request.
-        AuditLog.add("form", "filled ${field.display}")
         main.postDelayed({ continueForm() }, 250)
     }
 
@@ -6046,7 +5944,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         pendingFormField = null
         pendingFormProfileAsk = false
         if (ok) {
-            AuditLog.add("form", "submitted")
             speak("Submitted, sir.")
         } else {
             speak("I couldn't find the submit button, sir.")
@@ -6127,10 +6024,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     sim = sim
                 )
             ContactsHelper.CallTier.CANDIDATES -> {
-                AuditLog.add(
-                    "confirm",
-                    "candidate contacts for $query (${resolution.matches.size})"
-                )
                 askContactChoice(resolution.matches, query = query, sim = sim)
             }
             ContactsHelper.CallTier.NONE -> {
@@ -6735,7 +6628,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             NotificationPolicy.summary(it.appName, it.title, it.text)
         }
         speak(spoken.take(700))
-        AuditLog.add("action", "read ${entries.size} notifications")
         return true
     }
 
@@ -6839,7 +6731,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             return skipped == 0
         }
         speak(out.joinToString(". ").take(600))
-        AuditLog.add("action", "read ${out.size} SMS")
         return true
     }
 
@@ -7693,6 +7584,20 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val svc = JulyAccessibilityService.instance
         val criteria = clean(args.optString("criteria"))
             .ifBlank { "Best visual composition, clarity and usefulness for this phone" }
+        if (svc != null) {
+            // Refuse before taking any screenshot or calling Jev when the
+            // current screen looks like a payment, banking or credential screen.
+            val pkg = svc.currentPackage()
+            val screenTexts = withContext(Dispatchers.IO) { svc.screenTexts(80) }
+            if (!ActionPolicy.canCaptureScreen(pkg, screenTexts)) {
+                speak(
+                    "That screen looks like it has private payment or login details, " +
+                        "so I won't inspect it.",
+                    force = true
+                )
+                return false
+            }
+        }
         val image = withContext(Dispatchers.IO) { svc?.takeScreenshotJpeg() }
 
         val candidates = mutableListOf<String>()

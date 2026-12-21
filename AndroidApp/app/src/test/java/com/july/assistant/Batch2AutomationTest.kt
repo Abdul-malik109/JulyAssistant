@@ -131,9 +131,9 @@ class Batch2AutomationTest {
             number.getJSONObject("arguments").has("sim")
         )
 
-        val name = call("call Jawan")!!
+        val name = call("call Vikram")!!
         assertEquals("call_contact", name.getString("name"))
-        assertEquals("jawan", name.getJSONObject("arguments").getString("name_or_number"))
+        assertEquals("vikram", name.getJSONObject("arguments").getString("name_or_number"))
     }
 
     // --------------------------------------------------------------- YouTube

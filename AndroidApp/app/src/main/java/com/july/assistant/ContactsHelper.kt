@@ -12,7 +12,7 @@ import androidx.core.content.ContextCompat
  * before any messaging app is opened.
  *
  * Ranking combines:
- *  - fuzzy name matching (Names.kt), which understands "sudharson" vs "Sudhar-son";
+ *  - fuzzy name matching (Names.kt), which understands "priya" vs "Priya";
  *  - the user's alias directory (MyPeople.kt), applied by the caller;
  *  - recent call frequency/recency from CallLog when READ_CALL_LOG is granted.
  *
@@ -85,8 +85,8 @@ object ContactsHelper {
      * "which one?" when a name is ambiguous instead of guessing.
      *
      * Matching is done in Kotlin rather than SQL because people save names as
-     * "Sudhar-son" or "Krishna SRM" while the recogniser returns "sudharson"
-     * and "krishna s r m". Normalising and fuzzy-scoring both sides catches
+     * "Priya" or "Arun SRM" while the recogniser returns "priya"
+     * and "arun s r m". Normalising and fuzzy-scoring both sides catches
      * those without a single wrong dial.
      */
     fun findAll(context: Context, nameOrNumber: String, limit: Int = 6): List<Match> {
@@ -275,7 +275,7 @@ object ContactsHelper {
     /**
      * The best saved email address for [name], or null when contacts are not
      * readable or nobody matches. MyPeople aliases are checked as well, so
-     * "make a mail to Hiridik" finds the address saved under another spelling.
+     * "make a mail to Karthik" finds the address saved under another spelling.
      */
     data class EmailMatch(val name: String, val email: String, val score: Double = 0.0)
 
@@ -292,7 +292,7 @@ object ContactsHelper {
         val direct = EmailHelper.emailOrNull(query)
         if (direct != null) return listOf(EmailMatch(query, direct, 1.0))
         // A saved MyPeople email wins over Contacts so a nickname like
-        // "hiridik adersh" never depends on STT spelling the address correctly.
+        // "karthik adersh" never depends on STT spelling the address correctly.
         MyPeople.emailFor(query)?.let { saved ->
             return listOf(EmailMatch(query, saved, 1.0))
         }
@@ -353,7 +353,7 @@ object ContactsHelper {
 
     /**
      * Exact case-insensitive name matches win over fuzzy ones. When the user
-     * says "Kissah" and both "Kissah" and "Kissah 2" exist, the exact contact
+     * says "Arun" and both "Arun" and "Arun 2" exist, the exact contact
      * is chosen without a disambiguation prompt. If two different people still
      * share the exact name, the original list is returned so the caller can ask.
      */

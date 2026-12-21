@@ -22,6 +22,16 @@ class ByokTest {
     }
 
     @Test
+    fun keyPrefixDetectionCoversEverySupportedFamilyCaseInsensitively() {
+        assertEquals(ApiFormat.ANTHROPIC, ApiFormat.detect("SK-ANT-api03-abc"))
+        assertEquals(ApiFormat.GEMINI, ApiFormat.detect("aIZaSyExample"))
+        assertEquals(ApiFormat.OPENAI, ApiFormat.detect("GSK_abc123"))
+        assertEquals(ApiFormat.OPENAI, ApiFormat.detect("SK-OR-v1-abc"))
+        assertEquals(ApiFormat.OPENAI, ApiFormat.detect("SK-PROJ-abc"))
+        assertEquals(ApiFormat.OPENAI, ApiFormat.detect("SK-abc"))
+    }
+
+    @Test
     fun defaultBaseUrlsMatchTheKeyFamily() {
         assertEquals("https://api.groq.com/openai/v1", ApiFormat.defaultBase("gsk_x"))
         assertEquals("https://api.anthropic.com/v1", ApiFormat.defaultBase("sk-ant-x"))

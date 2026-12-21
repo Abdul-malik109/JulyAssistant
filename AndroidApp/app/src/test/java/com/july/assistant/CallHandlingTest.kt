@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * Regression tests for phone-call handling: the strict 3-tier contact resolver
- * and the 0-token incoming-call grammar. Music/YouTube routing is asserted only
+ * and the 0-token incoming-call grpriyar. Music/YouTube routing is asserted only
  * to prove it was not affected.
  */
 class CallHandlingTest {
@@ -25,10 +25,10 @@ class CallHandlingTest {
     @Test
     fun tierOnePrefersExactDisplayName() {
         val contacts = listOf(
-            ContactsHelper.Match("Jawan", "+919000000001", 1.0),
-            ContactsHelper.Match("Jawan Kumar", "+919000000002", 0.93)
+            ContactsHelper.Match("Vikram", "+919000000001", 1.0),
+            ContactsHelper.Match("Vikram Kumar", "+919000000002", 0.93)
         )
-        val result = ContactsHelper.resolveCall("Jawan", contacts)
+        val result = ContactsHelper.resolveCall("Vikram", contacts)
         assertEquals(ContactsHelper.CallTier.EXACT, result.tier)
         assertEquals("+919000000001", result.best?.number)
     }
@@ -36,13 +36,13 @@ class CallHandlingTest {
     @Test
     fun tierOneAcceptsMyPeopleAliasExactly() {
         val contacts = listOf(
-            ContactsHelper.Match("Jawan Kumar", "+919000000002", 0.80),
-            ContactsHelper.Match("Jawanraj", "+919000000003", 0.80)
+            ContactsHelper.Match("Vikram Kumar", "+919000000002", 0.80),
+            ContactsHelper.Match("Vikramraj", "+919000000003", 0.80)
         )
         val result = ContactsHelper.resolveCall(
             spoken = "boss",
             contacts = contacts,
-            exactNames = listOf("Jawan Kumar")
+            exactNames = listOf("Vikram Kumar")
         )
         assertEquals(ContactsHelper.CallTier.EXACT, result.tier)
         assertEquals("+919000000002", result.best?.number)
@@ -51,13 +51,13 @@ class CallHandlingTest {
     @Test
     fun tierTwoUsesRecentCallerWhenSpeechIsCloseButNotExact() {
         val contacts = listOf(
-            ContactsHelper.Match("Jawanraj", "+919000000003", 0.76)
+            ContactsHelper.Match("Vikramraj", "+919000000003", 0.76)
         )
         val recent = listOf(
-            ContactsHelper.Match("Jawan", "+919000000001")
+            ContactsHelper.Match("Vikram", "+919000000001")
         )
         val result = ContactsHelper.resolveCall(
-            spoken = "javan",
+            spoken = "vikran",
             contacts = contacts,
             recent = recent
         )
@@ -68,10 +68,10 @@ class CallHandlingTest {
     @Test
     fun tierTwoRejectsTwoEquallyStrongRecentCallers() {
         val recent = listOf(
-            ContactsHelper.Match("Jawan", "+919000000001"),
-            ContactsHelper.Match("Jawan", "+919000000004")
+            ContactsHelper.Match("Vikram", "+919000000001"),
+            ContactsHelper.Match("Vikram", "+919000000004")
         )
-        val result = ContactsHelper.resolveCall("jawan", emptyList(), recent)
+        val result = ContactsHelper.resolveCall("vikram", emptyList(), recent)
         // Same name, two numbers: never silently pick one.
         assertEquals(ContactsHelper.CallTier.CANDIDATES, result.tier)
         assertTrue(result.matches.size >= 2)
@@ -80,12 +80,12 @@ class CallHandlingTest {
     @Test
     fun tierThreeReturnsAtMostThreeCandidates() {
         val contacts = listOf(
-            ContactsHelper.Match("Krishna SRM", "+919000000001", 0.90),
-            ContactsHelper.Match("Krishna Home", "+919000000002", 0.89),
-            ContactsHelper.Match("Krishna Office", "+919000000003", 0.88),
-            ContactsHelper.Match("Krishnan", "+919000000004", 0.86)
+            ContactsHelper.Match("Arun SRM", "+919000000001", 0.90),
+            ContactsHelper.Match("Arun Home", "+919000000002", 0.89),
+            ContactsHelper.Match("Arun Office", "+919000000003", 0.88),
+            ContactsHelper.Match("Arunan", "+919000000004", 0.86)
         )
-        val result = ContactsHelper.resolveCall("krish", contacts)
+        val result = ContactsHelper.resolveCall("arun", contacts)
         assertEquals(ContactsHelper.CallTier.CANDIDATES, result.tier)
         assertTrue(result.matches.size <= ContactsHelper.MAX_CALL_CANDIDATES)
         assertTrue(result.matches.isNotEmpty())
@@ -95,7 +95,7 @@ class CallHandlingTest {
     fun unknownNameYieldsNoTier() {
         val result = ContactsHelper.resolveCall(
             "zzzz",
-            listOf(ContactsHelper.Match("Jawan", "+919000000001", 1.0))
+            listOf(ContactsHelper.Match("Vikram", "+919000000001", 1.0))
         )
         assertEquals(ContactsHelper.CallTier.NONE, result.tier)
         assertNull(result.best)
@@ -113,17 +113,17 @@ class CallHandlingTest {
 
     @Test
     fun callNameRoutesToContactTool() {
-        assertEquals("call_contact", tool("call Jawan"))
-        assertEquals("jawan", args("call Jawan")?.optString("name_or_number"))
+        assertEquals("call_contact", tool("call Vikram"))
+        assertEquals("vikram", args("call Vikram")?.optString("name_or_number"))
     }
 
     @Test
     fun callWithSimSlotCarriesSlotAndStripsItFromName() {
-        val a = args("call Jawan from SIM 1")
+        val a = args("call Vikram from SIM 1")
         assertNotNull(a)
-        assertEquals("jawan", a?.optString("name_or_number"))
+        assertEquals("vikram", a?.optString("name_or_number"))
         assertEquals(1, a?.optInt("sim"))
-        assertEquals(2, args("call Jawan on SIM 2")?.optInt("sim"))
+        assertEquals(2, args("call Vikram on SIM 2")?.optInt("sim"))
     }
 
     // ------------------------------------------------------- incoming call routing

@@ -11,12 +11,9 @@ class JulyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppSettings.init(this)
-        AuditLog.init(this)
         MyPeople.init(this)
-        GroqKey.init(this)
+        ApiKeys.init(this)
         Profiles.init(this)
-        CrashLog.install(this)
-        DiagnosticLogger.init(this)
         ProtectedApps.load(this)
         // Warn (in the log and the home screen) about finance-looking apps that
         // are not covered yet. This only lists local packages; nothing leaves

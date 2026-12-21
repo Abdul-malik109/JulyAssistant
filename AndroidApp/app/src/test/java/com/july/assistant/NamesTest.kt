@@ -8,29 +8,29 @@ class NamesTest {
 
     @Test
     fun normalizesPunctuationAndCase() {
-        assertEquals("sudharson", Names.normalize("Sudhar-Son"))
-        assertEquals("krishnasrm", Names.normalize("Krishna  S.R.M"))
+        assertEquals("lakshman", Names.normalize("Laksh-man"))
+        assertEquals("meeranair", Names.normalize("Meera  N.A.I.R"))
     }
 
     @Test
     fun hyphenatedContactMatchesSpokenName() {
-        assertEquals(1.0, Names.score("Sudhar-son", "sudharson"), 0.001)
+        assertEquals(1.0, Names.score("Laksh-man", "lakshman"), 0.001)
     }
 
     @Test
     fun oneLetterAccentDifferenceStillMatches() {
-        val score = Names.score("Sudhar-son", "sudharsan")
+        val score = Names.score("Laksh-man", "lakshmin")
         assertTrue("expected fuzzy hit, was $score", score >= Names.MATCH_THRESHOLD)
     }
 
     @Test
     fun initialsWithSpacesMatch() {
-        assertTrue(Names.score("Krishna SRM", "krishna s r m") >= Names.MATCH_THRESHOLD)
+        assertTrue(Names.score("Meera Nair", "meera n a i r") >= Names.MATCH_THRESHOLD)
     }
 
     @Test
     fun surnameOnlyMatches() {
-        assertTrue(Names.score("Krishna Home", "krishna home") >= Names.MATCH_THRESHOLD)
+        assertTrue(Names.score("Meera Nair", "meera nair") >= Names.MATCH_THRESHOLD)
     }
 
     @Test
@@ -45,14 +45,14 @@ class NamesTest {
 
     @Test
     fun oneLetterContactDoesNotMatchLongWords() {
-        assertEquals(0.0, Names.score("T", "jawan"), 0.0)
-        assertEquals(0.0, Names.score("EB", "jawan"), 0.0)
+        assertEquals(0.0, Names.score("T", "arun"), 0.0)
+        assertEquals(0.0, Names.score("EB", "arun"), 0.0)
     }
 
     @Test
     fun exactShortNameStillMatches() {
         assertEquals(1.0, Names.score("T", "t"), 0.001)
-        assertEquals(1.0, Names.score("Jawan", "jawan"), 0.001)
+        assertEquals(1.0, Names.score("Arun", "arun"), 0.001)
     }
 
     @Test
@@ -64,19 +64,19 @@ class NamesTest {
 
     @Test
     fun unrelatedNameDoesNotMatchInsideLongPhoneticKey() {
-        // "krishna srm" -> krsnsrm; "ansari" -> nsr. The short consonant
+        // "anusri venkatesh" -> nsrvnkts; "ansari" -> nsr. The short consonant
         // skeleton is a substring, but the names are unrelated.
-        assertEquals(0.0, Names.score("krishna srm", "ansari"), 0.0)
-        assertEquals(0.0, Names.score("Kissah", "ansari"), 0.0)
+        assertEquals(0.0, Names.score("anusri venkatesh", "ansari"), 0.0)
+        assertEquals(0.0, Names.score("Kavya", "ansari"), 0.0)
     }
 
     @Test
-    fun phoneticVariantKissahMatchesKrishna() {
+    fun phoneticSpeechVariantsMatchSavedNames() {
         assertTrue(
-            "expected phonetic hit, was ${Names.score("Krishna", "kissah")}",
-            Names.score("Krishna", "kissah") >= Names.MATCH_THRESHOLD
+            "expected phonetic hit, was ${Names.score("Karshan", "kassan")}",
+            Names.score("Karshan", "kassan") >= Names.MATCH_THRESHOLD
         )
-        assertTrue(Names.score("Krishna", "krishnah") >= Names.MATCH_THRESHOLD)
-        assertTrue(Names.score("Bharath", "barat") >= Names.MATCH_THRESHOLD)
+        assertTrue(Names.score("Karshan", "karshan") >= Names.MATCH_THRESHOLD)
+        assertTrue(Names.score("Meera", "mira") >= Names.MATCH_THRESHOLD)
     }
 }

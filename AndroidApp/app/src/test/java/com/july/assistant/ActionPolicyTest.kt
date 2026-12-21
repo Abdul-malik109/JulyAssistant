@@ -8,6 +8,42 @@ import org.junit.Test
 class ActionPolicyTest {
 
     @Test
+    fun pickBestRefusesSensitiveScreensBeforeScreenshot() {
+        assertFalse(
+            ActionPolicy.canCaptureScreen(
+                "com.phonepe.app",
+                listOf("Home", "Send money")
+            )
+        )
+        assertFalse(
+            ActionPolicy.canCaptureScreen(
+                "com.android.chrome",
+                listOf("Enter OTP", "Verify")
+            )
+        )
+        assertFalse(
+            ActionPolicy.canCaptureScreen(
+                "com.whatsapp",
+                listOf("Enter your PIN", "1", "2", "3", "4"),
+                hasPasswordField = true,
+                digitButtons = 10
+            )
+        )
+        assertTrue(
+            ActionPolicy.canCaptureScreen(
+                "com.whatsapp",
+                listOf("Arun", "Type a message")
+            )
+        )
+        assertTrue(
+            ActionPolicy.canCaptureScreen(
+                "com.android.chrome",
+                listOf("Mountain wallpapers", "Images")
+            )
+        )
+    }
+
+    @Test
     fun paymentAppsAreSensitive() {
         assertTrue(ActionPolicy.isSensitivePackage("com.phonepe.app"))
         assertTrue(ActionPolicy.isSensitivePackage("com.google.android.apps.nbu.paisa.user"))
@@ -38,7 +74,7 @@ class ActionPolicyTest {
         val decision = ActionPolicy.classifyType(
             packageName = "com.whatsapp",
             focusedFieldIsPassword = false,
-            screenTexts = listOf("Krishna", "Type a message")
+            screenTexts = listOf("Arun", "Type a message")
         )
         assertEquals(Risk.AUTO, decision.risk)
     }
@@ -81,7 +117,7 @@ class ActionPolicyTest {
     fun normalTapIsAllowed() {
         assertEquals(
             Risk.AUTO,
-            ActionPolicy.classifyClick("com.whatsapp", "Krishna", listOf("Krishna", "Type a message")).risk
+            ActionPolicy.classifyClick("com.whatsapp", "Arun", listOf("Arun", "Type a message")).risk
         )
     }
 

@@ -54,13 +54,6 @@ object ToolRegistry {
             properties = arrayOf("text" to prop("string", "Exact text to tap"))
         ),
         tool(
-            "highlight_on_screen",
-            "Show the user where an element is on screen without tapping it. " +
-                "Use for \"where is X\" or \"show me X\".",
-            required = listOf("target"),
-            properties = arrayOf("target" to prop("string", "Text/description of the element to circle"))
-        ),
-        tool(
             "type_text",
             "Type text into the currently focused text field on the current screen.",
             required = listOf("text"),
@@ -68,7 +61,7 @@ object ToolRegistry {
         ),
         tool(
             "send_whatsapp_message",
-            "Send, draft or edit a WhatsApp message. Use for \"message Krishna on WhatsApp " +
+            "Send, draft or edit a WhatsApp message. Use for \"message Arun on WhatsApp " +
                 "saying I will be late\". mode=append adds text to the existing message box; " +
                 "mode=replace_all_and_send clears the box, writes the new text and sends.",
             risk = Risk.CONFIRM,
@@ -288,7 +281,7 @@ object ToolRegistry {
         ),
         tool(
             "send_sms",
-            "Send a text message (SMS) to a contact. Use for 'text Krishna saying I am late'.",
+            "Send a text message (SMS) to a contact. Use for 'text Arun saying I am late'.",
             risk = Risk.CONFIRM,
             required = listOf("contact", "message"),
             properties = arrayOf(
@@ -436,12 +429,6 @@ object ToolRegistry {
             "download_image",
             "Download or save the main image currently open in Chrome by long-pressing it " +
                 "and choosing Download image.",
-            properties = emptyArray()
-        ),
-        tool(
-            "save_debug_log",
-            "Save a manual diagnostic snapshot of the current screen (interactive UI tree, " +
-                "foreground app, and recent command trace) to the local logs folder for debugging.",
             properties = emptyArray()
         ),
         tool(
@@ -691,7 +678,7 @@ object ToolRegistry {
      * has a safe general-purpose fallback. `ask_user` is always present.
      */
     private val BASE = listOf(
-        "ask_user", "open_app", "click_text", "highlight_on_screen", "type_text",
+        "ask_user", "open_app", "click_text", "type_text",
         "press_back", "go_home", "scroll_down", "scroll_up", "read_screen",
         "look_at_screen_or_camera"
     )

@@ -1,2 +1,0 @@
-class UnsupportedLoweringError(NotImplementedError):
-    pass

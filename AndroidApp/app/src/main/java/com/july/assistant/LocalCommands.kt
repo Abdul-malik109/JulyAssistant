@@ -56,13 +56,6 @@ object LocalCommands {
         RegexOption.IGNORE_CASE
     )
 
-    /** "save debug log" / "dump screen log" — 0-token diagnostic export. */
-    private val SAVE_DEBUG = Regex(
-        "\\b(?:save|dump|export|capture|copy)\\b.*\\b(?:debug|diagnostic|screen)\\s*(?:log|report)\\b|" +
-            "\\b(?:debug|diagnostic|screen)\\s*(?:log|report)\\b.*\\b(?:save|dump|export|capture|copy)\\b",
-        RegexOption.IGNORE_CASE
-    )
-
     /** Short phrases that stop the current reply but keep July listening. */
     private val INTERRUPT = Regex(
         "^\\s*(?:stop|stop talking|stop speaking|be quiet|quiet|silence|cancel|" +
@@ -234,15 +227,6 @@ object LocalCommands {
             "google\\s*play\\s*music|music)\\b",
         RegexOption.IGNORE_CASE
     )
-
-    /** "show me where the share button is", "point to settings". */
-    private val HIGHLIGHT_TARGET = Regex(
-        "^\\s*(?:please\\s+)?(?:show\\s+me\\s+where|point\\s+(?:me\\s+)?to|" +
-            "where\\s+is|highlight|circle)\\s+(?:the\\s+)?(.+?)" +
-            "(?:\\s+(?:is|on\\s+the\\s+screen|here))?\\s*[.!?]?\\s*$",
-        RegexOption.IGNORE_CASE
-    )
-
 
     private val VOLUME_NUMBER = Regex(
         "(?:volume|sound)\\s*(?:to|at|=)?\\s*(\\d{1,3})\\s*%?",
@@ -445,7 +429,6 @@ object LocalCommands {
         val clean = text.lowercase().trim()
         if (clean.isEmpty()) return null
         return when {
-            SAVE_DEBUG.containsMatchIn(clean) -> response("save_debug_log", JSONObject())
             timerDelete(clean) != null -> timerDelete(clean)!!
             DISMISS_TIMER.containsMatchIn(clean) -> response("dismiss_timer", JSONObject())
             DELETE_ALARM.containsMatchIn(clean) && !SET_ALARM.containsMatchIn(clean) ->
@@ -506,7 +489,6 @@ object LocalCommands {
                 "read_notifications", JSONObject().put("count", 3)
             )
             READ_SCREEN.containsMatchIn(clean) -> response("read_screen", JSONObject())
-            highlight(clean) != null -> highlight(clean)!!
             filterTab(clean) != null -> filterTab(clean)
             call(clean) != null -> call(clean)
             system(clean) != null -> system(clean)
@@ -649,15 +631,6 @@ object LocalCommands {
             }
         }
         return response("control_voice_recorder", args)
-    }
-
-    /** "show me where the share button is" → highlight without clicking. */
-    private fun highlight(text: String): JSONObject? {
-        val target = HIGHLIGHT_TARGET.find(text)?.groupValues?.get(1)
-            ?.trim()?.trim('"', '\'', '.', ',', ' ')
-            ?.takeIf { it.isNotEmpty() && it.length <= 60 }
-            ?: return null
-        return response("highlight_on_screen", JSONObject().put("target", target))
     }
 
     private fun filterTab(text: String): JSONObject? {
@@ -1195,7 +1168,7 @@ object LocalCommands {
         ) return null
         val raw = CALL.find(text)?.groupValues?.get(1)?.trim() ?: return null
         if (COMPLEX.containsMatchIn(raw)) return null
-        // "call Jawan from SIM 1" / "call Jawan on SIM 2".
+        // "call Vikram from SIM 1" / "call Vikram on SIM 2".
         val simRegex = Regex(
             "\\b(?:from|on|using)\\s+(?:sim\\s*)?([12])\\b",
             RegexOption.IGNORE_CASE

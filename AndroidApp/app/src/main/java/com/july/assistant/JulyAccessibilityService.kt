@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.animation.ValueAnimator
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -28,6 +29,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
@@ -89,65 +91,10 @@ class JulyAccessibilityService : AccessibilityService() {
     fun currentPackage(): String? = rootInActiveWindow?.packageName?.toString()
 
     /**
-     * Flattens the active window into interactive nodes for the diagnostic
-     * flight recorder. This is a bounded, read-only dump: at most 120 visible
-     * nodes, never any stored files or images.
+     * Raw screen-tree diagnostics are intentionally disabled: July keeps no
+     * on-disk diagnostic logs, screen captures or flight-recorder files.
      */
-    fun diagnosticTree(): List<DiagnosticLogger.Node> {
-        val root = rootInActiveWindow ?: return emptyList()
-        // Keep the privacy gate accurate: the screen that is visible now is the
-        // one whose text must be suppressed, even if the command began elsewhere.
-        root.packageName?.toString()?.let { pkg ->
-            DiagnosticLogger.current?.foregroundPackage = pkg
-        }
-        val out = mutableListOf<DiagnosticLogger.Node>()
-        collectDiagnosticNodes(root, out, 0, parentClickable = false)
-        return out.take(120)
-    }
-
-    private fun collectDiagnosticNodes(
-        node: AccessibilityNodeInfo,
-        out: MutableList<DiagnosticLogger.Node>,
-        depth: Int,
-        parentClickable: Boolean
-    ) {
-        if (depth > 40 || out.size >= 120) return
-        if (!node.isVisibleToUser) return
-        val text = node.text?.toString()?.trim().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val clickable = node.isClickable
-        val interesting = text.isNotEmpty() || desc.isNotEmpty() ||
-            clickable || node.isEditable || node.isScrollable || node.isCheckable
-        if (interesting) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.width() > 0 && r.height() > 0) {
-                out.add(
-                    DiagnosticLogger.Node(
-                        index = out.size,
-                        className = node.className?.toString().orEmpty(),
-                        viewId = node.viewIdResourceName,
-                        text = text,
-                        contentDescription = desc,
-                        left = r.left,
-                        top = r.top,
-                        right = r.right,
-                        bottom = r.bottom,
-                        clickable = clickable,
-                        checked = node.isChecked,
-                        editable = node.isEditable,
-                        scrollable = node.isScrollable,
-                        parentClickable = parentClickable,
-                        password = node.isPassword
-                    )
-                )
-            }
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            collectDiagnosticNodes(child, out, depth + 1, clickable)
-        }
-    }
+    fun diagnosticTree(): List<DiagnosticLogger.Node> = emptyList()
 
     /**
      * Browsers render page content inside a virtual WebView tree that
@@ -1283,7 +1230,6 @@ class JulyAccessibilityService : AccessibilityService() {
                 "bounds=${bounds.toShortString()} clicked=$clicked via=$via " +
                 "queryStillVisible=$afterQuery submitted=$cleared"
         )
-        if (cleared && bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
         return GeminiSendOutcome(true, enabled, clicked, cleared, via)
     }
 
@@ -2298,7 +2244,6 @@ class JulyAccessibilityService : AccessibilityService() {
                 }
                 if (clicked) {
                     if (bounds.width() > 0 && bounds.height() > 0) {
-                        showTargetRing(bounds)
                     }
                     return true
                 }
@@ -2492,7 +2437,7 @@ class JulyAccessibilityService : AccessibilityService() {
             node.text?.toString(), node.contentDescription?.toString()
         ).map { it.trim() }.filter { it.isNotEmpty() }
         if (labels.any { ActionPolicy.isHardBlockedClick(pkg, it) }) {
-            Log.w(TAG, "Hard guard refused tap on $pkg: $labels")
+            Log.w(TAG, "Hard guard refused a tap on $pkg")
             DiagnosticLogger.action(
                 DiagnosticLogger.current,
                 "hard_click_guard",
@@ -2509,7 +2454,6 @@ class JulyAccessibilityService : AccessibilityService() {
                 if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     val r = Rect()
                     n.getBoundsInScreen(r)
-                    if (r.width() > 0 && r.height() > 0) showTargetRing(r)
                     return true
                 }
                 break
@@ -2615,8 +2559,6 @@ class JulyAccessibilityService : AccessibilityService() {
             DiagnosticLogger.action(it, "dispatchGesture", x = x, y = y, matched = true)
         }
         lastInjectedGestureAt = System.currentTimeMillis()
-        showTargetRing(Rect((x - dp(18)).toInt(), (y - dp(18)).toInt(),
-            (x + dp(18)).toInt(), (y + dp(18)).toInt()))
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 70)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -2632,144 +2574,8 @@ class JulyAccessibilityService : AccessibilityService() {
         return super.dispatchGesture(gesture, null, null)
     }
 
-    // ------------------------------------------------------------------ lasso ring
-
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var lastInjectedGestureAt = 0L
-    private var ringView: TargetRingView? = null
-
-    /**
-     * Draws a short, non-touchable glowing ring around [rect] so the user can
-     * see exactly what July is about to touch. Lasts 700 ms and then removes
-     * itself; safe to call from any worker thread.
-     */
-    fun showTargetRing(rect: Rect) {
-        if (rect.width() <= 0 || rect.height() <= 0) return
-        mainHandler.post {
-            val wm = getSystemService(WindowManager::class.java) ?: return@post
-            val view = ringView ?: TargetRingView(this).also {
-                ringView = it
-                val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    PixelFormat.TRANSLUCENT
-                )
-                runCatching { wm.addView(it, params) }
-            }
-            view.show(rect, dp(700))
-        }
-    }
-
-    /** Inner overlay view: one ring, one 700 ms pulse, no touch handling. */
-    private inner class TargetRingView(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.parseColor("#39D7FF")
-        }
-        private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.parseColor("#7FE9FF")
-        }
-        private var cx = 0f
-        private var cy = 0f
-        private var halfW = 0f
-        private var halfH = 0f
-        private var progress = 0f
-        private var animator: ValueAnimator? = null
-
-        fun show(rect: Rect, durationMs: Int) {
-            cx = rect.exactCenterX()
-            cy = rect.exactCenterY()
-            halfW = (rect.width() / 2f).coerceAtLeast(dp(14).toFloat())
-            halfH = (rect.height() / 2f).coerceAtLeast(dp(14).toFloat())
-            animator?.cancel()
-            animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = durationMs.toLong()
-                interpolator = DecelerateInterpolator()
-                addUpdateListener {
-                    progress = it.animatedValue as Float
-                    invalidate()
-                }
-                start()
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val t = progress.coerceIn(0f, 1f)
-            val alpha = ((1f - t) * 255).toInt().coerceIn(0, 255)
-            val inflate = 1f + 0.12f * t
-            val pad = dp(8).toFloat()
-            val rect = RectF(
-                cx - (halfW + pad) * inflate,
-                cy - (halfH + pad) * inflate,
-                cx + (halfW + pad) * inflate,
-                cy + (halfH + pad) * inflate
-            )
-            val radius = dp(18).toFloat()
-            paint.color = Color.argb(alpha, 0x39, 0xD7, 0xFF)
-            paint.strokeWidth = dp(3).toFloat() * (1.15f - 0.25f * t)
-            canvas.drawRoundRect(rect, radius, radius, paint)
-            glow.color = Color.argb((alpha * 0.45f).toInt(), 0x7F, 0xE9, 0xFF)
-            glow.strokeWidth = dp(8).toFloat() * (1f - t)
-            canvas.drawRoundRect(rect, radius, radius, glow)
-        }
-    }
-
-    /**
-     * "Show me where <target> is": lassos the matching control without tapping
-     * it. Returns the target's position description, or null if not found.
-     */
-    fun highlightOnScreen(target: String): String? {
-        if (target.isBlank()) return null
-        val root = rootInActiveWindow ?: return null
-        val node = findLabelNode(root, target.trim(), 0) ?: return null
-        val r = Rect()
-        node.getBoundsInScreen(r)
-        if (r.width() <= 0 || r.height() <= 0) return null
-        showTargetRing(r)
-        val dm = resources.displayMetrics
-        val v = when {
-            r.centerY() < dm.heightPixels * 0.33f -> "near the top"
-            r.centerY() > dm.heightPixels * 0.66f -> "near the bottom"
-            else -> "in the middle"
-        }
-        val h = when {
-            r.centerX() < dm.widthPixels * 0.33f -> "on the left"
-            r.centerX() > dm.widthPixels * 0.66f -> "on the right"
-            else -> "in the centre"
-        }
-        return "$v of the screen, $h"
-    }
-
-    private fun findLabelNode(
-        node: AccessibilityNodeInfo,
-        target: String,
-        depth: Int
-    ): AccessibilityNodeInfo? {
-        if (depth > 34 || !node.isVisibleToUser) return null
-        val text = node.text?.toString()?.trim().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val matches = text.equals(target, ignoreCase = true) ||
-            desc.equals(target, ignoreCase = true) ||
-            (target.length >= 3 && (text.contains(target, ignoreCase = true) ||
-                desc.contains(target, ignoreCase = true)))
-        if (matches) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.width() > 0 && r.height() > 0) return node
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            findLabelNode(child, target, depth + 1)?.let { return it }
-        }
-        return null
-    }
 
     private fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
         val args = Bundle()
@@ -3359,7 +3165,6 @@ class JulyAccessibilityService : AccessibilityService() {
     private fun tapWhatsAppContainer(container: AccessibilityNodeInfo): Boolean {
         val bounds = Rect()
         container.getBoundsInScreen(bounds)
-        if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
         if (container.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         return bounds.width() > 0 && bounds.height() > 0 &&
             gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
@@ -3512,7 +3317,6 @@ class JulyAccessibilityService : AccessibilityService() {
         val target = whatsAppRowContainer(node)
         val bounds = Rect()
         target.getBoundsInScreen(bounds)
-        if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
         return tapNode(target) ||
             (bounds.width() > 0 && gestureAt(
                 bounds.centerX().toFloat(), bounds.centerY().toFloat()
@@ -3700,7 +3504,6 @@ class JulyAccessibilityService : AccessibilityService() {
                 if (node != null) {
                     val bounds = Rect()
                     node.getBoundsInScreen(bounds)
-                    if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
                     tapped = tapNode(node) || (bounds.width() > 0 && gestureAt(
                         bounds.centerX().toFloat(), bounds.centerY().toFloat()
                     ))
@@ -3772,7 +3575,7 @@ class JulyAccessibilityService : AccessibilityService() {
         // Hard package guards ignore allowRisky entirely.
         val currentPkg = rootInActiveWindow?.packageName?.toString()
         if (ActionPolicy.isHardBlockedClick(currentPkg, targetText)) {
-            Log.w(TAG, "Hard guard refused risky tap on $currentPkg: $targetText")
+            Log.w(TAG, "Hard guard refused a risky tap on $currentPkg")
             DiagnosticLogger.action(
                 DiagnosticLogger.current,
                 "hard_click_guard",
@@ -3783,12 +3586,12 @@ class JulyAccessibilityService : AccessibilityService() {
             return false
         }
         if (!allowRisky && ActionPolicy.isBlockedClickTarget(targetText)) {
-            Log.w(TAG, "Refused risky tap: $targetText")
+            Log.w(TAG, "Refused a risky tap")
             return false
         }
         // Hard stop on PIN / password / OTP screens, including custom digit pads.
         if (secretEntryDetected()) {
-            Log.w(TAG, "Refused tap on a secret-entry screen: $targetText")
+            Log.w(TAG, "Refused a tap on a secret-entry screen")
             return false
         }
         val root = rootInActiveWindow
@@ -3799,7 +3602,7 @@ class JulyAccessibilityService : AccessibilityService() {
 
         val pkg = root.packageName?.toString()
         val browser = isBrowserPackage(pkg)
-        Log.d(TAG, "Searching for '$targetText' in app: $pkg")
+        Log.d(TAG, "Searching for a target label in app: $pkg")
         val node = (if (browser) {
             findBrowserNode(root, targetText) ?: findBestNode(root, targetText)
         } else {
@@ -3813,7 +3616,7 @@ class JulyAccessibilityService : AccessibilityService() {
             val bounds = Rect()
             gestureTarget.getBoundsInScreen(bounds)
             if (bounds.width() > 0 && bounds.height() > 0 && gestureTap(gestureTarget)) {
-                Log.d(TAG, "Gesture-tapped '$targetText'.")
+                Log.d(TAG, "Gesture-tapped the target.")
                 return true
             }
         }
@@ -3828,7 +3631,7 @@ class JulyAccessibilityService : AccessibilityService() {
                     continue
                 }
                 if (clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    Log.d(TAG, "Clicked '$targetText'.")
+                    Log.d(TAG, "Clicked the target.")
                     return true
                 }
                 // WebView links and filter chips often advertise clickable but
@@ -3837,7 +3640,7 @@ class JulyAccessibilityService : AccessibilityService() {
             }
             clickableNode = clickableNode.parent
         }
-        Log.d(TAG, "ACTION_CLICK failed for '$targetText'; trying a gesture tap.")
+        Log.d(TAG, "ACTION_CLICK failed for the target; trying a gesture tap.")
         return gestureTap(clickableNode ?: node)
     }
 
@@ -4246,7 +4049,6 @@ class JulyAccessibilityService : AccessibilityService() {
         row.getBoundsInScreen(rowBounds)
         val titleBounds = Rect()
         chosen.node.getBoundsInScreen(titleBounds)
-        if (rowBounds.width() > 0 && rowBounds.height() > 0) showTargetRing(rowBounds)
 
         var clicked = row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         if (!clicked && titleBounds.width() > 0 && titleBounds.height() > 0) {
@@ -4339,7 +4141,6 @@ class JulyAccessibilityService : AccessibilityService() {
                     ?: target.contentDescription?.toString()?.trim().orEmpty()
                 val bounds = Rect()
                 target.getBoundsInScreen(bounds)
-                if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
                 val tapped = tapNode(target) ||
                     (bounds.width() > 0 && gestureAt(
                         bounds.centerX().toFloat(), bounds.centerY().toFloat()
@@ -4409,7 +4210,6 @@ class JulyAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         target.getBoundsInScreen(bounds)
         if (bounds.width() <= 0 || bounds.height() <= 0) return false
-        showTargetRing(bounds)
         var clicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         if (!clicked) {
             clicked = gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
@@ -4508,7 +4308,6 @@ class JulyAccessibilityService : AccessibilityService() {
             val cand = hit.candidate
             lastCandidate = cand
             val bounds = Rect(cand.left, cand.top, cand.right, cand.bottom)
-            if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
             if (cand.selected || youtubeVideosTabVerified(rootInActiveWindow)) {
                 lastYouTubeVideosTabBottom = cand.bottom
                 DiagnosticLogger.action(
@@ -5166,7 +4965,6 @@ class JulyAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         row.getBoundsInScreen(bounds)
         val description = describeYouTubeVideoRow(row, bounds)
-        if (bounds.width() > 0 && bounds.height() > 0) showTargetRing(bounds)
         var clickResult = ""
         var verified = false
         val target = nearestClickable(row)
@@ -5765,7 +5563,6 @@ class JulyAccessibilityService : AccessibilityService() {
             val bounds = Rect()
             button.getBoundsInScreen(bounds)
             if (bounds.width() > 0 && bounds.height() > 0) {
-                showTargetRing(bounds)
                 val gestured = gestureAt(
                     bounds.centerX().toFloat(),
                     bounds.centerY().toFloat()
@@ -5915,7 +5712,6 @@ class JulyAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
         if (bounds.width() <= 0 || bounds.height() <= 0) return
-        showTargetRing(bounds)
         val clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         if (!clicked) {
             gestureAt(bounds.centerX().toFloat(), bounds.centerY().toFloat())
@@ -7499,7 +7295,16 @@ class JulyAccessibilityService : AccessibilityService() {
 
     fun setClipboard(text: String) {
         val cm = getSystemService(ClipboardManager::class.java) ?: return
-        cm.setPrimaryClip(ClipData.newPlainText("July", text))
+        val clip = ClipData.newPlainText("July", text)
+        val extras = PersistableBundle()
+        if (Build.VERSION.SDK_INT >= 33) {
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        } else {
+            // Android 12 and below use this platform-recognised extra key.
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        clip.description.extras = extras
+        cm.setPrimaryClip(clip)
     }
 
     // ------------------------------------------------------------------ Gmail
@@ -9774,7 +9579,7 @@ class JulyAccessibilityService : AccessibilityService() {
         return null
     }
 
-    // Fuzzy matching survives misheard names such as "Krishna SRM".
+    // Fuzzy matching survives misheard names such as "Arun SRM".
     private fun closeMatch(target: String, screenText: String): Boolean {
         val tWords = target.lowercase().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tWords.isEmpty()) return false

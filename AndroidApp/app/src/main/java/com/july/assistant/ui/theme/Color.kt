@@ -2,26 +2,28 @@ package com.july.assistant.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// "Aurora" palette — midnight indigo with mint and rose accents.
+// "Obsidian Frost" — a calm, low-glare charcoal palette with smoked bronze
+// ambient warmth and a muted sage accent.
 
-val AuroraViolet = Color(0xFF6C5CE7)
-val AuroraVioletDeep = Color(0xFF4B3FD1)
-val AuroraMint = Color(0xFF00C2A8)
-val AuroraMintDeep = Color(0xFF008F7D)
-val AuroraRose = Color(0xFFE06A93)
-val AuroraAmber = Color(0xFFF2B34B)
+val Obsidian = Color(0xFF0E0E0F)
+val ObsidianTint = Color(0xFF141416)
+val ObsidianElevated = Color(0xFF1A1A1C)
 
-val Midnight = Color(0xFF08080F)
-val MidnightSurface = Color(0xFF111120)
-val MidnightElevated = Color(0xFF191929)
-val MidnightOutline = Color(0xFF2A2A3D)
+val GlassTop = Color(0x14FFFFFF)      // white @ 8%
+val GlassBottom = Color(0x0DFFFFFF)   // white @ 5%
+val GlassRimTop = Color(0x29FFFFFF)   // white @ 16%
+val GlassRimBottom = Color(0x0AFFFFFF) // white @ 4%
 
-val Dawn = Color(0xFFF6F5FC)
-val DawnSurface = Color(0xFFFFFFFF)
-val DawnElevated = Color(0xFFEFEDFA)
-val DawnOutline = Color(0xFFDDD9EF)
+val TextPrimary = Color(0xFFF2F2F2)
+val TextSecondary = Color(0xFFD3D3D3)
+val TextMuted = Color(0xFF9E9E9E)
 
-val Ink = Color(0xFFEDEBFF)
-val InkMuted = Color(0xFF9D9AB8)
-val InkDark = Color(0xFF17162B)
-val InkDarkMuted = Color(0xFF615E7A)
+val Sage = Color(0xFF74A266)
+val SageSoft = Color(0xFF8FBA82)
+val Crimson = Color(0xFFB81908)
+val CrimsonSoft = Color(0xFFD45B4E)
+
+val BronzeGlow = Color(0xFF52392C)
+val SageGlow = Color(0xFF74A266)
+
+val Hairline = Color(0xFF2A2A2C)

@@ -4,7 +4,7 @@ package com.july.assistant
  * Pure text helpers for matching spoken names against saved contact names.
  *
  * Speech recognition rarely returns the exact spelling of a saved contact
- * ("sudharson" vs "Sudhar-son", "Krishna SRM" vs "krishna s r m"), and Indian
+ * ("lakshman" vs "Laksh-man", "Meera Nair" vs "meera n a i r"), and Indian
  * names in particular vary by one or two letters. Everything here is plain
  * Kotlin so it can be unit-tested without Android.
  */
@@ -40,10 +40,10 @@ object Names {
      * Consonant skeleton used for Indian-English phonetic matching.
      *
      * Speech recognition frequently drops or reshapes vowels and aspirated
-     * consonants: "Krishna" becomes "kissah" or "krishnah", "Bharath" becomes
-     * "barat". Mapping the common Indian transliteration pairs and keeping only
+     * consonants: "Karthik" becomes "kattik" or "karthik", "Meera" becomes
+     * "mira". Mapping the common Indian transliteration pairs and keeping only
      * consonants makes those variants collide without turning every name into
-     * the same key. Examples: Krishna -> krshn, kissah -> ksh.
+     * the same key. Examples: Karthik -> krtc, kattik -> ktk.
      */
     fun phoneticKey(value: String): String {
         var s = normalize(value)
@@ -64,7 +64,7 @@ object Names {
             .replace("w", "v")
             .replace("y", "i")
             // Remaining standalone "h" is usually noise from speech
-            // recognition ("kissah" for "Krishna").
+            // recognition ("kattik" for "Karthik").
             .replace("h", "")
         val consonants = s.filter { it !in "aeiou" }
         val key = if (consonants.isEmpty()) s.take(1) else consonants
@@ -86,7 +86,7 @@ object Names {
         if (shortest < 2) return 0.0
         // A consonant skeleton must cover a real share of the name. Otherwise
         // a short unrelated key hides inside a longer one ("ansari" -> nsr is
-        // only 3/7 of "krishna srm" -> krsnsrm, so it must not match).
+        // only 3/8 of "anusri venkatesh" -> nsrvnkts, so it must not match).
         if (shortest.toDouble() / longest < 0.5) return 0.0
         if (x.contains(y) || y.contains(x)) return 0.88
         if (isSubsequence(x, y) || isSubsequence(y, x)) return 0.80
@@ -143,8 +143,8 @@ object Names {
         if (q.length < 3) return 0.0
 
         var best = similarity(n, q)
-        // Phonetic matching catches STT variants such as "kissah" for
-        // "Krishna" where edit distance alone falls below the cut-off.
+        // Phonetic matching catches STT variants such as "kattik" for
+        // "Karthik" where edit distance alone falls below the cut-off.
         val phonetic = phoneticSimilarity(n, q)
         if (phonetic > 0) best = maxOf(best, phonetic)
         if (q.length >= 4) {

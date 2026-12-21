@@ -1,9 +1,27 @@
-# Pulled diagnostic logs (may contain screen text; keep local only)
+# Secrets and local configuration
+.env
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# Local diagnostic / crash output
 debug_logs/
+logs/
+*.log
+hs_err_pid*.log
+replay_pid*.log
+
+# Build outputs and generated files
+*.apk
+*.aab
+mapping.txt
+.gradle/
+.idea/
+.kotlin/
+build/
+app/build/
+app/.cxx/
 
 # Python virtual environment used for offline tooling
 .venv/
-
-# Local notes and scratch output
-logs/
-*.log

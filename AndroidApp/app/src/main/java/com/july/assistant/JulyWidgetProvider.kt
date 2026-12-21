@@ -17,6 +17,13 @@ import android.widget.RemoteViews
  */
 class JulyWidgetProvider : AppWidgetProvider() {
 
+    override fun onReceive(context: Context, intent: Intent) {
+        // Exported only so the launcher can deliver widget updates. Ignore any
+        // other action that another app might try to send.
+        if (intent.action != AppWidgetManager.ACTION_APPWIDGET_UPDATE) return
+        super.onReceive(context, intent)
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,

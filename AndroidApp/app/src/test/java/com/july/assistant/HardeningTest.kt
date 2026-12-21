@@ -13,28 +13,28 @@ class HardeningTest {
     @Test
     fun chatWithMoneyWordsIsNotTreatedAsAPaymentScreen() {
         val chat = listOf(
-            "Krishna",
+            "Arun",
             "I will send money tomorrow, need your upi id",
             "ok",
             "Type a message"
         )
-        val decision = ActionPolicy.classifyClick("com.whatsapp", "Krishna", chat)
+        val decision = ActionPolicy.classifyClick("com.whatsapp", "Arun", chat)
         assertEquals(Risk.AUTO, decision.risk)
     }
 
     @Test
     fun chatStillBlocksASecretEntryScreen() {
         val chat = listOf("Enter PIN", "1", "2", "3", "4")
-        val decision = ActionPolicy.classifyClick("com.whatsapp", "Krishna", chat)
+        val decision = ActionPolicy.classifyClick("com.whatsapp", "Arun", chat)
         assertEquals(Risk.BLOCK, decision.risk)
     }
 
     @Test
     fun bankPackageStillBlocksChatLikeText() {
-        val texts = listOf("send money", "upi id", "Krishna")
+        val texts = listOf("send money", "upi id", "Arun")
         assertEquals(
             Risk.BLOCK,
-            ActionPolicy.classifyClick("com.hdfcbank.mobilebanking", "Krishna", texts).risk
+            ActionPolicy.classifyClick("com.hdfcbank.mobilebanking", "Arun", texts).risk
         )
     }
 
@@ -81,7 +81,7 @@ class HardeningTest {
     fun normalSmsCanBeRead() {
         assertFalse(
             NotificationPolicy.isSensitiveMessage(
-                "Krishna", "Are we still meeting at 6? I will bring the notes."
+                "Arun", "Are we still meeting at 6? I will bring the notes."
             )
         )
     }

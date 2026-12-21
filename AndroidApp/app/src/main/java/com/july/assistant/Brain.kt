@@ -1,4 +1,4 @@
-﻿package com.july.assistant
+package com.july.assistant
 
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,7 +106,7 @@ object Brain {
     fun brainKey(): String {
         ApiKeys.get("brain").takeIf { it.isNotEmpty() }?.let { return it }
         val legacyGemini = ApiKeys.get("gemini")
-        val legacyGroq = ApiKeys.get("groq").ifEmpty { BuildConfig.GROQ_API_KEY }
+        val legacyGroq = ApiKeys.get("groq")
         return when {
             legacyGroq.isNotEmpty() -> legacyGroq
             legacyGemini.isNotEmpty() -> legacyGemini
@@ -142,7 +142,7 @@ object Brain {
             if (brain.isNotEmpty()) return brain
         }
         ApiKeys.get("stt").takeIf { it.isNotEmpty() }?.let { return it }
-        return ApiKeys.get("groq").ifEmpty { BuildConfig.GROQ_API_KEY }
+        return ApiKeys.get("groq")
     }
 
     fun sttBaseUrl(): String {
@@ -185,7 +185,7 @@ object Brain {
         "stt" -> sttKey()
         "tts" -> ttsKey()
         "groq" -> {
-            val legacy = ApiKeys.get("groq").ifEmpty { BuildConfig.GROQ_API_KEY }
+            val legacy = ApiKeys.get("groq")
             if (legacy.isNotEmpty()) legacy
             else if (format() == ApiFormat.OPENAI) brainKey() else ""
         }
@@ -213,7 +213,7 @@ object Brain {
     fun labelFor(id: String): String = when (id) {
         "brain", "groq", "gemini" -> {
             val key = brainKey()
-            "Brain Â· ${format().label} Â· ${hostOf(baseUrl(key))}"
+            "Brain · ${format().label} · ${hostOf(baseUrl(key))}"
         }
         else -> id
     }
@@ -368,13 +368,13 @@ object Brain {
             }
             extra.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             if (conn.responseCode != 200) {
-                Log.w(TAG, "GET $url HTTP ${conn.responseCode}")
+                Log.w(TAG, "GET request HTTP ${conn.responseCode}")
                 null
             } else {
                 parse(JSONObject(conn.inputStream.bufferedReader().readText()))
             }
         } catch (e: Exception) {
-            Log.w(TAG, "GET $url failed", e)
+            Log.w(TAG, "GET request failed (${e.javaClass.simpleName})")
             null
         } finally {
             conn?.disconnect()
@@ -399,10 +399,10 @@ object Brain {
             val model = chain[index++]
             val answer = runCatching {
                 probeOnce(format, base, key, model)
-            }.getOrElse { e -> "No connection Â· ${e.message ?: "network error"}" }
+            }.getOrElse { e -> "No connection · ${e.message ?: "network error"}" }
             if (answer.startsWith("HTTP 200") || answer.startsWith("Connected")) {
                 val ms = System.currentTimeMillis() - started
-                return "Connected Â· ${format.label} Â· $model Â· ${ms}ms"
+                return "Connected · ${format.label} · $model · ${ms}ms"
             }
             last = answer
             if ((answer.startsWith("HTTP 404") || answer.contains("not found", true)) && !healed) {
@@ -445,18 +445,18 @@ object Brain {
                     val arr = runCatching { JSONObject(raw).optJSONArray(arrayName) }.getOrNull()
                     if (format == ApiFormat.ANTHROPIC) {
                         val content = runCatching { JSONObject(raw).optJSONArray("content") }.getOrNull()
-                        if (content != null && content.length() > 0) "HTTP 200 Â· $model"
-                        else "HTTP 200 Â· reply had no content"
+                        if (content != null && content.length() > 0) "HTTP 200 · $model"
+                        else "HTTP 200 · reply had no content"
                     } else if (arr != null && arr.length() > 0) {
-                        "HTTP 200 Â· $model"
+                        "HTTP 200 · $model"
                     } else {
-                        "HTTP 200 Â· reply had no $arrayName"
+                        "HTTP 200 · reply had no $arrayName"
                     }
                 }
-                401, 403 -> "HTTP $code Â· Invalid Key Â· ${failureDetail(code, raw)}"
-                404 -> "HTTP 404 Â· Model Retired Â· ${failureDetail(code, raw)}"
-                429 -> "HTTP 429 Â· Quota Exceeded Â· ${failureDetail(code, raw)}"
-                else -> "HTTP $code Â· ${failureDetail(code, raw)}"
+                401, 403 -> "HTTP $code · Invalid Key · ${failureDetail(code, raw)}"
+                404 -> "HTTP 404 · Model Retired · ${failureDetail(code, raw)}"
+                429 -> "HTTP 429 · Quota Exceeded · ${failureDetail(code, raw)}"
+                else -> "HTTP $code · ${failureDetail(code, raw)}"
             }
         } finally {
             runCatching { conn?.disconnect() }
@@ -544,7 +544,7 @@ object Brain {
                 is BrainResult.Fail -> {
                     last = result
                     BrainState.lastError.value =
-                        "${format.label}: ${friendly(result.kind)} Â· ${result.detail.take(120)}"
+                        "${format.label}: ${friendly(result.kind)} · ${result.detail.take(120)}"
                     BrainState.lastFailure.value = result.kind.name
                     if (result.kind == BrainFailure.AUTH ||
                         result.kind == BrainFailure.NO_KEY ||
@@ -614,7 +614,7 @@ object Brain {
             val code = conn.responseCode
             if (code != 200) {
                 val text = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull()
-                Log.w(TAG, "$label HTTP $code: ${text?.take(200)}")
+                Log.w(TAG, "$label HTTP $code")
                 return BrainResult.Fail(httpFailure(code, text), failureDetail(code, text))
             }
             val root = JSONObject(conn.inputStream.bufferedReader().readText())
@@ -624,7 +624,7 @@ object Brain {
                 ApiFormat.GEMINI -> parseGemini(root, label, model)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "$label request failed", e)
+            Log.w(TAG, "$label request failed (${e.javaClass.simpleName})")
             BrainResult.Fail(BrainFailure.NETWORK, e.message ?: "network error")
         } finally {
             runCatching { conn?.disconnect() }

@@ -226,7 +226,7 @@ object RecorderGate {
 
 /**
  * Normalises Google account identifiers so a spelled-out hint
- * ("d-r-e-w-m-a-x-i-n-e-7-2") and an email ("drewmaxine72@gmail.com") both
+ * ("m-e-e-r-a-n-a-i-r-7-2") and an email ("meeranair72@gmail.com") both
  * match the same account row.
  */
 object DriveAccounts {
@@ -255,7 +255,7 @@ object DriveAccounts {
     /**
      * Scores how well [candidate] (an account label/email on the picker)
      * matches the spoken [hint]. Handles spelled-out letters, reordered names,
-     * and speech-recognition phonetic slips ("drew maxin 72", "true maxine").
+     * and speech-recognition phonetic slips ("meera nair 72", "true meera").
      */
     fun score(hint: String?, candidate: String?): Double {
         val h = normalize(hint)
@@ -274,7 +274,7 @@ object DriveAccounts {
 
         if (c.contains(h) || h.contains(c)) return 0.94
 
-        // Anagram of letters ("Maxine Drew" vs "drewmaxine").
+        // Anagram of letters ("Meera Nair" vs "meeranair").
         val hintLetters = h.filter { it.isLetter() }
         val candidateLetters = c.filter { it.isLetter() }
         if (hintLetters.length >= 5 && hintLetters.length == candidateLetters.length &&
@@ -314,7 +314,7 @@ object DriveAccounts {
 /**
  * Decides whether "switch account" belongs to Gmail or Drive.
  *
- * The old default was always Drive, so "go to gmail and switch to Maxine Drew"
+ * The old default was always Drive, so "go to gmail and switch to Meera Nair"
  * opened Drive. An explicit target wins; otherwise Gmail wins when it is in the
  * foreground, named in the command, or named in an earlier step of the same
  * multi-step command. Everything else keeps the existing Drive behaviour.
@@ -361,9 +361,9 @@ object GoogleAccountTarget {
  * Turns dictated email addresses into real ones and keeps email drafting
  * decisions out of Android code so they can be unit-tested.
  *
- * Speech recognisers rarely return an address: "hiridikadersh at the rate
+ * Speech recognisers rarely return an address: "karthikadersh at the rate
  * gmail dot co dot in" is the normal input, and people also spell the local
- * part as "h-i-r-i-d-i-k-a-d-e-r-s-h".
+ * part as "k-a-r-t-h-i-k-a-d-e-r-s-h".
  */
 object EmailHelper {
 
@@ -374,7 +374,7 @@ object EmailHelper {
     private val DOT = Regex("\\s+dot\\s+", RegexOption.IGNORE_CASE)
     private val VALID = Regex("^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$")
 
-    /** "h-i-r-i-d-i-k" and "h. i. r. i" -> one word. */
+    /** "k-a-r-t-h-i-k" and "k. a. r. t" -> one word. */
     private fun collapseSpelled(input: String): String {
         val tokens = input.trim().split(Regex("\\s+"))
         if (tokens.size >= 4 && tokens.all { it.length == 1 && it[0].isLetterOrDigit() }) {
@@ -429,8 +429,8 @@ object EmailHelper {
     }
 
     /**
-     * Account hints may be spoken addresses ("maxine at the rate gmail dot
-     * com") or plain names ("Maxine Drew"). Only addresses are rewritten, so a
+     * Account hints may be spoken addresses ("meera at the rate gmail dot
+     * com") or plain names ("Meera Nair"). Only addresses are rewritten, so a
      * name still reaches DriveAccounts' fuzzy matcher intact.
      */
     fun normalizeAccountHint(raw: String?): String {
@@ -442,8 +442,8 @@ object EmailHelper {
 
 /**
  * Decides whether the account at the top of Gmail's picker is already the one
- * the user asked for. Both the display name ("Maxine Drew") and the address
- * ("drewmaxine72@gmail.com") must match cleanly, using the same fuzzy scoring
+ * the user asked for. Both the display name ("Meera Nair") and the address
+ * ("meeranair72@gmail.com") must match cleanly, using the same fuzzy scoring
  * the Drive account picker uses.
  */
 object GmailAccountMatch {
@@ -1130,8 +1130,15 @@ object CalendarDates {
             if (day != null && day in 1..31) {
                 out.set(year, month.value, day)
                 // "December 20" said in January means this coming December,
-                // not eleven months ago.
-                if (year == now.get(Calendar.YEAR) && out.timeInMillis < System.currentTimeMillis()) {
+                // not eleven months ago. Compare against the supplied `now`
+                // (not the wall clock) and keep today's date as today.
+                val today = (now.clone() as Calendar).apply {
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                if (year == now.get(Calendar.YEAR) && out.timeInMillis < today.timeInMillis) {
                     out.add(Calendar.YEAR, 1)
                 }
             }
@@ -1493,7 +1500,7 @@ object WhatsAppCommand {
 
 /**
  * Picks the exact name to type into WhatsApp's search box. A MyPeople alias
- * ("kissah" -> "Krishna") always resolves to the saved contact name before
+ * ("arun" -> "Arun") always resolves to the saved contact name before
  * anything else, so the raw alias is never searched.
  */
 object WhatsAppContactRouting {

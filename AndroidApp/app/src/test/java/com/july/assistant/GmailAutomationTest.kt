@@ -25,9 +25,9 @@ class GmailAutomationTest {
     @Test
     fun spokenAddressWithAtTheRate() {
         assertEquals(
-            "hiridikadersh@gmail.co.in",
+            "karthikadersh@gmail.co.in",
             EmailHelper.normalizeSpokenEmail(
-                "hiridikadersh at the rate gmail dot co dot in"
+                "karthikadersh at the rate gmail dot co dot in"
             )
         )
     }
@@ -35,17 +35,17 @@ class GmailAutomationTest {
     @Test
     fun spokenAddressWithPlainAt() {
         assertEquals(
-            "hiridikadersh@gmail.co.in",
-            EmailHelper.normalizeSpokenEmail("hiridikadersh at gmail dot co dot in")
+            "karthikadersh@gmail.co.in",
+            EmailHelper.normalizeSpokenEmail("karthikadersh at gmail dot co dot in")
         )
     }
 
     @Test
     fun spelledOutLocalPartCollapses() {
         assertEquals(
-            "hiridikadersh@gmail.co.in",
+            "karthikadersh@gmail.co.in",
             EmailHelper.normalizeSpokenEmail(
-                "h-i-r-i-d-i-k-a-d-e-r-s-h at gmail.co.in"
+                "k-a-r-t-h-i-k-a-d-e-r-s-h at gmail.co.in"
             )
         )
     }
@@ -53,20 +53,20 @@ class GmailAutomationTest {
     @Test
     fun spacedLettersCollapse() {
         assertEquals(
-            "drewmaxine72@gmail.com",
+            "meeranair72@gmail.com",
             EmailHelper.normalizeSpokenEmail(
-                "d r e w m a x i n e 7 2 at gmail dot com"
+                "m e e r a n a i r 7 2 at gmail dot com"
             )
         )
     }
 
     @Test
     fun spokenAddressIsDetectedButNamesAreNot() {
-        assertTrue(EmailHelper.looksSpokenEmail("Hiridik at the rate gmail dot com"))
+        assertTrue(EmailHelper.looksSpokenEmail("Karthik at the rate gmail dot com"))
         assertTrue(EmailHelper.looksSpokenEmail("boss@example.com"))
-        assertFalse(EmailHelper.looksSpokenEmail("Hiridik"))
-        assertTrue(EmailHelper.isEmail("hiridikadersh@gmail.co.in"))
-        assertNull(EmailHelper.emailOrNull("Hiridik"))
+        assertFalse(EmailHelper.looksSpokenEmail("Karthik"))
+        assertTrue(EmailHelper.isEmail("karthikadersh@gmail.co.in"))
+        assertNull(EmailHelper.emailOrNull("Karthik"))
     }
 
     // ------------------------------------------------------- privacy filtering
@@ -91,7 +91,7 @@ class GmailAutomationTest {
         assertFalse(GmailPrivacy.isSensitive("LinkedIn", "New jobs for you"))
         assertFalse(GmailPrivacy.isSensitive("Kumar", "Can we go out this weekend?"))
         assertFalse(
-            GmailPrivacy.isSensitive("Hiridik", "Project update", "Please review the deck")
+            GmailPrivacy.isSensitive("Karthik", "Project update", "Please review the deck")
         )
     }
 
@@ -102,7 +102,7 @@ class GmailAutomationTest {
             listOf(
                 GmailSessionCache.Item(0, "LinkedIn", "Your application was viewed", "Recruiters looked at your profile"),
                 GmailSessionCache.Item(0, "Kumar", "Can we go out this weekend?", "Shall we meet on Saturday evening?"),
-                GmailSessionCache.Item(0, "Hiridik", "Project update", "The deck is ready for review")
+                GmailSessionCache.Item(0, "Karthik", "Project update", "The deck is ready for review")
             ),
             sensitiveCount = 2
         )
@@ -127,8 +127,8 @@ class GmailAutomationTest {
     @Test
     fun senderMatchingAndGroupCounts() {
         seedCache()
-        val fromHiridik = GmailSessionCache.resolveAll("Hiridik")
-        assertEquals(1, fromHiridik.size)
+        val fromKarthik = GmailSessionCache.resolveAll("Karthik")
+        assertEquals(1, fromKarthik.size)
         val groups = GmailSessionCache.groupCounts().toMap()
         assertEquals(1, groups["LinkedIn"])
         assertEquals(1, groups["Kumar"])
@@ -192,7 +192,7 @@ class GmailAutomationTest {
     fun musicYouTubeAndCallLogicUnchanged() {
         assertEquals("god mode", MusicRouting.parseYouTubeQuery("god mode").searchQuery)
         assertEquals("play_music", tool("play god mode"))
-        assertEquals("call_contact", tool("call Jawan"))
+        assertEquals("call_contact", tool("call Vikram"))
         assertEquals("answer_call", tool("attend the call"))
         assertEquals("silence_call", tool("mute the call"))
     }

@@ -86,13 +86,13 @@ class RealDeviceFixesTest {
     @Test
     fun driveAccountsNormalizesHyphensAndEmail() {
         assertTrue(
-            DriveAccounts.matches("d-r-e-w-m-a-x-i-n-e-7-2", "drewmaxine72@gmail.com")
+            DriveAccounts.matches("m-e-e-r-a-n-a-i-r-7-2", "meeranair72@gmail.com")
         )
-        assertTrue(DriveAccounts.matches("drewmaxine72@gmail.com", "Maxine Drew"))
-        assertTrue(DriveAccounts.matches("Maxine Drew", "drew.maxine72@gmail.com"))
-        assertFalse(DriveAccounts.matches("drewmaxine72", "someoneelse@gmail.com"))
-        assertEquals("drewmaxine72", DriveAccounts.normalize("d-r-e-w-m-a-x-i-n-e-7-2"))
-        assertEquals("drewmaxine72", DriveAccounts.normalize("Drew Maxine72@gmail.com"))
+        assertTrue(DriveAccounts.matches("meeranair72@gmail.com", "Meera Nair"))
+        assertTrue(DriveAccounts.matches("Meera Nair", "meera.nair72@gmail.com"))
+        assertFalse(DriveAccounts.matches("meeranair72", "someoneelse@gmail.com"))
+        assertEquals("meeranair72", DriveAccounts.normalize("m-e-e-r-a-n-a-i-r-7-2"))
+        assertEquals("meeranair72", DriveAccounts.normalize("Meera Nair72@gmail.com"))
     }
 
     @Test
@@ -109,11 +109,11 @@ class RealDeviceFixesTest {
 
     @Test
     fun routesLocalFileShareToWhatsApp() {
-        val c = call("share resume.pdf to Krishna on WhatsApp")!!
+        val c = call("share resume.pdf to Arun on WhatsApp")!!
         assertEquals("share_local_file", c.getString("name"))
         val a = c.getJSONObject("arguments")
         assertEquals("resume.pdf", a.getString("file_name"))
-        assertEquals("krishna", a.getString("whatsapp_contact"))
+        assertEquals("arun", a.getString("whatsapp_contact"))
     }
 
     @Test
@@ -156,14 +156,14 @@ class RealDeviceFixesTest {
 
     @Test
     fun driveAccountsFuzzyMatchesSpeechVariants() {
-        assertTrue(DriveAccounts.matches("drew maxin 72", "drewmaxine72@gmail.com"))
-        assertTrue(DriveAccounts.matches("true maxine 72", "drewmaxine72@gmail.com"))
-        assertFalse(DriveAccounts.matches("drewmaxine99", "drewmaxine72@gmail.com"))
+        assertTrue(DriveAccounts.matches("meera nair 72", "meeranair72@gmail.com"))
+        assertTrue(DriveAccounts.matches("true meera 72", "meeranair72@gmail.com"))
+        assertFalse(DriveAccounts.matches("meeranair99", "meeranair72@gmail.com"))
     }
 
     @Test
     fun emailSwitchSubsetIncludesAccountTool() {
-        val names = ToolRegistry.subsetFor("switch to drewmaxine72@gmail.com").map { it.name }
+        val names = ToolRegistry.subsetFor("switch to meeranair72@gmail.com").map { it.name }
         assertTrue("switch_google_account missing", "switch_google_account" in names)
     }
 
@@ -230,7 +230,7 @@ class RealDeviceFixesTest {
             GoogleAccountTarget.GMAIL,
             GoogleAccountTarget.infer(
                 explicit = "",
-                commandText = "switch to maxine drew",
+                commandText = "switch to meera nair",
                 foregroundPackage = "com.google.android.gm"
             )
         )
@@ -239,7 +239,7 @@ class RealDeviceFixesTest {
             GoogleAccountTarget.GMAIL,
             GoogleAccountTarget.infer(
                 explicit = null,
-                commandText = "go to gmail and switch to maxine drew",
+                commandText = "go to gmail and switch to meera nair",
                 foregroundPackage = "com.android.launcher"
             )
         )
@@ -248,7 +248,7 @@ class RealDeviceFixesTest {
             GoogleAccountTarget.GMAIL,
             GoogleAccountTarget.infer(
                 explicit = null,
-                commandText = "switch to maxine drew",
+                commandText = "switch to meera nair",
                 foregroundPackage = "com.android.launcher",
                 previousSteps = listOf("go to gmail")
             )
@@ -258,7 +258,7 @@ class RealDeviceFixesTest {
             GoogleAccountTarget.DRIVE,
             GoogleAccountTarget.infer(
                 explicit = null,
-                commandText = "switch google drive account to maxine drew",
+                commandText = "switch google drive account to meera nair",
                 foregroundPackage = "com.google.android.apps.docs"
             )
         )
@@ -310,14 +310,14 @@ class RealDeviceFixesTest {
             EmailHelper.normalizeAccountHint("am4027 at srmist dot edu dot in")
         )
         assertEquals(
-            "hiridikadersh@gmail.co.in",
-            EmailHelper.normalizeAccountHint("h-i-r-i-d-i-k-a-d-e-r-s-h at gmail dot co dot in")
+            "karthikadersh@gmail.co.in",
+            EmailHelper.normalizeAccountHint("k-a-r-t-h-i-k-a-d-e-r-s-h at gmail dot co dot in")
         )
         // A plain sender name is never rewritten.
-        assertEquals("Maxine Drew", EmailHelper.normalizeAccountHint("Maxine Drew"))
+        assertEquals("Meera Nair", EmailHelper.normalizeAccountHint("Meera Nair"))
         assertEquals(
-            "drewmaxine72@gmail.com",
-            EmailHelper.normalizeSpokenEmail("drewmaxine72@gmail.com")
+            "meeranair72@gmail.com",
+            EmailHelper.normalizeSpokenEmail("meeranair72@gmail.com")
         )
     }
 
@@ -420,12 +420,12 @@ class RealDeviceFixesTest {
 
     @Test
     fun gmailAlreadyActiveAccountMatchesTopHeader() {
-        val header = listOf("Maxine Drew", "drewmaxine72@gmail.com")
-        assertTrue(GmailAccountMatch.matches("drewmaxine72@gmail.com", header))
-        assertTrue(GmailAccountMatch.matches("Maxine Drew", header))
-        assertTrue(GmailAccountMatch.matches("maxine at the rate gmail dot com", header))
+        val header = listOf("Meera Nair", "meeranair72@gmail.com")
+        assertTrue(GmailAccountMatch.matches("meeranair72@gmail.com", header))
+        assertTrue(GmailAccountMatch.matches("Meera Nair", header))
+        assertTrue(GmailAccountMatch.matches("meeranair72 at the rate gmail dot com", header))
         assertFalse(GmailAccountMatch.matches("someoneelse99@gmail.com", header))
-        assertFalse(GmailAccountMatch.matches("Kumar", header))
+        assertFalse(GmailAccountMatch.matches("Rohit", header))
     }
 
     @Test
@@ -479,17 +479,17 @@ class RealDeviceFixesTest {
         assertFalse(GmailDraftComposer.needsContent("", "say I will be late tomorrow"))
 
         val draft = GmailDraftComposer.compose(
-            recipient = "maxine@example.com",
+            recipient = "meera@example.com",
             subject = "",
             message = "say I will be late tomorrow",
             modelSubject = null,
             modelBody = null
         )
-        assertEquals("maxine@example.com", draft.recipient)
+        assertEquals("meera@example.com", draft.recipient)
         assertTrue(draft.subject.isNotBlank())
         assertTrue(draft.body.contains("late"))
         val mailto = GmailDraftComposer.mailto(draft)
-        assertTrue(mailto.startsWith("mailto:maxine%40example.com?subject="))
+        assertTrue(mailto.startsWith("mailto:meera%40example.com?subject="))
         assertTrue(mailto.contains("&body="))
         assertFalse(mailto.contains("account_hint"))
     }
@@ -498,49 +498,49 @@ class RealDeviceFixesTest {
 
     @Test
     fun myPeopleParsesSlashAliasesAndOptionalEmail() {
-        val text = "Krishna | kissah / krishna | krishna@example.com\n" +
-            "Sudharson | sudhar-son, son\n" +
+        val text = "Arun | arun / arun k | arun@example.com\n" +
+            "Priya | priya, pri\n" +
             "# a comment line\n" +
-            "Hiridik Adersh | hiridik adersh / dik | hiridikadersh@gmail.com"
+            "Karthik Adersh | karthik adersh / kart | karthikadersh@gmail.com"
         val entries = MyPeople.parse(text)
         assertEquals(3, entries.size)
 
-        assertEquals("Krishna", entries[0].contactName)
-        assertEquals(listOf("kissah", "krishna"), entries[0].aliases)
-        assertEquals("krishna@example.com", entries[0].email)
+        assertEquals("Arun", entries[0].contactName)
+        assertEquals(listOf("arun", "arun k"), entries[0].aliases)
+        assertEquals("arun@example.com", entries[0].email)
 
-        assertEquals("Sudharson", entries[1].contactName)
-        assertEquals(listOf("sudhar-son", "son"), entries[1].aliases)
+        assertEquals("Priya", entries[1].contactName)
+        assertEquals(listOf("priya", "pri"), entries[1].aliases)
         assertTrue(entries[1].email == null)
 
-        assertEquals("Hiridik Adersh", entries[2].contactName)
-        assertEquals("hiridikadersh@gmail.com", entries[2].email)
+        assertEquals("Karthik Adersh", entries[2].contactName)
+        assertEquals("karthikadersh@gmail.com", entries[2].email)
     }
 
     @Test
     fun myPeopleRankAndResolveNicknamesBeforeContacts() {
         val entries = MyPeople.parse(
-            "Krishna | kissah / krishna | krishna@example.com\n" +
-                "Hiridik Adersh | hiridik adersh / dik | hiridikadersh@gmail.com\n" +
-                "Sudharson | sudhar-son / son"
+            "Arun | arun / arun k | arun@example.com\n" +
+                "Karthik Adersh | karthik adersh / kart | karthikadersh@gmail.com\n" +
+                "Priya | priya / pri"
         )
         // Exact spoken nickname resolves to the saved contact name.
-        assertEquals("Krishna", MyPeople.resolve(entries, "kissah")?.contactName)
-        assertEquals("Hiridik Adersh", MyPeople.resolve(entries, "Dik")?.contactName)
+        assertEquals("Arun", MyPeople.resolve(entries, "arun")?.contactName)
+        assertEquals("Karthik Adersh", MyPeople.resolve(entries, "Kart")?.contactName)
         // Hyphen-insensitive normalisation still matches the alias.
-        assertEquals("Sudharson", MyPeople.resolve(entries, "sudharson")?.contactName)
+        assertEquals("Priya", MyPeople.resolve(entries, "priya")?.contactName)
         // The optional email travels with the resolved entry for Gmail.
         assertEquals(
-            "hiridikadersh@gmail.com",
-            MyPeople.resolve(entries, "dik")?.email
+            "karthikadersh@gmail.com",
+            MyPeople.resolve(entries, "kart")?.email
         )
     }
 
     @Test
     fun myPeopleEncodeRoundTripsThroughParse() {
         val entries = listOf(
-            MyPeople.Entry("Krishna", listOf("kissah", "krishna"), "krishna@example.com"),
-            MyPeople.Entry("Sudharson", listOf("son"))
+            MyPeople.Entry("Arun", listOf("arun", "arun k"), "arun@example.com"),
+            MyPeople.Entry("Priya", listOf("pri"))
         )
         val encoded = MyPeople.encode(entries)
         assertEquals(entries, MyPeople.parse(encoded))
@@ -556,33 +556,33 @@ class RealDeviceFixesTest {
         assertEquals(1, OrdinalChoice.index("2nd one"))
         assertEquals(2, OrdinalChoice.index("number three"))
         assertEquals(3, OrdinalChoice.index("the fourth"))
-        assertEquals(-1, OrdinalChoice.index("Krishna"))
+        assertEquals(-1, OrdinalChoice.index("Arun"))
         assertEquals(-1, OrdinalChoice.index(""))
     }
 
     @Test
     fun whatsAppParsesVideoAndVoiceCallPhrasings() {
-        val video = WhatsAppCommand.parse("video call Krishna on WhatsApp")
+        val video = WhatsAppCommand.parse("video call Arun on WhatsApp")
         assertEquals(WhatsAppCommand.Action.VIDEO_CALL, video?.action)
-        assertEquals("Krishna", video?.contact)
+        assertEquals("Arun", video?.contact)
 
-        val makeVideo = WhatsAppCommand.parse("make a video call to Krishna on whatsapp")
+        val makeVideo = WhatsAppCommand.parse("make a video call to Arun on whatsapp")
         assertEquals(WhatsAppCommand.Action.VIDEO_CALL, makeVideo?.action)
-        assertEquals("Krishna", makeVideo?.contact)
+        assertEquals("Arun", makeVideo?.contact)
 
-        val whatsappVideo = WhatsAppCommand.parse("whatsapp video call Krishna")
+        val whatsappVideo = WhatsAppCommand.parse("whatsapp video call Arun")
         assertEquals(WhatsAppCommand.Action.VIDEO_CALL, whatsappVideo?.action)
-        assertEquals("Krishna", whatsappVideo?.contact)
+        assertEquals("Arun", whatsappVideo?.contact)
 
-        val voice = WhatsAppCommand.parse("make a call to Krishna on WhatsApp")
+        val voice = WhatsAppCommand.parse("make a call to Arun on WhatsApp")
         assertEquals(WhatsAppCommand.Action.VOICE_CALL, voice?.action)
-        assertEquals("Krishna", voice?.contact)
+        assertEquals("Arun", voice?.contact)
 
-        val voiceCall = WhatsAppCommand.parse("voice call Krishna on whatsapp")
+        val voiceCall = WhatsAppCommand.parse("voice call Arun on whatsapp")
         assertEquals(WhatsAppCommand.Action.VOICE_CALL, voiceCall?.action)
-        assertEquals("Krishna", voiceCall?.contact)
+        assertEquals("Arun", voiceCall?.contact)
 
-        val asVideo = WhatsAppCommand.parse("call Krishna on WhatsApp as a video call")
+        val asVideo = WhatsAppCommand.parse("call Arun on WhatsApp as a video call")
         assertEquals(WhatsAppCommand.Action.VIDEO_CALL, asVideo?.action)
     }
 
@@ -673,7 +673,7 @@ class RealDeviceFixesTest {
             children = listOf(
                 WaTestNode(
                     id = "com.whatsapp:id/recent_contact_name",
-                    text = "Kissah Vlogs"
+                    text = "Arun Vlogs"
                 )
             )
         )
@@ -684,7 +684,7 @@ class RealDeviceFixesTest {
                 textOf = { it.text },
                 descriptionOf = { it.desc },
                 childrenOf = { it.children },
-                contactName = "Kissah"
+                contactName = "Arun"
             ).isEmpty()
         )
         assertEquals(
@@ -695,7 +695,7 @@ class RealDeviceFixesTest {
                 textOf = { it.text },
                 descriptionOf = { it.desc },
                 childrenOf = { it.children },
-                contactName = "kissah vlogs"
+                contactName = "arun vlogs"
             ).size
         )
     }
@@ -800,30 +800,30 @@ class RealDeviceFixesTest {
     }
 
     @Test
-    fun whatsAppExactRowKrishnaWinsOverKrishnaKumar() {
-        val titles = listOf("Krishna Kumar", "Krishna", "Krishna Stores")
+    fun whatsAppExactRowArunWinsOverArunKumar() {
+        val titles = listOf("Arun Kumar", "Arun", "Arun Stores")
         assertEquals(
             WhatsAppRowSelector.Selection.Exact(1),
-            WhatsAppRowSelector.select(titles, "Krishna")
+            WhatsAppRowSelector.select(titles, "Arun")
         )
         // Case-insensitive exact match.
         assertEquals(
             WhatsAppRowSelector.Selection.Exact(1),
-            WhatsAppRowSelector.select(titles, "krishna")
+            WhatsAppRowSelector.select(titles, "arun")
         )
-        // Only "Krishna Kumar" present: no exact match, partial fallback is last resort.
+        // Only "Arun Kumar" present: no exact match, partial fallback is last resort.
         assertEquals(
             WhatsAppRowSelector.Selection.NoExact,
-            WhatsAppRowSelector.select(listOf("Krishna Kumar"), "Krishna")
+            WhatsAppRowSelector.select(listOf("Arun Kumar"), "Arun")
         )
         assertEquals(
             0,
-            WhatsAppRowSelector.bestPartialIndex(listOf("Krishna Kumar"), "Krishna")
+            WhatsAppRowSelector.bestPartialIndex(listOf("Arun Kumar"), "Arun")
         )
         // Two identical exact names require disambiguation.
         assertEquals(
             WhatsAppRowSelector.Selection.Ambiguous(listOf(0, 1)),
-            WhatsAppRowSelector.select(listOf("Krishna", "Krishna"), "Krishna")
+            WhatsAppRowSelector.select(listOf("Arun", "Arun"), "Arun")
         )
     }
 
@@ -917,31 +917,31 @@ class RealDeviceFixesTest {
 
     @Test
     fun whatsAppRowNormalizationStripsEmojiAndSkipsNoiseRows() {
-        assertEquals("krishna", WhatsAppRowSelector.normalizeTitle("  Krishna 😊  "))
-        assertEquals("krishna", WhatsAppRowSelector.normalizeTitle("Krishna."))
-        assertEquals("krishna kumar", WhatsAppRowSelector.normalizeTitle("Krishna   Kumar"))
+        assertEquals("arun", WhatsAppRowSelector.normalizeTitle("  Arun ??  "))
+        assertEquals("arun", WhatsAppRowSelector.normalizeTitle("Arun."))
+        assertEquals("arun kumar", WhatsAppRowSelector.normalizeTitle("Arun   Kumar"))
 
         val rows = listOf(
             WhatsAppSearchRow(
-                title = "Krishna 😊",
+                title = "Arun ??",
                 subtitle = "You: hi",
                 section = "Messages",
                 viewId = "com.whatsapp:id/conversations_row_contact_name"
             ),
             WhatsAppSearchRow(
-                title = "Krishna",
+                title = "Arun",
                 subtitle = "You: hello there",
                 section = "Chats",
                 viewId = "com.whatsapp:id/conversations_row_contact_name"
             ),
             WhatsAppSearchRow(
-                title = "Krishna",
-                subtitle = "Krishna, Kumar, Ravi",
+                title = "Arun",
+                subtitle = "Arun, Kumar, Ravi",
                 section = "Chats",
                 isGroup = true
             ),
             WhatsAppSearchRow(
-                title = "Krishna",
+                title = "Arun",
                 subtitle = "Channel updates",
                 section = "Channels"
             )
@@ -950,7 +950,7 @@ class RealDeviceFixesTest {
         // direct "Chats" row.
         assertEquals(
             WhatsAppRowSelector.Selection.Exact(0),
-            WhatsAppRowSelector.selectRows(rows, "Krishna")
+            WhatsAppRowSelector.selectRows(rows, "Arun")
         )
         val eligible = WhatsAppRowSelector.eligibleRows(rows)
         assertEquals(1, eligible.size)
@@ -958,19 +958,19 @@ class RealDeviceFixesTest {
 
         // Emoji title still matches when it is the only direct row.
         val emojiOnly = listOf(
-            WhatsAppSearchRow(title = "Krishna 😊", section = "Contacts on WhatsApp")
+            WhatsAppSearchRow(title = "Arun ??", section = "Contacts on WhatsApp")
         )
         assertEquals(
             WhatsAppRowSelector.Selection.Exact(0),
-            WhatsAppRowSelector.selectRows(emojiOnly, "Krishna")
+            WhatsAppRowSelector.selectRows(emojiOnly, "Arun")
         )
 
         // Group rows with participant lists are skipped; a direct chat's
         // "You: <message>" subtitle alone is not a group.
-        assertTrue(WhatsAppRowSelector.isGroupRow("Krishna", "Krishna, Kumar, Ravi"))
-        assertTrue(WhatsAppRowSelector.isGroupRow("Krishna", "You: hi, Kumar, Ravi"))
-        assertFalse(WhatsAppRowSelector.isGroupRow("Krishna", "You: hi"))
-        assertFalse(WhatsAppRowSelector.isGroupRow("Krishna", "online"))
+        assertTrue(WhatsAppRowSelector.isGroupRow("Arun", "Arun, Kumar, Ravi"))
+        assertTrue(WhatsAppRowSelector.isGroupRow("Arun", "You: hi, Kumar, Ravi"))
+        assertFalse(WhatsAppRowSelector.isGroupRow("Arun", "You: hi"))
+        assertFalse(WhatsAppRowSelector.isGroupRow("Arun", "online"))
     }
 
     @Test
@@ -1048,37 +1048,37 @@ class RealDeviceFixesTest {
     }
 
     @Test
-    fun ansariDoesNotResolveToKissahThroughKrishnaSrmAlias() {
-        // Exact directory from the device: Kissah | kissah / krishna / krishna srm
-        val entries = MyPeople.parse("Kissah | kissah / krishna / krishna srm")
+    fun ansariDoesNotResolveToMeeraThroughMeeraSrmAlias() {
+        // Exact directory from the device: Meera | meera / meera k / meera srm
+        val entries = MyPeople.parse("Meera | meera / meera k / meera srm")
         assertNull(
-            "ansari must not resolve to Kissah, was ${MyPeople.resolve(entries, "ansari")}",
+            "ansari must not resolve to Meera, was ${MyPeople.resolve(entries, "ansari")}",
             MyPeople.resolve(entries, "ansari")
         )
-        assertEquals("Kissah", MyPeople.resolve(entries, "krishna srm")?.contactName)
+        assertEquals("Meera", MyPeople.resolve(entries, "meera srm")?.contactName)
     }
 
     @Test
     fun whatsAppCallSearchesResolvedMyPeopleNameNotRawAlias() {
         val entries = MyPeople.parse(
-            "Krishna | kissah / krishna | krishna@example.com\n" +
-                "Jawan | jawan"
+            "Arun | arun k / arun srm | arun@example.com\n" +
+                "Vikram | vikram"
         )
         assertEquals(
-            "Krishna",
-            WhatsAppContactRouting.searchQuery("kissah", entries, fallbackName = "Kissah")
+            "Arun",
+            WhatsAppContactRouting.searchQuery("arun k", entries, fallbackName = "Arun")
         )
         assertEquals(
-            "Krishna",
-            WhatsAppContactRouting.searchQuery("Krishna", entries, fallbackName = "Krishna")
+            "Arun",
+            WhatsAppContactRouting.searchQuery("arun srm", entries, fallbackName = "Arun")
         )
         assertEquals(
-            "Jawan",
-            WhatsAppContactRouting.searchQuery("jawan", entries, fallbackName = "Jawan")
+            "Vikram",
+            WhatsAppContactRouting.searchQuery("vikram", entries, fallbackName = "Vikram")
         )
         assertFalse(
-            WhatsAppContactRouting.searchQuery("kissah", entries, "Kissah")
-                .equals("kissah", ignoreCase = true)
+            WhatsAppContactRouting.searchQuery("arun k", entries, "Arun")
+                .equals("arun k", ignoreCase = true)
         )
     }
 
@@ -1144,7 +1144,7 @@ class RealDeviceFixesTest {
         assertEquals(
             2,
             CommandSplitter.split(
-                "open whatsapp and send krishna saying ill be late on monday"
+                "open whatsapp and send arun saying ill be late on monday"
             ).size
         )
     }
@@ -1163,16 +1163,16 @@ class RealDeviceFixesTest {
             WhatsAppRowCandidate(
                 text = "",
                 viewId = "com.whatsapp:id/contact_photo",
-                contentDescription = "Kissah picture"
+                contentDescription = "Arun picture"
             ),
             WhatsAppRowCandidate(
-                text = "Kissah",
+                text = "Arun",
                 viewId = "com.whatsapp:id/conversations_row_contact_name"
             )
         )
         val extracted = WhatsAppRowSelector.extractTitle(candidates)
         assertNotNull(extracted)
-        assertEquals("Kissah", extracted!!.title)
+        assertEquals("Arun", extracted!!.title)
         assertTrue(extracted.viewId.endsWith("conversations_row_contact_name"))
 
         // Without the contact-name node, fall back to contact_photo's
@@ -1181,7 +1181,7 @@ class RealDeviceFixesTest {
             it.viewId.endsWith("conversations_row_contact_name")
         }
         val fromPhoto = WhatsAppRowSelector.extractTitle(photoOnly)
-        assertEquals("Kissah", fromPhoto?.title)
+        assertEquals("Arun", fromPhoto?.title)
         assertTrue(fromPhoto!!.viewId.endsWith("contact_photo"))
 
         // single_msg_tv and conversations_row_date are never row titles.
@@ -1192,8 +1192,8 @@ class RealDeviceFixesTest {
         assertNull(WhatsAppRowSelector.extractTitle(previewOnly))
 
         // Invisible formatting characters are normalised away.
-        assertEquals("kissah", WhatsAppRowSelector.normalizeTitle("\u200BKissah\uFEFF "))
-        assertEquals("kissah", WhatsAppRowSelector.normalizeTitle("\u200EKissah\u200F"))
+        assertEquals("arun", WhatsAppRowSelector.normalizeTitle("\u200BArun\uFEFF "))
+        assertEquals("arun", WhatsAppRowSelector.normalizeTitle("\u200EArun\u200F"))
     }
 
     @Test
@@ -1201,7 +1201,7 @@ class RealDeviceFixesTest {
         val overlayTexts = listOf(
             "Boss fights without ad breaks on Premium",
             "Upgrade now for a levelled-up experience",
-            "Try 1 month for ₹0",
+            "Try 1 month for ?0",
             "Terms apply. Cancel at any time."
         )
         assertTrue(
@@ -1389,12 +1389,12 @@ class RealDeviceFixesTest {
 
     @Test
     fun whatsAppRecursiveRowMatchingFindsNestedContactName() {
-        val kissahRow = WaTestNode(
+        val arunRow = WaTestNode(
             id = "com.whatsapp:id/contact_row_container",
             children = listOf(
                 WaTestNode(
                     id = "com.whatsapp:id/contact_photo",
-                    desc = "Kissah picture"
+                    desc = "Arun picture"
                 ),
                 WaTestNode(
                     id = "com.whatsapp:id/row_inner_wrapper",
@@ -1404,7 +1404,7 @@ class RealDeviceFixesTest {
                             children = listOf(
                                 WaTestNode(
                                     id = "com.whatsapp:id/conversations_row_contact_name",
-                                    text = "Kissah"
+                                    text = "Arun"
                                 )
                             )
                         ),
@@ -1425,13 +1425,13 @@ class RealDeviceFixesTest {
             children = listOf(
                 WaTestNode(
                     id = "com.whatsapp:id/conversations_row_contact_name",
-                    text = "Krishna"
+                    text = "Anil"
                 )
             )
         )
         val root = WaTestNode(
             id = "root",
-            children = listOf(otherRow, kissahRow)
+            children = listOf(otherRow, arunRow)
         )
         val matches = WhatsAppRowSelector.findContactResultRows(
             listOf(root),
@@ -1439,18 +1439,18 @@ class RealDeviceFixesTest {
             textOf = { it.text },
             descriptionOf = { it.desc },
             childrenOf = { it.children },
-            contactName = "Kissah"
+            contactName = "Arun"
         )
         assertEquals(1, matches.size)
-        assertEquals("Kissah", matches[0].title)
-        assertTrue(matches[0].container === kissahRow)
+        assertEquals("Arun", matches[0].title)
+        assertTrue(matches[0].container === arunRow)
 
         // Preview/date nodes are never titles even if they contain the name.
         val previewOnly = WaTestNode(
             id = "com.whatsapp:id/contact_row_container",
             children = listOf(
-                WaTestNode(id = "com.whatsapp:id/single_msg_tv", text = "Kissah"),
-                WaTestNode(id = "com.whatsapp:id/conversations_row_date", text = "Kissah")
+                WaTestNode(id = "com.whatsapp:id/single_msg_tv", text = "Arun"),
+                WaTestNode(id = "com.whatsapp:id/conversations_row_date", text = "Arun")
             )
         )
         assertTrue(
@@ -1460,18 +1460,18 @@ class RealDeviceFixesTest {
                 textOf = { it.text },
                 descriptionOf = { it.desc },
                 childrenOf = { it.children },
-                contactName = "Kissah"
+                contactName = "Arun"
             ).isEmpty()
         )
 
         // Recent contact chips use recent_container/recent_contact_name.
         val recent = WaTestNode(
             id = "com.whatsapp:id/recent_container",
-            desc = "Kissah",
+            desc = "Arun",
             children = listOf(
                 WaTestNode(
                     id = "com.whatsapp:id/recent_contact_name",
-                    text = "Kissah"
+                    text = "Arun"
                 )
             )
         )
@@ -1481,7 +1481,7 @@ class RealDeviceFixesTest {
             textOf = { it.text },
             descriptionOf = { it.desc },
             childrenOf = { it.children },
-            contactName = "Kissah"
+            contactName = "Arun"
         )
         assertEquals(1, recentMatches.size)
         assertTrue(recentMatches[0].container === recent)

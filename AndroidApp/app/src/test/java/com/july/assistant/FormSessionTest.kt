@@ -9,32 +9,32 @@ import org.junit.Test
 
 class FormSessionTest {
 
-    private val drew = Profile(
+    private val meera = Profile(
         id = "1",
-        label = "Drew",
-        name = "Drew",
+        label = "Meera",
+        name = "Meera",
         phone = "1234567890",
-        email = "drew@example.com",
+        email = "meera@example.com",
         address = "12 Lake Road",
         extras = mapOf("company" to "July Labs")
     )
 
     @Test
     fun profileFillsCoreFields() {
-        assertEquals("Drew", drew.valueFor("Full name"))
-        assertEquals("1234567890", drew.valueFor("Phone number"))
-        assertEquals("drew@example.com", drew.valueFor("Email address"))
-        assertEquals("12 Lake Road", drew.valueFor("Home address"))
+        assertEquals("Meera", meera.valueFor("Full name"))
+        assertEquals("1234567890", meera.valueFor("Phone number"))
+        assertEquals("meera@example.com", meera.valueFor("Email address"))
+        assertEquals("12 Lake Road", meera.valueFor("Home address"))
     }
 
     @Test
     fun customFieldWinsOverCoreName() {
-        assertEquals("July Labs", drew.valueFor("Company name"))
+        assertEquals("July Labs", meera.valueFor("Company name"))
     }
 
     @Test
     fun unknownCompanyIsNotAnsweredWithThePersonsName() {
-        val withoutCompany = drew.copy(extras = emptyMap())
+        val withoutCompany = meera.copy(extras = emptyMap())
         assertNull(withoutCompany.valueFor("Company name"))
         assertNull(withoutCompany.valueFor("College"))
     }
@@ -49,11 +49,11 @@ class FormSessionTest {
             FormField(4, "City")
         )
         val session = FormSession(fields)
-        val writable = session.plan(drew.copy(extras = emptyMap()))
+        val writable = session.plan(meera.copy(extras = emptyMap()))
 
         // City maps to the saved address, so only the company is unknown.
         assertEquals(4, writable.size)
-        assertEquals("Drew", writable.first { it.first.index == 0 }.second)
+        assertEquals("Meera", writable.first { it.first.index == 0 }.second)
         assertEquals("12 Lake Road", writable.first { it.first.index == 4 }.second)
         assertEquals(1, session.remaining())
         assertEquals("Company", session.nextMissing()?.label)
@@ -64,7 +64,7 @@ class FormSessionTest {
     fun alreadyFilledFieldsAreSkipped() {
         val fields = listOf(FormField(0, "Name", filled = true), FormField(1, "Phone"))
         val session = FormSession(fields)
-        val writable = session.plan(drew)
+        val writable = session.plan(meera)
         assertEquals(1, writable.size)
         assertEquals(1, writable.first().first.index)
     }
@@ -78,7 +78,7 @@ class FormSessionTest {
             FormField(3, "Name")
         )
         val session = FormSession(fields)
-        val writable = session.plan(drew)
+        val writable = session.plan(meera)
         assertEquals(1, writable.size)
         assertEquals(3, writable.first().first.index)
         assertNull(session.nextMissing())

@@ -231,7 +231,7 @@ object WhatsAppRowSelector {
 
     /**
      * Strips emojis, punctuation, invisible formatting chars, and repeated
-     * whitespace so "Krishna 😊" and "  Krishna  " both normalise to "krishna".
+     * whitespace so "Arun 😊" and "  Arun  " both normalise to "arun".
      */
     fun normalizeTitle(raw: String): String {
         val cleaned = cleanText(raw)
@@ -313,7 +313,7 @@ object WhatsAppRowSelector {
 
     /**
      * An exact normalised title match wins immediately, even when other rows
-     * share the prefix (e.g. "Krishna" over "Krishna Kumar") or carry emojis.
+     * share the prefix (e.g. "Arun" over "Arun Kumar") or carry emojis.
      * Ambiguity only remains for two or more identical exact names.
      */
     fun selectRows(rows: List<WhatsAppSearchRow>, contactName: String): Selection {

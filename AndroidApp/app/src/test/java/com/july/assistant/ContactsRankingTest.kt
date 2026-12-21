@@ -40,8 +40,8 @@ class ContactsRankingTest {
     @Test
     fun twoClosePeopleAreAmbiguous() {
         val matches = listOf(
-            ContactsHelper.Match("Krishna SRM", "+919000000001", 0.92),
-            ContactsHelper.Match("Krishna Home", "+919000000002", 0.90)
+            ContactsHelper.Match("Arun SRM", "+919000000001", 0.92),
+            ContactsHelper.Match("Arun Home", "+919000000002", 0.90)
         )
         assertTrue(ContactsHelper.isAmbiguous(matches))
     }
@@ -49,8 +49,8 @@ class ContactsRankingTest {
     @Test
     fun onePersonWithTwoNumbersIsNotAmbiguous() {
         val matches = listOf(
-            ContactsHelper.Match("Amma", "+919000000003", 0.97),
-            ContactsHelper.Match("Amma", "+919000000004", 0.96)
+            ContactsHelper.Match("Priya", "+919000000003", 0.97),
+            ContactsHelper.Match("Priya", "+919000000004", 0.96)
         )
         assertFalse(ContactsHelper.isAmbiguous(matches))
     }
@@ -58,7 +58,7 @@ class ContactsRankingTest {
     @Test
     fun clearWinnerIsNotAmbiguous() {
         val matches = listOf(
-            ContactsHelper.Match("Amma", "+919000000003", 0.99),
+            ContactsHelper.Match("Priya", "+919000000003", 0.99),
             ContactsHelper.Match("Anand", "+919000000005", 0.55)
         )
         assertFalse(ContactsHelper.isAmbiguous(matches))

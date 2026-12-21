@@ -138,14 +138,14 @@ object GroqStt {
                     conn.errorStream?.bufferedReader()?.readText()
                 }.getOrNull()
                 handleFailure(code)
-                Log.w(TAG, "HTTP $code: ${body?.take(160)}")
+                Log.w(TAG, "HTTP $code")
                 return null
             }
             val root = JSONObject(conn.inputStream.bufferedReader().readText())
             val text = root.optString("text").trim().lowercase(Locale.US)
             if (text.isBlank()) null else text.also { disableCleared() }
         } catch (e: Exception) {
-            Log.w(TAG, "Whisper request failed", e)
+            Log.w(TAG, "Whisper request failed (${e.javaClass.simpleName})")
             null
         } finally {
             conn?.disconnect()

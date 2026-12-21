@@ -7,10 +7,10 @@ class MyPeopleTest {
 
     @Test
     fun parsesNameAndAliases() {
-        val people = MyPeople.parse("Sudhar-son | sudharson, sudhar son")
+        val people = MyPeople.parse("Priya | priya, pri k")
         assertEquals(1, people.size)
-        assertEquals("Sudhar-son", people[0].contactName)
-        assertEquals(listOf("sudharson", "sudhar son"), people[0].aliases)
+        assertEquals("Priya", people[0].contactName)
+        assertEquals(listOf("priya", "pri k"), people[0].aliases)
     }
 
     @Test
@@ -28,8 +28,8 @@ class MyPeopleTest {
 
     @Test
     fun nameWithoutAliasesIsStillUsable() {
-        val people = MyPeople.parse("Amma")
-        assertEquals("Amma", people[0].contactName)
+        val people = MyPeople.parse("Priya")
+        assertEquals("Priya", people[0].contactName)
         assertEquals(emptyList<String>(), people[0].aliases)
     }
 }

@@ -7,24 +7,24 @@ import org.junit.Test
 class ContactsHelperTest {
 
     private val matches = listOf(
-        ContactsHelper.Match("Krishna SRM", "+919000000001"),
-        ContactsHelper.Match("Krishna Home", "+919000000002"),
-        ContactsHelper.Match("Amma", "+919000000003")
+        ContactsHelper.Match("Arun SRM", "+919000000001"),
+        ContactsHelper.Match("Arun Home", "+919000000002"),
+        ContactsHelper.Match("Priya", "+919000000003")
     )
 
     @Test
     fun picksExactName() {
-        assertEquals("+919000000003", ContactsHelper.pick(matches, "Amma")?.number)
+        assertEquals("+919000000003", ContactsHelper.pick(matches, "Priya")?.number)
     }
 
     @Test
     fun picksPartialName() {
-        assertEquals("+919000000002", ContactsHelper.pick(matches, "krishna home")?.number)
+        assertEquals("+919000000002", ContactsHelper.pick(matches, "arun home")?.number)
     }
 
     @Test
     fun picksWhenOnlySurnameSpoken() {
-        assertEquals("+919000000003", ContactsHelper.pick(matches, "amma")?.number)
+        assertEquals("+919000000003", ContactsHelper.pick(matches, "priya")?.number)
     }
 
     @Test

@@ -3,8 +3,8 @@ package com.july.assistant
 /**
  * Pure node-matching helpers for Gemini's New chat control.
  *
- * Labels come from the on-device Gemini accessibility tree in
- * july_flight_log.jsonl: the top-bar control is a view with
+ * Labels come from the on-device Gemini accessibility tree:
+ * the top-bar control is a view with
  * contentDescription "New chat" (bounds [542,100][591,149]), and the drawer
  * toggle is "Open sidebar" ([46,100][95,149]). Gemini also exposes a
  * "New chat" row inside the opened navigation drawer. No unverified resource

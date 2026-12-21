@@ -168,6 +168,14 @@ object ActionPolicy {
         return hasPasswordField || digitButtons >= 8
     }
 
+    /** True when July may safely inspect/capture the current screen. */
+    fun canCaptureScreen(
+        packageName: String?,
+        screenTexts: List<String>,
+        hasPasswordField: Boolean = false,
+        digitButtons: Int = 0
+    ): Boolean = !screenIsSensitive(packageName, screenTexts, hasPasswordField, digitButtons)
+
     /** True when the visible screen clearly shows payment or credential fields. */
     fun screenIsSensitive(
         packageName: String?,

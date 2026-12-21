@@ -3,10 +3,10 @@ package com.july.assistant
 /**
  * Splits one long spoken sentence into a short chain of commands.
  *
- * "go to WhatsApp then click Krishna then send him …"
- *   → ["go to WhatsApp", "click Krishna", "send him …"]
+ * "go to WhatsApp then click Arun then send him …"
+ *   → ["go to WhatsApp", "click Arun", "send him …"]
  *
- * "message Krishna saying I will be late and tired"
+ * "message Arun saying I will be late and tired"
  *   → left alone, because "tired" is not a command.
  */
 object CommandSplitter {

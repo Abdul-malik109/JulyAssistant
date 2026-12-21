@@ -15,7 +15,7 @@ class ToolRegistrySubsetTest {
 
     @Test
     fun whatsappCommandGetsMessagingToolsOnly() {
-        val tools = names("send a whatsapp message to amma saying I am late")
+        val tools = names("send a whatsapp message to priya saying I am late")
         assertTrue(tools.contains("send_whatsapp_message"))
         assertTrue(tools.contains("send_message"))
         assertFalse(tools.contains("set_alarm"))

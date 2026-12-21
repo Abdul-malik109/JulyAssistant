@@ -143,8 +143,8 @@ class GeminiLiveClient(
             readFrames(input)
         } catch (e: Exception) {
             if (running.get()) {
-                Log.w(TAG, "Live connection failed", e)
-                fallback(e.message ?: "Live connection failed")
+                Log.w(TAG, "Live connection failed (${e.javaClass.simpleName})")
+                fallback("Live connection failed")
             }
         } finally {
             if (running.get()) fallback("Live connection closed")
@@ -312,7 +312,7 @@ class GeminiLiveClient(
             }
         } catch (e: Exception) {
             if (running.get()) {
-                Log.w(TAG, "Live send failed", e)
+                Log.w(TAG, "Live send failed (${e.javaClass.simpleName})")
                 fallback("Live send failed")
             }
         }
