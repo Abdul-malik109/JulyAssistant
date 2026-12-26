@@ -8,4 +8,5 @@
     <string name="widget_status_off">July is off</string>
     <string name="widget_start">Listen</string>
     <string name="widget_stop">Stop</string>
+    <string name="pay_mode_tile_label">Pay Mode</string>
 </resources>

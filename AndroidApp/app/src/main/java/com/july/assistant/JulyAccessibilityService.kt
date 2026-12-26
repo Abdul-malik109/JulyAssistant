@@ -69,7 +69,8 @@ import kotlin.math.sin
  */
 class JulyAccessibilityService : AccessibilityService() {
 
-    private var lastForegroundPackage: String? = null
+    internal var lastForegroundPackage: String? = null
+        private set
 
     // ------------------------------------------------------------------ package access
 
@@ -255,18 +256,24 @@ class JulyAccessibilityService : AccessibilityService() {
                         try {
                             val full = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                             if (full != null) {
-                                val scaled = if (full.width > maxWidth) {
-                                    val h = (full.height.toLong() * maxWidth / full.width).toInt()
-                                        .coerceAtLeast(1)
-                                    Bitmap.createScaledBitmap(full, maxWidth, h, true)
-                                } else {
-                                    full
+                                var scaled: Bitmap? = null
+                                try {
+                                    scaled = if (full.width > maxWidth) {
+                                        val h = (full.height.toLong() * maxWidth / full.width).toInt()
+                                            .coerceAtLeast(1)
+                                        Bitmap.createScaledBitmap(full, maxWidth, h, true)
+                                    } else {
+                                        full
+                                    }
+                                    val out = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                                    bytes = out.toByteArray()
+                                } finally {
+                                    if (scaled != null && scaled !== full && !scaled.isRecycled) {
+                                        scaled.recycle()
+                                    }
+                                    if (!full.isRecycled) full.recycle()
                                 }
-                                val out = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                                if (scaled !== full) scaled.recycle()
-                                full.recycle()
-                                bytes = out.toByteArray()
                             }
                         } catch (e: Exception) {
                             Log.w(TAG, "Screenshot encode failed", e)
@@ -9289,6 +9296,11 @@ class JulyAccessibilityService : AccessibilityService() {
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (view.isShieldHit(event.x)) {
+                        PayMode.markEntered()
+                        disableForPayMode()
+                        return@setOnTouchListener true
+                    }
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startX = params.x
@@ -9388,6 +9400,7 @@ class JulyAccessibilityService : AccessibilityService() {
         instance = this
         AssistantState.accessibilityConnected.value = true
         Log.d(TAG, "Accessibility service connected")
+        PayMode.syncAccessibilityConnected(true)
         pillJob?.cancel()
         pillJob = pillScope.launch {
             launch { AssistantState.activity.collect { updatePill(it) } }
@@ -9613,53 +9626,45 @@ class JulyAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Hardware-accelerated Aurora status pill. It only exists while July is
-     * active, so the animation loop stops as soon as the pill is removed.
+     * Slim Obsidian Frost floating pill rendered via TYPE_ACCESSIBILITY_OVERLAY.
+     * Only animates while actively thinking/speaking/confirming so idle, paused,
+     * and sleeping states spend zero frames on 4 GB RAM devices.
      */
     private inner class AuroraPillView(context: Context) : View(context) {
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeCap = Paint.Cap.ROUND
-            strokeWidth = dp(2).toFloat()
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xE60E0E0F.toInt()
+        }
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+            color = 0x1FFFFFFF
         }
         private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = resources.displayMetrics.scaledDensity * 14f
-            typeface = Typeface.DEFAULT_BOLD
+            color = 0xFFF2F2F2.toInt()
+            textSize = resources.displayMetrics.scaledDensity * 12.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
         }
         private val startNs = System.nanoTime()
-        private val liveColors = intArrayOf(
-            0xEE10233F.toInt(), 0xEE2B6E8F.toInt(), 0xEE6C4AB6.toInt()
-        )
-        private val pausedColors = intArrayOf(
-            0xEE3A2508.toInt(), 0xEE8A5A12.toInt(), 0xEEB8741A.toInt()
-        )
-        private val sleepColors = intArrayOf(
-            0xEE15181D.toInt(), 0xEE242A32.toInt(), 0xEE353C46.toInt()
-        )
-        private var bgColors = liveColors
-        private var bgShader: Shader? = null
         private var label = "LIVE"
         private var mode = "live"
 
         init {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setLayerType(View.LAYER_TYPE_NONE, null)
             isClickable = true
             contentDescription = "July is LIVE. Tap to pause, double tap to sleep."
         }
 
         fun setMode(mode: String, label: String) {
             val changed = this.label != label
-            val newColors = when (mode) {
-                "paused" -> pausedColors
-                "sleep" -> sleepColors
-                else -> liveColors
-            }
-            if (this.mode != mode) bgShader = null
             this.mode = mode
-            bgColors = newColors
             this.label = label
+            bgPaint.color = when (mode) {
+                "paused" -> 0xEB1A1412.toInt()
+                "sleep" -> 0xD9101012.toInt()
+                else -> 0xEB0E0E0F.toInt()
+            }
             contentDescription = when (mode) {
                 "paused" -> "July is PAUSED. Tap to resume."
                 "sleep" -> "July is in SLEEP. Tap to resume."
@@ -9670,87 +9675,77 @@ class JulyAccessibilityService : AccessibilityService() {
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val width = dp(56) + textPaint.measureText(label).toInt() + dp(18)
-            setMeasuredDimension(width, dp(46))
+            val width = dp(28) + textPaint.measureText(label).toInt() + dp(34)
+            setMeasuredDimension(width, dp(34))
         }
 
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            bgShader = null
-        }
-
-        private fun ensureShader(w: Float, h: Float): Shader {
-            val existing = bgShader ?: return LinearGradient(
-                0f, 0f, w, h, bgColors, null, Shader.TileMode.CLAMP
-            ).also { bgShader = it }
-            return existing
-        }
+        fun isShieldHit(localX: Float): Boolean = localX >= width - dp(28)
 
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
             val radius = h / 2f
+            val inset = rimPaint.strokeWidth / 2f
 
-            bgPaint.shader = ensureShader(w, h)
             canvas.drawRoundRect(0f, 0f, w, h, radius, radius, bgPaint)
-            bgPaint.shader = null
+            canvas.drawRoundRect(inset, inset, w - inset, h - inset, radius, radius, rimPaint)
 
-            val cx = dp(28).toFloat()
+            val cx = dp(15).toFloat()
             val cy = h / 2f
+            val activeAnim = mode == "thinking" || mode == "speaking" || mode == "confirm"
             val t = ((System.nanoTime() - startNs) / 1_000_000_000f) % 100f
-            val level = AssistantState.audioLevel.value.coerceIn(0f, 1f)
-            val pulse = when (mode) {
-                "live", "listening" -> level
-                "paused" -> 0.25f
-                "sleep" -> 0.10f
-                else -> 0.5f + 0.5f * sin(t * 2f * PI.toFloat()).toFloat()
+            val pulse = if (activeAnim) {
+                0.5f + 0.5f * sin(t * 2.4f * PI.toFloat()).toFloat()
+            } else {
+                0f
             }
-            val glow = dp(9 + (4 * pulse).toInt()).toFloat()
-            val r: Int
-            val g: Int
-            val b: Int
-            when (mode) {
-                "paused" -> {
-                    r = 0xFF; g = 0xB0; b = 0x3A
-                }
-                "sleep" -> {
-                    r = 0x9A; g = 0xA0; b = 0xAA
-                }
-                else -> {
-                    r = 0x39; g = 0xD7; b = 0xFF
-                }
+
+            val dotColor = when (mode) {
+                "paused" -> 0xFFD45B4E.toInt()   // CrimsonSoft
+                "sleep" -> 0xFFA0A0A8.toInt()    // TextMuted
+                "thinking" -> 0xFFD0A382.toInt() // Warm bronze highlight
+                else -> 0xFF74A266.toInt()       // Sage
+            }
+            val glowAlpha = when {
+                mode == "sleep" -> 35
+                activeAnim -> (75 + 95 * pulse).toInt().coerceIn(0, 255)
+                else -> 75
             }
             corePaint.color = Color.argb(
-                (90 + 120 * pulse).toInt().coerceIn(0, 255), r, g, b
+                glowAlpha,
+                Color.red(dotColor),
+                Color.green(dotColor),
+                Color.blue(dotColor)
             )
-            canvas.drawCircle(cx, cy, glow, corePaint)
-            corePaint.color = if (mode == "sleep") {
-                Color.argb(210, 0x9A, 0xA0, 0xAA)
-            } else {
-                Color.argb(230, 0xFF, 0xC4, 0x4D)
-            }
-            canvas.drawCircle(cx, cy, dp(4).toFloat(), corePaint)
+            canvas.drawCircle(cx, cy, dp(7).toFloat() + dp(2) * pulse, corePaint)
 
-            val bars = 12
-            for (i in 0 until bars) {
-                val angle = (i.toFloat() / bars) * 2f * PI.toFloat()
-                val inner = dp(10).toFloat()
-                val len = dp(3 + (7 * pulse).toInt()).toFloat()
-                barPaint.color = when (mode) {
-                    "paused" -> if (i % 2 == 0) 0xFFFFC44D.toInt() else 0xFFB8741A.toInt()
-                    "sleep" -> if (i % 2 == 0) 0xFF9AA0AA.toInt() else 0xFF5A626D.toInt()
-                    else -> if (i % 2 == 0) 0xFF39D7FF.toInt() else 0xFFFFC44D.toInt()
-                }
-                val sx = cx + cos(angle) * inner
-                val sy = cy + sin(angle) * inner
-                val ex = cx + cos(angle) * (inner + len)
-                val ey = cy + sin(angle) * (inner + len)
-                canvas.drawLine(sx, sy, ex, ey, barPaint)
-            }
+            corePaint.color = dotColor
+            canvas.drawCircle(cx, cy, dp(3).toFloat(), corePaint)
 
             val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(label, dp(46).toFloat(), baseline, textPaint)
-            postInvalidateOnAnimation()
+            canvas.drawText(label, dp(26).toFloat(), baseline, textPaint)
+
+            // Compact Pay Mode shield button on the right edge of the pill.
+            val sx = w - dp(15).toFloat()
+            val sh = dp(6).toFloat()
+            val sw = dp(5).toFloat()
+            val shieldPath = android.graphics.Path().apply {
+                moveTo(sx, cy - sh)
+                lineTo(sx + sw, cy - sh * 0.55f)
+                lineTo(sx + sw * 0.8f, cy + sh * 0.3f)
+                lineTo(sx, cy + sh)
+                lineTo(sx - sw * 0.8f, cy + sh * 0.3f)
+                lineTo(sx - sw, cy - sh * 0.55f)
+                close()
+            }
+            corePaint.style = Paint.Style.STROKE
+            corePaint.strokeWidth = dp(1).toFloat() * 1.2f
+            corePaint.color = 0xFFA0A0A8.toInt()
+            canvas.drawPath(shieldPath, corePaint)
+            corePaint.style = Paint.Style.FILL
+
+            // Only keep drawing frames when actively animating.
+            if (activeAnim) postInvalidateOnAnimation()
         }
     }
 
@@ -9817,6 +9812,18 @@ class JulyAccessibilityService : AccessibilityService() {
         )
         @Volatile
         var instance: JulyAccessibilityService? = null
+
+        /** Immediately disables Accessibility for Pay Mode (safe if already off). */
+        fun disableForPayMode() {
+            PayMode.markEntered()
+            val svc = instance ?: return
+            runCatching {
+                svc.hidePill()
+                svc.disableSelf()
+            }.onFailure {
+                Log.w(TAG, "disableSelf failed", it)
+            }
+        }
 
         /** Called on the accessibility thread when the foreground app changes. */
         @Volatile

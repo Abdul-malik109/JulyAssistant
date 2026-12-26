@@ -23,5 +23,12 @@ build/
 app/build/
 app/.cxx/
 
+# Model weights and cloned voice clips (never commit)
+*.gguf
+*.wav
+*.mp3
+models/
+voices/
+
 # Python virtual environment used for offline tooling
 .venv/

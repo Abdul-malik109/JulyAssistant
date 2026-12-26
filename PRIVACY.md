@@ -98,3 +98,9 @@ release notes. The "Last updated" date above will change.
 Open an issue at <https://github.com/Abdul-malik109/JulyAssistant/issues> for privacy
 questions that do not contain personal data. For security reports, follow
 [SECURITY.md](SECURITY.md) instead of opening a public issue.
+
+
+## Voice Models, Cloned Voices & Cloud TTS API
+- Downloaded STT/TTS model weights (`files/models/`) and cloned voice clips (`files/voices/`) stay strictly on-device and are excluded from Android cloud backups and device transfers.
+- Cloned voice clips are never uploaded anywhere and are used only by Offline Multilingual Pocket TTS.
+- When you explicitly choose **Cloud TTS API (BYOK)**, only the reply text to be spoken is sent over HTTPS to the endpoint you configure. No Android OS SpeechRecognizer or system TextToSpeech fallback is used.

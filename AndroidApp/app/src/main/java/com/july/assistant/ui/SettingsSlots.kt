@@ -302,11 +302,16 @@ fun SttSlotCard() {
 fun TtsSlotCard() {
     val settings by AppSettings.state.collectAsState()
     val scope = rememberCoroutineScope()
-    var provider by remember { mutableStateOf(settings.ttsProvider) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var provider by remember { mutableStateOf(com.july.assistant.TtsMode.parse(settings.ttsProvider).id) }
     var base by remember { mutableStateOf(settings.ttsBaseUrl) }
     var model by remember { mutableStateOf(settings.ttsModel) }
     var voice by remember { mutableStateOf(settings.ttsVoice) }
     var keyInput by remember { mutableStateOf("") }
+    var preset by remember { mutableStateOf(settings.ttsApiPreset) }
+    var authHeader by remember { mutableStateOf(settings.ttsApiAuthHeader) }
+    var format by remember { mutableStateOf(settings.ttsApiFormat) }
+    var speedText by remember { mutableStateOf(if (settings.ttsApiSpeed == 1.0f) "" else settings.ttsApiSpeed.toString()) }
     var message by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
 
@@ -317,66 +322,110 @@ fun TtsSlotCard() {
             color = TextPrimary
         )
         Text(
-            "Sherpa-ONNX stays fully offline. Hosted TTS uses any OpenAI-compatible " +
-                "/audio/speech endpoint. Android's built-in voice is the final fallback.",
+            "Choose fast Offline Sherpa-ONNX Piper VITS (no voice cloning) or any HTTPS Cloud TTS API (BYOK). No Android system voice fallback is used.",
             style = MaterialTheme.typography.bodySmall,
             color = TextMuted
         )
         ChoiceChips(
             options = listOf(
-                "sherpa" to "Sherpa-ONNX",
-                "openai" to "OpenAI-Compatible TTS",
-                "system" to "Android Voice"
+                "sherpa" to "Offline (Sherpa Piper VITS)",
+                "cloud_api" to "Cloud TTS API"
             ),
-            selected = provider,
+            selected = if (provider == "cloud_api" || provider == "openai") "cloud_api" else "sherpa",
             onSelect = { provider = it }
         )
-        OutlinedTextField(
-            value = base,
-            onValueChange = { base = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Base URL (hosted only)") },
-            placeholder = { Text("https://api.openai.com/v1") },
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-        )
-        OutlinedTextField(
-            value = keyInput,
-            onValueChange = { keyInput = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            label = { Text("API key (hosted only)") }
-        )
-        OutlinedTextField(
-            value = model,
-            onValueChange = { model = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Model ID / voice family") },
-            placeholder = { Text("tts-1 / en_IN") },
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-        )
-        OutlinedTextField(
-            value = voice,
-            onValueChange = { voice = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Voice ID") },
-            placeholder = { Text("nova / ta_IN") },
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-        )
+        if (provider == "cloud_api" || provider == "openai") {
+            SectionLabel("Provider preset")
+            ChoiceChips(
+                options = com.july.assistant.CloudTtsPreset.entries.map { it.id to it.label },
+                selected = preset,
+                onSelect = { id ->
+                    preset = id
+                    val p = com.july.assistant.CloudTtsPreset.parse(id)
+                    if (p.defaultEndpoint.isNotBlank()) base = p.defaultEndpoint
+                    authHeader = p.defaultAuthHeader
+                    format = p.defaultFormat
+                }
+            )
+            OutlinedTextField(
+                value = base,
+                onValueChange = { base = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("HTTPS Endpoint URL") },
+                placeholder = { Text("https://api.groq.com/openai/v1/audio/speech") },
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+            )
+            OutlinedTextField(
+                value = keyInput,
+                onValueChange = { keyInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                label = { Text("API key (encrypted)") }
+            )
+            ChoiceChips(
+                options = listOf(
+                    "Authorization" to "Bearer",
+                    "xi-api-key" to "xi-api-key",
+                    "X-API-Key" to "X-API-Key"
+                ),
+                selected = authHeader,
+                onSelect = { authHeader = it }
+            )
+            OutlinedTextField(
+                value = model,
+                onValueChange = { model = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Model ID") },
+                placeholder = { Text("Enter provider model ID") },
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+            )
+            OutlinedTextField(
+                value = voice,
+                onValueChange = { voice = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Voice ID") },
+                placeholder = { Text("Enter provider voice ID") },
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = format,
+                    onValueChange = { format = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("Format") },
+                    placeholder = { Text("wav / mp3") }
+                )
+                OutlinedTextField(
+                    value = speedText,
+                    onValueChange = { speedText = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("Speed (opt)") },
+                    placeholder = { Text("1.0") }
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassButton(
                 text = "Save slot",
                 onClick = {
                     if (keyInput.isNotBlank()) ApiKeys.save("tts", keyInput)
+                    val parsedSpeed = speedText.toFloatOrNull()?.coerceIn(0.25f, 4.0f) ?: 1.0f
                     AppSettings.update {
                         it.copy(
                             ttsProvider = provider,
                             ttsBaseUrl = base.trim(),
-                            ttsModel = model.trim().ifBlank { "tts-1" },
-                            ttsVoice = voice.trim().ifBlank { "nova" }
+                            ttsModel = model.trim(),
+                            ttsVoice = voice.trim(),
+                            ttsApiPreset = preset,
+                            ttsApiAuthHeader = authHeader,
+                            ttsApiFormat = format.trim().ifBlank { "wav" },
+                            ttsApiSpeed = parsedSpeed
                         )
                     }
                     keyInput = ""
@@ -384,14 +433,22 @@ fun TtsSlotCard() {
                 }
             )
             GlassButton(
-                text = if (testing) "Testing…" else "Test",
+                text = if (testing) "Testing…" else "Test Voice",
                 onClick = {
                     testing = true
                     scope.launch {
-                        message = if (provider == "openai") {
-                            withContext(Dispatchers.IO) { VoiceOutput.probe() }
+                        message = if (provider == "cloud_api" || provider == "openai") {
+                            VoiceOutput.cloudApi(context).testVoice().fold(
+                                onSuccess = { ms -> "Connected · ${ms}ms" },
+                                onFailure = { e -> e.message ?: "Cloud TTS test failed" }
+                            )
                         } else {
-                            "Using the ${if (provider == "sherpa") "Sherpa" else "Android"} voice."
+                            val started = VoiceOutput.speak(
+                                context = context,
+                                text = "வணக்கம், nice to meet you.",
+                                onFailure = { err -> message = err }
+                            )
+                            if (started) "Synthesizing test voice…" else VoiceOutput.status(context)
                         }
                         testing = false
                     }

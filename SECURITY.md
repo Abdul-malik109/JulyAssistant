@@ -116,3 +116,9 @@ are gitignored.
 * Attacks that require a rooted device, a malicious accessibility service, or
   physical access to an unlocked phone.
 * Denial of service caused by intentionally malformed provider responses.
+
+
+## STT/TTS Security Notes
+- All model downloads (`ModelDownloadManager`) and Cloud TTS API requests (`CloudApiTtsEngine`) enforce HTTPS-only URLs and reject cleartext `http://`.
+- Cloud TTS API keys are encrypted via Tink AEAD + DataStore + Android Keystore (`ApiKeys`) and redacted in `DiagnosticLogger` along with `Authorization`, `xi-api-key`, and `X-API-Key` headers.
+- Downloaded models (`*.gguf`) and voice clips (`*.wav`, `*.mp3`) are excluded from git and Android backups.

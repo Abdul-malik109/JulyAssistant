@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.launch
 import com.july.assistant.ActionPolicy
 import com.july.assistant.ApiKeys
 import com.july.assistant.AppSettings
@@ -89,45 +90,124 @@ fun VisionSafetyPage(modifier: Modifier, onBack: () -> Unit) {
 }
 
 @Composable
-fun VoiceSpeechPage(modifier: Modifier, onBack: () -> Unit) {
+fun VoiceSpeechPage(
+    modifier: Modifier,
+    onBack: () -> Unit,
+    onOpenVoiceLibrary: () -> Unit = {}
+) {
     val settings by AppSettings.state.collectAsState()
     val context = LocalContext.current
+    val dlState by com.july.assistant.ModelDownloadManager.state.collectAsState()
+    val voiceStore = remember(context) { com.july.assistant.VoiceProfileStore.init(context) }
+    val activeVoiceId by voiceStore.activeVoiceId.collectAsState()
+    val activeVoiceName = voiceStore.profiles.collectAsState().value
+        .firstOrNull { it.id == activeVoiceId }?.name ?: "None selected"
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var sherpaInstalled by remember {
+        mutableStateOf(com.july.assistant.ModelDownloadManager.isSherpaTtsDownloaded(context))
+    }
 
     SettingsSubPage(
         modifier = modifier,
         title = "Voice & Speech",
-        subtitle = "Choose how July listens and how it speaks.",
+        subtitle = "Zero OS fallbacks: Moonshine/Groq STT and Sherpa-ONNX/Cloud TTS.",
         onBack = onBack
     ) {
         item {
             GlassCard(contentPadding = PaddingValues(16.dp)) {
                 Text(
-                    "Speech recognition",
+                    "Speech recognition (STT)",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary
                 )
                 ChoiceChips(
                     options = listOf(
-                        "whisper" to "Whisper (STT slot)",
-                        "system" to "Android Speech"
+                        "moonshine" to "Offline English (Moonshine)",
+                        "groq" to "Multilingual / Tamil (Groq)"
                     ),
-                    selected = settings.sttProvider,
+                    selected = if (settings.sttProvider == "moonshine") "moonshine" else "groq",
                     onSelect = { provider ->
                         AppSettings.update { it.copy(sttProvider = provider) }
                         GroqStt.reset()
                     }
                 )
-                Text(
-                    GroqStt.status(context),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (GroqStt.ready(context)) Sage else TextMuted
-                )
-                SettingSwitch(
-                    title = "Phone speech recognition",
-                    subtitle = "Fallback when Whisper is off or offline.",
-                    checked = settings.useSystemSpeech,
-                    onChange = { on -> AppSettings.update { it.copy(useSystemSpeech = on) } }
-                )
+                if (settings.sttProvider == "moonshine") {
+                    SectionLabel("Moonshine model")
+                    ChoiceChips(
+                        options = listOf(
+                            "tiny-streaming" to "tiny-streaming (34M)",
+                            "small-streaming" to "small-streaming (123M)"
+                        ),
+                        selected = settings.moonshineArch,
+                        onSelect = { arch -> AppSettings.update { it.copy(moonshineArch = arch) } }
+                    )
+                    val moonshineArch = settings.moonshineArch
+                    val moonshinePackId = "moonshine-$moonshineArch"
+                    var moonshineReady by remember(moonshineArch) {
+                        mutableStateOf(
+                            com.july.assistant.ModelDownloadManager.isMoonshineDownloaded(context, moonshineArch)
+                        )
+                    }
+                    InfoRow(
+                        "Pack size",
+                        "~${com.july.assistant.ModelDownloadManager.moonshinePackSizeMb(moonshineArch)} MB"
+                    )
+                    Text(
+                        if (moonshineReady) {
+                            "Offline · $moonshineArch verified & ready in app-private storage."
+                        } else {
+                            "Not downloaded yet. Download into files/models/moonshine/$moonshineArch/."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (moonshineReady) Sage else TextMuted
+                    )
+                    if (dlState.activeId == moonshinePackId) {
+                        Text(
+                            "${dlState.message} (${(dlState.progress * 100).toInt()}%)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = Sage
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!moonshineReady) {
+                            GlassButton(
+                                text = if (dlState.activeId == moonshinePackId) "Cancel" else "Download $moonshineArch",
+                                onClick = {
+                                    if (dlState.activeId == moonshinePackId) {
+                                        com.july.assistant.ModelDownloadManager.cancel()
+                                    } else {
+                                        scope.launch {
+                                            val res = com.july.assistant.ModelDownloadManager.downloadPack(
+                                                context = context,
+                                                packId = moonshinePackId,
+                                                targetDir = com.july.assistant.ModelDownloadManager.moonshineArchDir(context, moonshineArch),
+                                                specs = com.july.assistant.ModelDownloadManager.moonshineSpecs(moonshineArch)
+                                            )
+                                            moonshineReady = res.isSuccess ||
+                                                com.july.assistant.ModelDownloadManager.isMoonshineDownloaded(context, moonshineArch)
+                                        }
+                                    }
+                                }
+                            )
+                        } else {
+                            GlassButton(
+                                text = "Delete $moonshineArch",
+                                primary = false,
+                                danger = true,
+                                onClick = {
+                                    com.july.assistant.ModelDownloadManager.deleteMoonshine(context, moonshineArch)
+                                    moonshineReady = false
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        GroqStt.status(context),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (GroqStt.ready(context)) Sage else TextMuted
+                    )
+                }
                 SectionLabel("Language")
                 ChoiceChips(
                     options = listOf(
@@ -142,7 +222,7 @@ fun VoiceSpeechPage(modifier: Modifier, onBack: () -> Unit) {
                 )
                 if (settings.speechLanguage != "en-IN" && Brain.providerOrder().isEmpty()) {
                     Text(
-                        "Tamil needs a cloud key for understanding. Add one in AI & Voice Slots.",
+                        "Tamil needs a Groq API key in AI & Voice Slots.",
                         style = MaterialTheme.typography.bodySmall,
                         color = CrimsonSoft
                     )
@@ -153,17 +233,16 @@ fun VoiceSpeechPage(modifier: Modifier, onBack: () -> Unit) {
         item {
             GlassCard(contentPadding = PaddingValues(16.dp)) {
                 Text(
-                    "Voice output",
+                    "Voice output (TTS)",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary
                 )
                 ChoiceChips(
                     options = listOf(
-                        "sherpa" to "Sherpa-ONNX",
-                        "openai" to "Hosted TTS",
-                        "system" to "Android TTS"
+                        "sherpa" to "Offline (Sherpa Piper VITS)",
+                        "cloud_api" to "Cloud TTS API"
                     ),
-                    selected = settings.ttsProvider,
+                    selected = com.july.assistant.TtsMode.parse(settings.ttsProvider).id,
                     onSelect = { provider ->
                         AppSettings.update { it.copy(ttsProvider = provider) }
                     }
@@ -173,6 +252,67 @@ fun VoiceSpeechPage(modifier: Modifier, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = if (VoiceOutput.canSpeak(context, false)) Sage else TextMuted
                 )
+                if (com.july.assistant.TtsMode.parse(settings.ttsProvider) == com.july.assistant.TtsMode.OFFLINE_SHERPA) {
+                    InfoRow(
+                        "Model pack",
+                        if (sherpaInstalled) {
+                            "Downloaded (${com.july.assistant.ModelDownloadManager.sherpaTtsSizeMb(context)} MB)"
+                        } else {
+                            "~${com.july.assistant.ModelDownloadManager.sherpaPackSizeMb()} MB on-demand (Piper VITS, English)"
+                        }
+                    )
+                    Text(
+                        if (sherpaInstalled) {
+                            "Offline · Piper VITS ready in app-private storage (no voice cloning)."
+                        } else {
+                            "Downloads model.onnx, tokens.txt and espeak-ng-data into files/tts_models/en_IN/."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (sherpaInstalled) Sage else TextMuted
+                    )
+                    if (dlState.activeId == "sherpa-tts-en") {
+                        Text(
+                            "${dlState.message} (${(dlState.progress * 100).toInt()}%)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = Sage
+                        )
+                    } else if (!dlState.error.isNullOrBlank()) {
+                        Text(dlState.error!!, style = MaterialTheme.typography.labelSmall, color = CrimsonSoft)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!sherpaInstalled) {
+                            GlassButton(
+                                text = if (dlState.activeId == "sherpa-tts-en") "Cancel" else "Download ${com.july.assistant.ModelDownloadManager.sherpaPackSizeMb()} MB",
+                                onClick = {
+                                    if (dlState.activeId == "sherpa-tts-en") {
+                                        com.july.assistant.ModelDownloadManager.cancel()
+                                    } else {
+                                        scope.launch {
+                                            val res = com.july.assistant.ModelDownloadManager.downloadPack(
+                                                context = context,
+                                                packId = "sherpa-tts-en",
+                                                targetDir = com.july.assistant.ModelDownloadManager.sherpaEnglishDir(context),
+                                                specs = com.july.assistant.ModelDownloadManager.sherpaTtsSpecs
+                                            )
+                                            sherpaInstalled = res.isSuccess ||
+                                                com.july.assistant.ModelDownloadManager.isSherpaTtsDownloaded(context)
+                                        }
+                                    }
+                                }
+                            )
+                        } else {
+                            GlassButton(
+                                text = "Delete pack",
+                                primary = false,
+                                danger = true,
+                                onClick = {
+                                    com.july.assistant.ModelDownloadManager.deleteSherpaTts(context)
+                                    sherpaInstalled = false
+                                }
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassButton(
                         text = "Test English",
@@ -185,37 +325,6 @@ fun VoiceSpeechPage(modifier: Modifier, onBack: () -> Unit) {
                         primary = false
                     )
                 }
-                SettingSwitch(
-                    title = "Natural phone voice",
-                    subtitle = "Prefer the best female voice installed on the phone as fallback.",
-                    checked = settings.naturalVoice,
-                    onChange = { on -> AppSettings.update { it.copy(naturalVoice = on) } }
-                )
-                SectionLabel("Phone fallback voice")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassButton(
-                        text = "Next English voice",
-                        onClick = { testVoice(context, "en") },
-                        primary = false
-                    )
-                    GlassButton(
-                        text = "Next Tamil voice",
-                        onClick = { testVoice(context, "ta") },
-                        primary = false
-                    )
-                }
-                Text(
-                    "Each tap hears and saves the next installed phone voice. Install " +
-                        "English (India) and Tamil data in Speech Services by Google.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
-                )
-                Text(
-                    "Offline Sherpa-ONNX uses a VITS model in files/tts_models/en_IN and " +
-                        "ta_IN (model.onnx + tokens.txt).",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
-                )
             }
         }
 
@@ -623,6 +732,13 @@ fun AboutPrivacyPage(modifier: Modifier, onBack: () -> Unit) {
                 BulletLine("Profiles, contacts and aliases stay on this phone.")
                 BulletLine("Command text reaches a cloud provider only when the cloud brain is on.")
                 BulletLine("Profile values and replies with personal data are never sent to cloud voice.")
+                BulletLine("Cloned voice clips stay strictly on this phone (files/voices/) and are excluded from backups.")
+                SoftDivider()
+                Text(
+                    "\"Multilingual Pocket TTS\" by Thanushttk (https://huggingface.co/Thanushttk/pocket-tts-multilingual) — CC BY 4.0, converted to GGUF by codebucketsolutions/pocket-tts-multilingual-GGUF; built on Pocket TTS by Kyutai.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
             }
         }
         item {

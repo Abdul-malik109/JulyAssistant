@@ -11,12 +11,12 @@ val ObsidianElevated = Color(0xFF1A1A1C)
 
 val GlassTop = Color(0x14FFFFFF)      // white @ 8%
 val GlassBottom = Color(0x0DFFFFFF)   // white @ 5%
-val GlassRimTop = Color(0x29FFFFFF)   // white @ 16%
-val GlassRimBottom = Color(0x0AFFFFFF) // white @ 4%
+val GlassRimTop = Color(0x1FFFFFFF)   // white @ 12%
+val GlassRimBottom = Color(0x05FFFFFF) // white @ 2%
 
 val TextPrimary = Color(0xFFF2F2F2)
 val TextSecondary = Color(0xFFD3D3D3)
-val TextMuted = Color(0xFF9E9E9E)
+val TextMuted = Color(0xFFA0A0A8)
 
 val Sage = Color(0xFF74A266)
 val SageSoft = Color(0xFF8FBA82)

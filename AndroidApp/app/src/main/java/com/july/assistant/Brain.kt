@@ -63,9 +63,10 @@ object Brain {
     private const val TAG = "JulyBrain"
     private const val DEFAULT_BRAIN_MODEL = "openai/gpt-oss-120b"
 
-    /** Short rolling memory so "him", "that" and follow-up answers make sense. */
+    /** Short rolling memory capped to the last 5 raw turns (10 messages). */
     private val history = ArrayDeque<BrainTurn>()
-    private const val MAX_HISTORY = 8
+    const val MAX_RAW_TURNS = 5
+    private const val MAX_HISTORY = MAX_RAW_TURNS * 2
 
     @Volatile private var providerModels: List<String> = emptyList()
     @Volatile private var providerModelsAt: Long = 0L
@@ -352,32 +353,32 @@ object Brain {
         extra: Map<String, String> = emptyMap(),
         parse: (JSONObject) -> T
     ): T? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 6_000
-            conn.readTimeout = 20_000
-            conn.setRequestProperty("Content-Type", "application/json")
+        val headers = buildMap {
+            put("Content-Type", "application/json")
             if (bearer != null) {
-                if (format() == ApiFormat.ANTHROPIC) {
-                    conn.setRequestProperty("x-api-key", bearer)
-                } else {
-                    conn.setRequestProperty("Authorization", "Bearer $bearer")
-                }
+                if (format() == ApiFormat.ANTHROPIC) put("x-api-key", bearer)
+                else put("Authorization", "Bearer $bearer")
             }
-            extra.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-            if (conn.responseCode != 200) {
-                Log.w(TAG, "GET request HTTP ${conn.responseCode}")
+            putAll(extra)
+        }
+        return try {
+            val res = JulyHttpClient.executeText(
+                url = url,
+                method = "GET",
+                bodyBytes = null,
+                headers = headers,
+                connectTimeoutMs = 6_000,
+                readTimeoutMs = 20_000
+            )
+            if (res.code != 200) {
+                Log.w(TAG, "GET request HTTP ${res.code}")
                 null
             } else {
-                parse(JSONObject(conn.inputStream.bufferedReader().readText()))
+                parse(JSONObject(res.body))
             }
         } catch (e: Exception) {
             Log.w(TAG, "GET request failed (${e.javaClass.simpleName})")
             null
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -426,40 +427,35 @@ object Brain {
         val (url, body) = requestOf(
             format, base, model, "Reply with the single word OK.", null, 64, JSONArray(), false
         )
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 6_000
-            conn.readTimeout = 20_000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
-            applyAuth(conn, format, key)
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val raw = runCatching { stream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
-            when (code) {
-                200 -> {
-                    val arrayName = if (format == ApiFormat.GEMINI) "candidates" else "choices"
-                    val arr = runCatching { JSONObject(raw).optJSONArray(arrayName) }.getOrNull()
-                    if (format == ApiFormat.ANTHROPIC) {
-                        val content = runCatching { JSONObject(raw).optJSONArray("content") }.getOrNull()
-                        if (content != null && content.length() > 0) "HTTP 200 · $model"
-                        else "HTTP 200 · reply had no content"
-                    } else if (arr != null && arr.length() > 0) {
-                        "HTTP 200 · $model"
-                    } else {
-                        "HTTP 200 · reply had no $arrayName"
-                    }
+        val headers = authHeaders(format, key, base)
+        val res = JulyHttpClient.executeText(
+            url = url,
+            method = "POST",
+            bodyBytes = body.toString().toByteArray(Charsets.UTF_8),
+            headers = headers,
+            connectTimeoutMs = 6_000,
+            readTimeoutMs = 20_000
+        )
+        val code = res.code
+        val raw = res.body
+        return when (code) {
+            200 -> {
+                val arrayName = if (format == ApiFormat.GEMINI) "candidates" else "choices"
+                val arr = runCatching { JSONObject(raw).optJSONArray(arrayName) }.getOrNull()
+                if (format == ApiFormat.ANTHROPIC) {
+                    val content = runCatching { JSONObject(raw).optJSONArray("content") }.getOrNull()
+                    if (content != null && content.length() > 0) "HTTP 200 · $model"
+                    else "HTTP 200 · reply had no content"
+                } else if (arr != null && arr.length() > 0) {
+                    "HTTP 200 · $model"
+                } else {
+                    "HTTP 200 · reply had no $arrayName"
                 }
-                401, 403 -> "HTTP $code · Invalid Key · ${failureDetail(code, raw)}"
-                404 -> "HTTP 404 · Model Retired · ${failureDetail(code, raw)}"
-                429 -> "HTTP 429 · Quota Exceeded · ${failureDetail(code, raw)}"
-                else -> "HTTP $code · ${failureDetail(code, raw)}"
             }
-        } finally {
-            runCatching { conn?.disconnect() }
+            401, 403 -> "HTTP $code · Invalid Key · ${failureDetail(code, raw)}"
+            404 -> "HTTP 404 · Model Retired · ${failureDetail(code, raw)}"
+            429 -> "HTTP 429 · Quota Exceeded · ${failureDetail(code, raw)}"
+            else -> "HTTP $code · ${failureDetail(code, raw)}"
         }
     }
 
@@ -530,8 +526,10 @@ object Brain {
             when (result) {
                 is BrainResult.Ok -> {
                     history.addLast(BrainTurn("user", userText.take(400)))
-                    history.addLast(BrainTurn("assistant", summarise(result.reply)))
+                    val replySummary = summarise(result.reply)
+                    history.addLast(BrainTurn("assistant", replySummary))
                     while (history.size > MAX_HISTORY) history.removeFirst()
+                    AssistantMemory.recordTurn(userText, replySummary)
                     BrainState.lastProvider.value = result.reply.provider
                     BrainState.lastModelId.value = result.reply.model
                     BrainState.lastError.value = ""
@@ -592,32 +590,32 @@ object Brain {
         includeHistory: Boolean = true,
         maxTokens: Int = 500
     ): BrainResult {
+        val memoryContext = if (includeHistory) AssistantMemory.buildContextBlock(userText) else ""
+        val effectiveSystem = if (memoryContext.isNotBlank()) {
+            "$system\n\n$memoryContext"
+        } else {
+            system
+        }
         val (url, body) = requestOf(
-            format, base, model, system, userText, maxTokens, tools, sendTools, includeHistory
+            format, base, model, effectiveSystem, userText, maxTokens, tools, sendTools, includeHistory
         )
         val label = format.label
-        var conn: HttpURLConnection? = null
+        val headers = authHeaders(format, key, base)
         return try {
-            conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 8_000
-            conn.readTimeout = 30_000
-            conn.setRequestProperty("Content-Type", "application/json")
-            applyAuth(conn, format, key)
-            if (base.contains("openrouter.ai", ignoreCase = true)) {
-                conn.setRequestProperty("HTTP-Referer", "https://july.assistant")
-                conn.setRequestProperty("X-Title", "July Assistant")
+            val res = JulyHttpClient.executeText(
+                url = url,
+                method = "POST",
+                bodyBytes = body.toString().toByteArray(Charsets.UTF_8),
+                headers = headers,
+                connectTimeoutMs = 8_000,
+                readTimeoutMs = 30_000
+            )
+            if (res.code != 200) {
+                Log.w(TAG, "$label HTTP ${res.code}")
+                return BrainResult.Fail(httpFailure(res.code, res.body), failureDetail(res.code, res.body))
             }
-            conn.doOutput = true
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-
-            val code = conn.responseCode
-            if (code != 200) {
-                val text = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull()
-                Log.w(TAG, "$label HTTP $code")
-                return BrainResult.Fail(httpFailure(code, text), failureDetail(code, text))
-            }
-            val root = JSONObject(conn.inputStream.bufferedReader().readText())
+            StageTimings.markLlmFirstToken()
+            val root = JSONObject(res.body)
             when (format) {
                 ApiFormat.OPENAI -> parseOpenAi(root, label, model)
                 ApiFormat.ANTHROPIC -> parseAnthropic(root, label, model)
@@ -626,10 +624,25 @@ object Brain {
         } catch (e: Exception) {
             Log.w(TAG, "$label request failed (${e.javaClass.simpleName})")
             BrainResult.Fail(BrainFailure.NETWORK, e.message ?: "network error")
-        } finally {
-            runCatching { conn?.disconnect() }
         }
     }
+
+    private fun authHeaders(format: ApiFormat, key: String, base: String): Map<String, String> =
+        buildMap {
+            put("Content-Type", "application/json")
+            when (format) {
+                ApiFormat.OPENAI -> put("Authorization", "Bearer $key")
+                ApiFormat.ANTHROPIC -> {
+                    put("x-api-key", key)
+                    put("anthropic-version", "2023-06-01")
+                }
+                ApiFormat.GEMINI -> put("x-goog-api-key", key)
+            }
+            if (base.contains("openrouter.ai", ignoreCase = true)) {
+                put("HTTP-Referer", "https://july.assistant")
+                put("X-Title", "July Assistant")
+            }
+        }
 
     /** Builds the URL and JSON body for one format. Pure enough to unit test. */
     private fun requestOf(

@@ -24,6 +24,31 @@ object ProtectedApps {
     @Volatile
     private var prefixes: List<String> = emptyList()
 
+    /** User-added app exclusions (banking/password apps blocked from capture/vision). */
+    @Volatile
+    private var userExcluded: Set<String> = emptySet()
+
+    fun setUserExcluded(packages: Collection<String>) {
+        userExcluded = packages
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
+    fun addUserExcluded(pkg: String) {
+        val clean = pkg.trim().lowercase()
+        if (clean.isEmpty()) return
+        userExcluded = userExcluded + clean
+    }
+
+    fun removeUserExcluded(pkg: String) {
+        val clean = pkg.trim().lowercase()
+        if (clean.isEmpty()) return
+        userExcluded = userExcluded - clean
+    }
+
+    fun getUserExcluded(): Set<String> = userExcluded
+
     fun load(context: Context) {
         val text = runCatching {
             context.applicationContext.assets.open(ASSET).bufferedReader().use { it.readText() }
@@ -61,11 +86,12 @@ object ProtectedApps {
     fun isProtected(pkg: String?): Boolean {
         if (pkg.isNullOrBlank()) return false
         val p = pkg.lowercase()
+        if (p in userExcluded) return true
         if (p in exact) return true
         return prefixes.any { p.startsWith(it) }
     }
 
-    fun count(): Int = exact.size + prefixes.size
+    fun count(): Int = exact.size + prefixes.size + userExcluded.size
 
     // ---------------------------------------------------------------- drift check
 

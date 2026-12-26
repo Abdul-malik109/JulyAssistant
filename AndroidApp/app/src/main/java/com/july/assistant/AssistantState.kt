@@ -41,4 +41,7 @@ object AssistantState {
 
     /** Voice currently selected, for the settings card. */
     val ttsVoice = MutableStateFlow("")
+
+    /** Bumped by `"clone voice"` so MainActivity opens VoiceLibraryScreen directly. */
+    val openVoiceLibraryRequest = MutableStateFlow(0L)
 }

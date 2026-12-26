@@ -14,6 +14,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -67,7 +69,7 @@ class MainActivity : ComponentActivity() {
         AppSettings.init(this)
         MyPeople.init(this)
         ApiKeys.init(this)
-        Profiles.init(this)
+        Profiles.init(this); AssistantMemory.attachStore(MemoryStore(this))
         super.onCreate(savedInstanceState)
         // Settings and API-key entry share this Activity; keep them out of
         // screenshots, screen recordings and the recent-apps thumbnail.
@@ -180,6 +182,10 @@ private fun JulyRoot(
     onAllowSms: () -> Unit
 ) {
     var tabIndex by rememberSaveable { mutableStateOf(0) }
+    val openVoiceReq by AssistantState.openVoiceLibraryRequest.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(openVoiceReq) {
+        if (openVoiceReq > 0L) tabIndex = 2
+    }
     val tab = Tab.entries[tabIndex]
     val running by AssistantState.serviceRunning.collectAsState()
     val modelsReady by AssistantState.modelsReady.collectAsState()
@@ -223,29 +229,35 @@ private fun JulyRoot(
             }
         ) { padding ->
             val modifier = Modifier.padding(padding)
-            when (tab) {
-                Tab.HOME -> HomeScreen(
-                    modifier = modifier,
-                    running = running,
-                    modelsReady = modelsReady,
-                    accessibilityEnabled = accessibilityEnabled,
-                    notificationAccess = notificationAccess,
-                    onStart = onStart,
-                    onStop = onStop,
-                    onInterrupt = onInterrupt
-                )
-                Tab.PEOPLE -> PeopleScreen(modifier = modifier)
-                Tab.SETTINGS -> SettingsScreen(
-                    modifier = modifier,
-                    accessibilityEnabled = accessibilityEnabled,
-                    notificationAccess = notificationAccess,
-                    running = running,
-                    onOpenAccessibility = onOpenAccessibility,
-                    onOpenNotificationAccess = onOpenNotificationAccess,
-                    onAllowSms = onAllowSms,
-                    onStart = onStart,
-                    onStop = onStop
-                )
+            Crossfade(
+                targetState = tab,
+                animationSpec = tween(durationMillis = 180),
+                label = "tabCrossfade"
+            ) { currentTab ->
+                when (currentTab) {
+                    Tab.HOME -> HomeScreen(
+                        modifier = modifier,
+                        running = running,
+                        modelsReady = modelsReady,
+                        accessibilityEnabled = accessibilityEnabled,
+                        notificationAccess = notificationAccess,
+                        onStart = onStart,
+                        onStop = onStop,
+                        onInterrupt = onInterrupt
+                    )
+                    Tab.PEOPLE -> PeopleScreen(modifier = modifier)
+                    Tab.SETTINGS -> SettingsScreen(
+                        modifier = modifier,
+                        accessibilityEnabled = accessibilityEnabled,
+                        notificationAccess = notificationAccess,
+                        running = running,
+                        onOpenAccessibility = onOpenAccessibility,
+                        onOpenNotificationAccess = onOpenNotificationAccess,
+                        onAllowSms = onAllowSms,
+                        onStart = onStart,
+                        onStop = onStop
+                    )
+                }
             }
         }
     }

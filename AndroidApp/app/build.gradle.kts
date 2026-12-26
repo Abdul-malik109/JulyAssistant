@@ -34,6 +34,11 @@ val hasReleaseSigning = listOf(
     releaseKeyPassword
 ).all { !it.isNullOrBlank() }
 
+val llamaCppDir: String? = (findProperty("LLAMA_CPP_DIR") as? String)
+    ?.takeIf { it.isNotBlank() }
+    ?: System.getenv("LLAMA_CPP_DIR")?.takeIf { it.isNotBlank() }
+val hasLlamaCpp = llamaCppDir != null && file(llamaCppDir).resolve("CMakeLists.txt").exists()
+
 android {
     namespace = "com.july.assistant"
     compileSdk {
@@ -49,6 +54,31 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
+
+        if (hasLlamaCpp) {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf(
+                        "-DLLAMA_CPP_DIR=$llamaCppDir",
+                        "-DANDROID_ABI=arm64-v8a",
+                        "-DANDROID_PLATFORM=android-28",
+                        "-DGGML_NATIVE=OFF",
+                        "-DGGML_OPENMP=OFF",
+                        "-DGGML_LLAMAFILE=OFF",
+                        "-DLLAMA_OPENSSL=OFF"
+                    )
+                }
+            }
+        }
+    }
+    if (hasLlamaCpp) {
+        ndkVersion = "28.2.13676358"
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -96,6 +126,11 @@ dependencies {
     implementation(libs.androidx.datastore)
     implementation(libs.androidx.datastore.tink)
     implementation(libs.tink.android)
+    implementation(libs.moonshine.voice)
+    // Sherpa-ONNX Piper VITS offline TTS. The static-link AAR bundles
+    // onnxruntime inside libsherpa-onnx-jni.so so it does not collide with
+    // Moonshine's libonnxruntime.so.
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-1.13.8.aar"))
     testImplementation(libs.junit)
     // Real org.json for unit tests: the android.jar stub throws on every call.
     testImplementation(libs.json)

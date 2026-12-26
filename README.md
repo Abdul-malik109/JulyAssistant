@@ -357,3 +357,19 @@ Contributions, bug reports, and device-specific OEM accessibility fixes are welc
 ## License
 
 Distributed under the **MIT License**. See [LICENSE](LICENSE) for more information.
+
+
+## STT & TTS Architecture (Zero OS Fallbacks)
+
+July Assistant does **not** use Android `SpeechRecognizer` or Android system `TextToSpeech` fallbacks:
+
+- **STT (Speech-to-Text):**
+  - **Offline English streaming:** Moonshine Voice (`ai.moonshine:moonshine-voice`) with on-demand `tiny-streaming` (34M) and `small-streaming` (123M) downloads stored in `files/models/moonshine/<arch>/`.
+  - **Multilingual / Tamil / Tanglish / Auto (BYOK):** Groq Whisper (`whisper-large-v3-turbo`, HTTPS).
+- **TTS (Text-to-Speech):**
+  - **Offline Primary (Tamil, English, code-mixing & zero-shot voice cloning):** `codebucketsolutions/pocket-tts-multilingual-GGUF` (`pocket-tts-multilingual-q8_0.gguf` 85 MB + `mmproj-pocket-tts-multilingual-f32.gguf` 60 MB = **145 MB** on-demand download) stored in `files/models/pocket-tts/`.
+  - **Cloud TTS API (BYOK):** Pluggable HTTPS-only adapter supporting OpenAI-compatible `/v1/audio/speech` (including Groq Orpheus), ElevenLabs (`xi-api-key`), and custom HTTPS endpoints with encrypted API key storage.
+- **Voice Cloning:** Multi-voice local library in Settings → Voice & Speech → Manage / Clone Voices (or say `"clone voice"` / `"switch voice to <name>"`). All voice clips remain strictly in `files/voices/`, excluded from backups, and never uploaded.
+
+### Attribution
+"Multilingual Pocket TTS" by Thanushttk (https://huggingface.co/Thanushttk/pocket-tts-multilingual) — CC BY 4.0, converted to GGUF by `codebucketsolutions/pocket-tts-multilingual-GGUF`; built on Pocket TTS by Kyutai. July Assistant source code remains MIT licensed.

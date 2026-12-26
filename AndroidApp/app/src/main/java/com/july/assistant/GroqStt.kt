@@ -32,7 +32,7 @@ object GroqStt {
 
     fun configured(): Boolean = Brain.sttKey().isNotEmpty()
 
-    fun enabled(): Boolean = AppSettings.state.value.sttProvider == "whisper"
+    fun enabled(): Boolean = AppSettings.state.value.sttProvider in setOf("groq", "whisper")
 
     fun endpoint(): String = Byok.join(Brain.sttBaseUrl(), "audio/transcriptions")
 
@@ -73,29 +73,28 @@ object GroqStt {
         if (key.isEmpty()) return "No key saved"
         val started = System.currentTimeMillis()
         val wav = encodeWav(ShortArray(4_000), 16_000)
-        var conn: HttpURLConnection? = null
         return try {
-            conn = URL(endpoint()).openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 8_000
-            conn.readTimeout = 25_000
-            conn.setRequestProperty("Authorization", "Bearer $key")
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$BOUNDARY")
-            conn.doOutput = true
-            conn.outputStream.use { it.write(multipart(wav, "", "probe")) }
-            val code = conn.responseCode
+            val res = JulyHttpClient.executeText(
+                url = endpoint(),
+                method = "POST",
+                bodyBytes = multipart(wav, "", "probe"),
+                headers = mapOf(
+                    "Authorization" to "Bearer $key",
+                    "Content-Type" to "multipart/form-data; boundary=$BOUNDARY"
+                ),
+                connectTimeoutMs = 8_000,
+                readTimeoutMs = 25_000
+            )
             val ms = System.currentTimeMillis() - started
-            when (code) {
+            when (res.code) {
                 200 -> "Connected · ${model()} · ${ms}ms"
-                401, 403 -> "HTTP $code · Invalid Key"
+                401, 403 -> "HTTP ${res.code} · Invalid Key"
                 404 -> "HTTP 404 · Model not found · ${model()}"
                 429 -> "HTTP 429 · Quota Exceeded"
-                else -> "HTTP $code · ${model()}"
+                else -> "HTTP ${res.code} · ${model()}"
             }
         } catch (e: Exception) {
             "No connection · ${e.message ?: "network error"}"
-        } finally {
-            runCatching { conn?.disconnect() }
         }
     }
 
@@ -121,34 +120,32 @@ object GroqStt {
         val prompt = "Indian English, Tamil and Tanglish commands. " +
             "Contact names may be Indian names. Short spoken assistant command."
 
-        var conn: HttpURLConnection? = null
         return try {
-            conn = URL(endpoint()).openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 8_000
-            conn.readTimeout = 30_000
-            conn.setRequestProperty("Authorization", "Bearer $key")
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$BOUNDARY")
-            conn.doOutput = true
-            conn.outputStream.use { it.write(multipart(wav, language, prompt)) }
-
-            val code = conn.responseCode
-            if (code != 200) {
-                val body = runCatching {
-                    conn.errorStream?.bufferedReader()?.readText()
-                }.getOrNull()
-                handleFailure(code)
-                Log.w(TAG, "HTTP $code")
+            val res = JulyHttpClient.executeText(
+                url = endpoint(),
+                method = "POST",
+                bodyBytes = multipart(wav, language, prompt),
+                headers = mapOf(
+                    "Authorization" to "Bearer $key",
+                    "Content-Type" to "multipart/form-data; boundary=$BOUNDARY"
+                ),
+                connectTimeoutMs = 8_000,
+                readTimeoutMs = 30_000
+            )
+            if (res.code != 200) {
+                handleFailure(res.code)
+                Log.w(TAG, "HTTP ${res.code}")
                 return null
             }
-            val root = JSONObject(conn.inputStream.bufferedReader().readText())
+            val root = JSONObject(res.body)
             val text = root.optString("text").trim().lowercase(Locale.US)
-            if (text.isBlank()) null else text.also { disableCleared() }
+            if (text.isBlank()) null else text.also {
+                StageTimings.markSttEnd()
+                disableCleared()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Whisper request failed (${e.javaClass.simpleName})")
             null
-        } finally {
-            conn?.disconnect()
         }
     }
 

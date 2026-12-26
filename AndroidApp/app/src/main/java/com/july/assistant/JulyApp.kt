@@ -14,6 +14,7 @@ class JulyApp : Application() {
         MyPeople.init(this)
         ApiKeys.init(this)
         Profiles.init(this)
+        VoiceProfileStore.init(this)
         ProtectedApps.load(this)
         // Warn (in the log and the home screen) about finance-looking apps that
         // are not covered yet. This only lists local packages; nothing leaves
@@ -29,6 +30,13 @@ class JulyApp : Application() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            VoiceOutput.onTrimMemory()
         }
     }
 }

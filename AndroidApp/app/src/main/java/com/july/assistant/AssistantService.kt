@@ -40,12 +40,6 @@ import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings as AndroidSettings
 import android.provider.Telephony
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.speech.tts.Voice
 import android.telephony.SmsManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
@@ -73,13 +67,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-class AssistantService : Service(), TextToSpeech.OnInitListener {
+class AssistantService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val main = Handler(Looper.getMainLooper())
     private val audioExec = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
-    private lateinit var tts: TextToSpeech
+    private val moonshine by lazy { MoonshineSttEngine(this) }
 
     @Volatile private var running = true
     @Volatile private var shuttingDown = false
@@ -91,9 +85,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     @Volatile private var pttActive = false
     @Volatile private var pttBypassUntil = 0L
 
+    private enum class VoiceTurn { IDLE, LISTENING, PROCESSING, SPEAKING, COOLDOWN }
+    @Volatile private var voiceTurn = VoiceTurn.IDLE
+    @Volatile private var voiceGeneration = 0
+    private var lastFinalText = ""
+    private var lastFinalAt = 0L
+    @Volatile private var moonshineStartPending = false
+
     private var isReady = false
     private var isAwake = false
-    private var ttsReady = false
     private var openedThisCommand = false
     @Volatile private var commandAbortedByUser = false
     private var lastOpenedPkg: String? = null
@@ -135,13 +135,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     /** True while a multi-step command that mentions Gmail is still running. */
     private var chainGmailTarget = false
 
-    private var systemAsr: SpeechRecognizer? = null
-    private var systemAsrFailures = 0
-    @Volatile private var systemAsrRunning = false
     private var lastSettings: Settings? = null
-    private var preferredEngine: String? = null
-    private var fellBackToSystemTts = false
-    private var activeLocale: Locale? = null
 
     private var lastCommand: String? = null
     private var torchOn = false
@@ -259,15 +253,10 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         MyPeople.init(this)
         ApiKeys.init(this)
         Profiles.init(this)
+        VoiceProfileStore.init(this)
         ProtectedApps.load(this)
         createChannel()
-        preferredEngine = if (isPackageInstalled("com.google.android.tts")) {
-            "com.google.android.tts"
-        } else {
-            null
-        }
-        tts = preferredEngine?.let { TextToSpeech(this, this, it) } ?: TextToSpeech(this, this)
-        Log.d(TAG, "TTS engine requested: ${preferredEngine ?: "system default"}")
+        Log.d(TAG, "TTS mode=${VoiceOutput.activeMode().id} (zero OS fallback)")
         AssistantState.serviceRunning.value = true
         AssistantState.running.value = true
         JulyWidgetProvider.refresh(this)
@@ -287,12 +276,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             AppSettings.state.collect { settings ->
                 val previous = lastSettings
                 lastSettings = settings
-                // Only re-pick the English voice when that setting actually
-                // changed; otherwise a Tamil selection would be reset to English
-                // on every unrelated settings update.
-                if (ttsReady && (previous == null || previous.naturalVoice != settings.naturalVoice)) {
-                    applyVoice(settings.naturalVoice)
-                }
                 if (previous != null && isReady &&
                     (previous.useSystemSpeech != settings.useSystemSpeech ||
                         previous.groqWhisperStt != settings.groqWhisperStt ||
@@ -363,7 +346,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         }
         if (intent?.action == ACTION_TEST_VOICE) {
             val lang = intent.getStringExtra(EXTRA_VOICE_LANG) ?: "en"
-            main.postDelayed({ cycleAndSpeakVoice(lang) }, 300)
+            val sample = if (lang == "ta") {
+                "வணக்கம் சார். நான் ஜூலை. இது என் குரல்."
+            } else {
+                "Very well, sir. This is the active voice."
+            }
+            main.postDelayed({ testLocalVoice(sample, lang == "ta") }, 300)
         }
         if (intent?.action == ACTION_TEST_LOCAL_VOICE) {
             val lang = intent.getStringExtra(EXTRA_VOICE_LANG) ?: "en"
@@ -398,17 +386,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         running = false
         capturing = false
-        systemAsrRunning = false
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
+        cancelListeningRestart()
+        moonshine.release()
         unregisterPhoneStateListener()
         isPausedForCall = false
         stopLive()
         AssistantState.hearing.value = false
         AssistantState.audioLevel.value = 0f
-        runCatching {
-            systemAsr?.cancel()
-            systemAsr?.destroy()
-        }
-        systemAsr = null
         pendingAction = null
         pendingContact = null
         pendingDial = null
@@ -431,10 +417,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         scope.cancel()
         main.removeCallbacksAndMessages(null)
         audioExec.shutdownNow()
-        if (::tts.isInitialized) {
-            tts.stop()
-            tts.shutdown()
-        }
+        VoiceOutput.stop()
         AssistantState.serviceRunning.value = false
         AssistantState.running.value = false
         JulyWidgetProvider.refresh(this)
@@ -512,7 +495,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     /** Cancels TTS/mic input without speaking and without changing pill state. */
     private fun stopOutputAndMic() {
-        runCatching { tts.stop() }
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
         runCatching { VoiceOutput.stop() }
         runCatching { live?.interrupt() }
         isSpeaking = false
@@ -520,12 +505,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         pttActive = false
         abandonAudioFocus()
         capturing = false
-        systemAsrRunning = false
-        runCatching {
-            systemAsr?.cancel()
-            systemAsr?.destroy()
-        }
-        systemAsr = null
+        moonshine.mute(true)
+        moonshine.stop()
         stopLive()
         AssistantState.hearing.value = false
         AssistantState.audioLevel.value = 0f
@@ -596,214 +577,66 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     // ------------------------------------------------------------------ speech output
 
-    override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) {
-            if (!fellBackToSystemTts && preferredEngine != null) {
-                fellBackToSystemTts = true
-                Log.w(TAG, "Preferred TTS engine failed; using the system default")
-                runCatching { tts.shutdown() }
-                tts = TextToSpeech(this, this)
-                return
-            }
-            Log.e(TAG, "TTS init failed")
-            return
-        }
-        ttsReady = true
-        // Voice lists are often empty for a few hundred ms after binding.
-        main.postDelayed({ applyVoice(AppSettings.state.value.naturalVoice) }, 500)
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { main.post { speechFinished() } }
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { main.post { speechFinished() } }
-        })
-        // Warm the engine so the first real sentence does not crawl while the
-        // synthesiser is still starting up.
-        runCatching { tts.speak(" ", TextToSpeech.QUEUE_FLUSH, null, "JulyWarmup") }
-    }
-
-    /**
-     * Picks the most natural available female English (India) voice.
-     * Network voices sound markedly more human; when the user turns
-     * "Natural voice" off we stay on the offline voices instead.
-     */
-    private fun applyVoice(preferNetwork: Boolean, attempt: Int = 0) {
-        if (!ttsReady) return
-        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
-        if (voices.isEmpty() && attempt < 10) {
-            main.postDelayed({ applyVoice(preferNetwork, attempt + 1) }, 400)
-            return
-        }
-        applyVoiceFor(Locale.forLanguageTag("en-IN"), preferNetwork)
-    }
-
-    /**
-     * Switches the TTS language for one utterance. English replies use the
-     * Indian English voice; Tamil replies use a Tamil voice when the engine
-     * has one installed. A voice picked with "Next voice" in the UI wins.
-     */
-    private fun applyVoiceFor(
-        locale: Locale,
-        preferNetwork: Boolean,
-        forceName: String? = null,
-        attempt: Int = 0
-    ) {
-        if (!ttsReady) return
-        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
-        if (voices.isEmpty() && attempt < 8) {
-            // The engine can publish its voice list a few hundred ms late.
-            main.postDelayed({ applyVoiceFor(locale, preferNetwork, forceName, attempt + 1) }, 350)
-            return
-        }
-        val available = runCatching { tts.isLanguageAvailable(locale) >= 0 }.getOrDefault(false)
-        // Some engines return a negative availability code but still expose the
-        // language's voices, so always set the language and inspect the list.
-        runCatching { tts.language = locale }
-
-        val sameLanguage = voices.filter { it.locale.language == locale.language }
-        val exact = sameLanguage.filter {
-            it.locale.country.equals(locale.country, ignoreCase = true)
-        }
-        val pool = exact.ifEmpty { sameLanguage }
-        val settings = AppSettings.state.value
-        val saved = if (locale.language == "ta") {
-            settings.voiceNameTamil
-        } else {
-            settings.voiceNameEnglish
-        }
-        val chosen = forceName?.let { name -> pool.firstOrNull { it.name == name } }
-            ?: saved.takeIf { it.isNotBlank() }?.let { name -> pool.firstOrNull { it.name == name } }
-            ?: pool.maxByOrNull { voiceScore(it, preferNetwork) }
-
-        if (chosen == null) {
-            activeLocale = locale
-            if (locale.language == "ta") {
-                AssistantState.ttsWarning.value =
-                    "No Tamil voice is installed. In Speech Services by Google, install Tamil voice data."
-            }
-            Log.w(TAG, "No TTS voice for $locale (available=$available, voices=${voices.size})")
-            return
-        }
-
-        runCatching { tts.voice = chosen }
-        activeLocale = chosen.locale
-        val female = isFemaleVoice(chosen)
-        // If the engine only has an unmarked or male Tamil voice, lift the pitch
-        // slightly so the reply is still feminine rather than a man's voice.
-        tts.setPitch(if (locale.language == "ta" && !female) 1.12f else 1.0f)
-        // Butler pace: slightly brisk and smooth, never hurried.
-        tts.setSpeechRate(0.94f)
-        AssistantState.ttsVoice.value = chosen.name
-        if (locale.language == "ta") {
-            AssistantState.ttsWarning.value = when {
-                !available ->
-                    "Tamil voice data may be missing. Install Tamil in Speech Services by Google."
-                !female ->
-                    "No clearly female Tamil voice was found; using ${chosen.name} with a softer pitch."
-                else -> null
-            }
-        } else {
-            AssistantState.ttsWarning.value = null
-        }
-        Log.d(
-            TAG,
-            "TTS engine=${preferredEngine ?: "default"} voices=${voices.size} " +
-                "available=$available chosen=${chosen.name}/${chosen.locale} female=$female"
-        )
-    }
-
     private fun containsTamil(text: String): Boolean =
         text.any { it.code in 0x0B80..0x0BFF }
-
-
-    /** "Next voice" in the UI: saves the next installed voice and speaks a sample. */
-    private fun cycleAndSpeakVoice(lang: String, attempt: Int = 0) {
-        val tamil = lang == "ta"
-        val locale = Locale.forLanguageTag(if (tamil) "ta-IN" else "en-IN")
-        if (!ttsReady) {
-            if (attempt < 8) {
-                main.postDelayed({ cycleAndSpeakVoice(lang, attempt + 1) }, 500)
-                return
-            }
-            AssistantState.ttsWarning.value = "The voice engine is still starting. Try again in a moment."
-            return
-        }
-        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
-        val sameLanguage = voices.filter { it.locale.language == locale.language }
-        val exact = sameLanguage.filter { it.locale.country.equals(locale.country, true) }
-        val pool = exact.ifEmpty { sameLanguage }.sortedBy { it.name }
-        if (pool.isEmpty()) {
-            AssistantState.ttsWarning.value = if (tamil) {
-                "No Tamil voice is installed. Install Tamil voice data in Speech Services by Google."
-            } else {
-                "No English (India) voice is installed."
-            }
-            speak("No ${if (tamil) "Tamil" else "English"} voice is installed, sir.", force = true)
-            return
-        }
-        val settings = AppSettings.state.value
-        val current = if (tamil) settings.voiceNameTamil else settings.voiceNameEnglish
-        val currentIndex = pool.indexOfFirst { it.name == current }
-        val next = pool[(currentIndex + 1).mod(pool.size)]
-        AppSettings.update {
-            if (tamil) it.copy(voiceNameTamil = next.name) else it.copy(voiceNameEnglish = next.name)
-        }
-        applyVoiceFor(locale, settings.naturalVoice, forceName = next.name)
-
-        val sample = if (tamil) {
-            "வணக்கம் சார். நான் ஜூலை. இது தமிழ் குரல்."
-        } else {
-            "Very well, sir. This is the English voice."
-        }
-        requestAudioFocus()
-        isSpeaking = true
-        onSpeechDone = null
-        tts.speak(sample, TextToSpeech.QUEUE_FLUSH, null, "JulyVoiceTest")
-    }
-
-    private fun isFemaleVoice(voice: Voice): Boolean {
-        val name = voice.name.lowercase(Locale.US)
-        if (name.contains("female") || name.contains("woman")) return true
-        if (FEMALE_VOICE_HINTS.any { name.contains(it) }) return true
-        return FEMALE_SUFFIX.containsMatchIn(name)
-    }
-
-    private fun isMaleVoice(voice: Voice): Boolean {
-        if (isFemaleVoice(voice)) return false
-        val name = voice.name.lowercase(Locale.US)
-        if (name.contains("male")) return true
-        if (MALE_VOICE_HINTS.any { name.contains(it) }) return true
-        return MALE_SUFFIX.containsMatchIn(name)
-    }
-
-    private fun voiceScore(voice: Voice, preferNetwork: Boolean): Int {
-        var score = 0
-        when (voice.locale.country.uppercase(Locale.US)) {
-            "IN" -> score += 60
-            "US" -> score += 20
-            "GB", "AU" -> score += 15
-            else -> score += 5
-        }
-        if (voice.quality >= Voice.QUALITY_HIGH) score += 12
-        if (voice.isNetworkConnectionRequired == preferNetwork) score += 8
-        else if (voice.isNetworkConnectionRequired) score += 2
-        // Female voices are the whole point of this assistant; prefer them even
-        // over a slightly nicer quality tier.
-        if (isFemaleVoice(voice)) score += 18
-        else if (isMaleVoice(voice)) score -= 16
-        val name = voice.name.lowercase(Locale.US)
-        if (name.contains("low")) score -= 6
-        return score
-    }
 
     private fun isPackageInstalled(pkg: String): Boolean = runCatching {
         packageManager.getPackageInfo(pkg, 0)
         true
     }.getOrDefault(false)
 
+    private fun cancelListeningRestart() {
+        main.removeCallbacks(restartListeningRunnable)
+    }
+
+    private val restartListeningRunnable = Runnable {
+        if (!running || shuttingDown || !isReady || isSpeaking || micPaused() || live != null) {
+            if (!isSpeaking && voiceTurn != VoiceTurn.SPEAKING) voiceTurn = VoiceTurn.IDLE
+            return@Runnable
+        }
+        if (voiceTurn == VoiceTurn.PROCESSING || voiceTurn == VoiceTurn.SPEAKING) return@Runnable
+        startListeningSource()
+    }
+
+    private fun scheduleListeningRestart(delayMs: Long) {
+        main.removeCallbacks(restartListeningRunnable)
+        if (!running || shuttingDown || !isReady) {
+            if (!isSpeaking && voiceTurn != VoiceTurn.SPEAKING) voiceTurn = VoiceTurn.IDLE
+            return
+        }
+        voiceTurn = VoiceTurn.COOLDOWN
+        main.postDelayed(restartListeningRunnable, delayMs)
+    }
+
+    private fun hasSpokenContent(text: String): Boolean = text.any { it.isLetterOrDigit() }
+
+    private fun isDuplicateFinal(text: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (text.equals(lastFinalText, ignoreCase = true) && now - lastFinalAt < FINAL_DEDUPE_MS) {
+            return true
+        }
+        lastFinalText = text
+        lastFinalAt = now
+        return false
+    }
+
+    private fun resumeListeningAfterTurn() {
+        if (!running || shuttingDown || !isReady || isSpeaking || micPaused() || live != null) {
+            if (!isSpeaking && voiceTurn != VoiceTurn.SPEAKING) voiceTurn = VoiceTurn.IDLE
+            return
+        }
+        scheduleListeningRestart(0L)
+    }
+
+    private fun afterSpeechSkipped(then: (() -> Unit)?) {
+        then?.invoke()
+        if (!isSpeaking && running && !shuttingDown && isReady && !micPaused() && live == null) {
+            scheduleListeningRestart(0L)
+        }
+    }
+
     private fun speechFinished() {
-        ignoreUntil = SystemClock.elapsedRealtime() + 500
+        ignoreUntil = SystemClock.elapsedRealtime() + ECHO_COOLDOWN_MS
         isSpeaking = false
         abandonAudioFocus()
         setActivity(
@@ -817,113 +650,109 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val cb = onSpeechDone
         onSpeechDone = null
         cb?.invoke()
+        if (running && !shuttingDown && isReady && !isSpeaking && !micPaused() && live == null) {
+            scheduleListeningRestart(POST_SPEECH_RESTART_MS)
+        } else if (!isSpeaking) {
+            voiceTurn = VoiceTurn.IDLE
+        }
     }
 
     private fun speak(text: String, force: Boolean = false, then: (() -> Unit)? = null) {
         DiagnosticLogger.spoken(diag, text)
-        // Never talk over a live phone call. The confirmation prompt has already
-        // been spoken before the call is placed, so silently drop queued lines.
+        cancelListeningRestart()
         if (isPausedForCall) {
-            then?.invoke()
+            afterSpeechSkipped(then)
             return
         }
-        // PAUSED and SLEEP are completely silent until the pill returns to LIVE.
         if (AssistantState.pillState.value != PillState.LIVE) {
-            then?.invoke()
+            afterSpeechSkipped(then)
             return
         }
-        // Live mode speaks with Gemini's own 24 kHz audio; any local TTS would
-        // talk over it. Keep the audit trail and callbacks, skip the voice.
         if (live != null && !shuttingDown) {
-            if (text.isNotBlank()) {
-                updateStatus(text.take(80))
-            }
-            then?.invoke()
+            if (text.isNotBlank()) updateStatus(text.take(80))
+            afterSpeechSkipped(then)
             return
         }
         if (text.isNotBlank()) {
             updateStatus(text.take(80))
         }
         if (!force && !AppSettings.state.value.speakReplies) {
-            then?.invoke()
+            afterSpeechSkipped(then)
             return
         }
         val settings = AppSettings.state.value
         val tamil = containsTamil(text)
-        // Match the reply language: Tamil in, Tamil out; otherwise Indian English.
-        val target = if (tamil) "ta" else "en"
-        // The selected TTS engine is preferred; the phone's female voice is the
-        // safety net when a model, runtime, key or file is missing.
-        val useVoiceEngine = VoiceOutput.canSpeak(this, tamil)
-        if (!ttsReady && !useVoiceEngine) {
-            then?.invoke()
-            return
-        }
-        val natural = settings.naturalVoice
-        if (activeLocale?.language != target) {
-            when (target) {
-                "ta" -> applyVoiceFor(Locale.forLanguageTag("ta-IN"), natural)
-                else -> applyVoice(natural)
-            }
-        }
         val spoken = if (settings.briefReplies) shorten(text) else text
-
-        if (useVoiceEngine) {
-            requestAudioFocus()
-            isSpeaking = true
-            setActivity("speaking")
-            onSpeechDone = then
-            val started = VoiceOutput.speak(
-                this,
-                spoken,
-                tamil,
-                onDone = { main.post { speechFinished() } },
-                onFailure = { main.post { speakLocally(spoken) } }
-            )
-            if (started) return
-            isSpeaking = false
-            onSpeechDone = null
-        }
-
-        requestAudioFocus()
-        speakLocally(spoken)
-    }
-
-    /** The Android engine path, also used when local synthesis fails. */
-    private fun speakLocally(spoken: String) {
-        if (!ttsReady) {
-            val cb = onSpeechDone
-            onSpeechDone = null
-            isSpeaking = false
-            setActivity(if (isReady) "listening" else "idle")
-            cb?.invoke()
+        // Zero OS fallback: route strictly through Sherpa-ONNX or Cloud TTS API.
+        if (!VoiceOutput.canSpeak(this, tamil)) {
+            val msg = VoiceOutput.status(this)
+            AssistantState.ttsWarning.value = msg
+            afterSpeechSkipped(then)
             return
         }
-        VoiceOutput.stop()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.SPEAKING
+        requestAudioFocus()
         isSpeaking = true
+        moonshine.mute(true)
+        moonshine.stop()
         setActivity("speaking")
-        tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "JulyTTS")
+        onSpeechDone = then
+        val started = VoiceOutput.speak(
+            context = this,
+            text = spoken,
+            tamil = tamil,
+            onDone = { main.post { speechFinished() } },
+            onFailure = { err ->
+                main.post {
+                    AssistantState.ttsWarning.value = err
+                    speechFinished()
+                }
+            }
+        )
+        if (!started) {
+            isSpeaking = false
+            onSpeechDone = null
+            voiceTurn = VoiceTurn.IDLE
+            setActivity(if (isReady) "listening" else "idle")
+            afterSpeechSkipped(then)
+        }
     }
 
-    /** Speaks a sample with only the offline VITS model, for the Settings test. */
+    /** Speaks a sample using strictly the active VoiceOutput engine (zero OS fallback). */
     private fun testLocalVoice(sample: String, tamil: Boolean) {
         if (!VoiceOutput.ready(this, tamil)) {
             AssistantState.ttsWarning.value = VoiceOutput.status(this)
-            speak(sample, force = true)
             return
         }
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.SPEAKING
         requestAudioFocus()
         isSpeaking = true
+        moonshine.mute(true)
+        moonshine.stop()
         setActivity("speaking")
         onSpeechDone = { setActivity(if (isReady) "listening" else "idle") }
         val started = VoiceOutput.speak(
-            this,
-            sample,
-            tamil,
+            context = this,
+            text = sample,
+            tamil = tamil,
             onDone = { main.post { speechFinished() } },
-            onFailure = { main.post { speakLocally(sample) } }
+            onFailure = { err ->
+                main.post {
+                    AssistantState.ttsWarning.value = err
+                    speechFinished()
+                }
+            }
         )
-        if (!started) speakLocally(sample)
+        if (!started) {
+            isSpeaking = false
+            onSpeechDone = null
+            voiceTurn = VoiceTurn.IDLE
+            setActivity(if (isReady) "listening" else "idle")
+            afterSpeechSkipped(null)
+        }
     }
 
     /** Keeps a long answer to the first sentence or two (Jarvis is brief). */
@@ -979,8 +808,13 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     "Cloud Brain is not configured. Add a provider key in Settings."
                 }
                 updateStatus(defaultIdleStatus())
-                startListeningSource()
-                speak("At your service, sir.")
+                if (shouldUseLive()) {
+                    startListeningSource()
+                } else {
+                    // Greeting first; listening is armed by speechFinished() so the
+                    // microphone never collides with the greeting TTS start.
+                    speak("At your service, sir.")
+                }
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Error starting assistant", e)
@@ -999,101 +833,145 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     // ------------------------------------------------------------------ microphone
 
     /**
-     * Speech input priority: Gemini Live (when configured), the phone's own
-     * recogniser, then Whisper over the network. There is no bundled offline
-     * model, so when none of these is available July says so clearly instead of
-     * pretending to listen.
-     *
-     * Whisper uses the same 16 kHz PCM capture path as the live stream.
+     * Hybrid STT routing with ZERO Android OS SpeechRecognizer fallback:
+     *   - Gemini Live (when configured and enabled)
+     *   - Offline English streaming via Moonshine Voice ([MoonshineSttEngine])
+     *   - Multilingual / Tamil / Tanglish / Auto via Groq Whisper ([GroqStt])
      */
     private fun startListeningSource() {
+        cancelListeningRestart()
+        if (isSpeaking || voiceTurn == VoiceTurn.PROCESSING || voiceTurn == VoiceTurn.SPEAKING) return
+        val enteringFreshTurn = voiceTurn != VoiceTurn.LISTENING
         if (shouldUseLive()) {
+            voiceTurn = VoiceTurn.LISTENING
             startLive()
             return
         }
-        val useSystem = AppSettings.state.value.useSystemSpeech
-        val available = SpeechRecognizer.isRecognitionAvailable(this)
-        Log.d(
-            TAG,
-            "Speech input: system=$useSystem available=$available " +
-                "language=${AppSettings.state.value.speechLanguage} " +
-                "groq=${GroqStt.status(this)}"
-        )
-        // The phone's recogniser is the primary fallback. Use it even when the
-        // user turned it off, provided there is no network recogniser to use.
-        if (available && (useSystem || !GroqStt.ready(this))) {
-            speechUnavailableNotified = false
-            setActivity("listening")
-            startSystemListening()
-            return
+        val mode = SttMode.parse(AppSettings.state.value.sttProvider)
+        Log.d(TAG, "Speech input mode=${mode.id} language=${AppSettings.state.value.speechLanguage}")
+        when (mode) {
+            SttMode.MOONSHINE_OFFLINE -> {
+                if (moonshine.isModelDownloaded()) {
+                    speechUnavailableNotified = false
+                    AssistantState.error.value = null
+                    setActivity("listening")
+                    if (enteringFreshTurn && moonshine.isRunning) {
+                        // Rebind the callbacks of a stale stream to this new turn.
+                        moonshine.mute(true)
+                        moonshine.stop()
+                    }
+                    voiceTurn = VoiceTurn.LISTENING
+                    startMoonshineListening()
+                } else {
+                    noSpeechInput(moonshine.statusMessage())
+                }
+            }
+            SttMode.GROQ_CLOUD -> {
+                if (GroqStt.ready(this)) {
+                    speechUnavailableNotified = false
+                    AssistantState.error.value = null
+                    setActivity("listening")
+                    voiceTurn = VoiceTurn.LISTENING
+                    startCapture()
+                } else {
+                    noSpeechInput("Groq STT is not ready (${GroqStt.status(this)}). Open Settings → AI & Voice Slots.")
+                }
+            }
         }
-        if (GroqStt.ready(this)) {
-            speechUnavailableNotified = false
-            Log.d(TAG, "Speech input: Groq whisper-large-v3-turbo")
-            setActivity("listening")
-            startCapture()
-            return
-        }
-        noSpeechInput()
     }
 
-    /**
-     * Neither the phone recogniser nor a network recogniser can run. Say why
-     * once, keep local commands and TTS alive, and stop pretending to listen.
-     */
-    private fun noSpeechInput() {
-        systemAsrRunning = false
+    private fun startMoonshineListening() {
+        if (moonshine.isRunning || moonshine.isStarting || moonshineStartPending ||
+            isSpeaking || micPaused()
+        ) return
+        if (voiceTurn != VoiceTurn.LISTENING) return
+        cancelListeningRestart()
+        moonshineStartPending = true
+        val gen = ++voiceGeneration
+        // Load/start off the main thread; stale callbacks are discarded by generation.
+        scope.launch(Dispatchers.IO) {
+            val started = moonshine.start(
+                onPartial = { partial ->
+                    main.post {
+                        if (gen == voiceGeneration && voiceTurn == VoiceTurn.LISTENING && !isSpeaking) {
+                            AssistantState.hearing.value = true
+                            updateStatus(partial.take(80))
+                        }
+                    }
+                },
+                onFinal = { raw ->
+                    main.post {
+                        if (gen != voiceGeneration || voiceTurn != VoiceTurn.LISTENING ||
+                            isSpeaking || micPaused() ||
+                            SystemClock.elapsedRealtime() < ignoreUntil
+                        ) return@post
+                        val text = raw.trim().lowercase(Locale.US)
+                        if (!hasSpokenContent(text) || isDuplicateFinal(text)) return@post
+                        voiceGeneration++
+                        voiceTurn = VoiceTurn.PROCESSING
+                        AssistantState.hearing.value = false
+                        cancelListeningRestart()
+                        moonshine.mute(true)
+                        moonshine.stop()
+                        StageTimings.markSttEnd()
+                        handleVoiceInput(text, "moonshine-offline")
+                    }
+                },
+                onError = { err ->
+                    main.post {
+                        if (gen == voiceGeneration) {
+                            if (voiceTurn == VoiceTurn.LISTENING) voiceTurn = VoiceTurn.IDLE
+                            noSpeechInput(err)
+                        }
+                    }
+                }
+            )
+            main.post {
+                moonshineStartPending = false
+                if (!started) {
+                    if (gen == voiceGeneration && voiceTurn == VoiceTurn.LISTENING) {
+                        voiceTurn = VoiceTurn.IDLE
+                    }
+                } else if (gen != voiceGeneration) {
+                    // This load was superseded while in flight. If the service is
+                    // supposed to be listening on a newer turn, rebind it now.
+                    if (running && !shuttingDown && voiceTurn == VoiceTurn.LISTENING &&
+                        !isSpeaking && !micPaused() && live == null
+                    ) {
+                        moonshine.mute(true)
+                        moonshine.stop()
+                        startListeningSource()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Surfaces a clear actionable status banner when the chosen STT engine is unconfigured. */
+    private fun noSpeechInput(customMessage: String? = null) {
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
+        moonshine.mute(true)
+        moonshine.stop()
         capturing = false
-        val message =
-            "Speech input is unavailable, sir. Please check your connection or add a " +
-                "speech key in Settings."
+        val message = customMessage
+            ?: "Speech input is not configured. Open Settings → AI & Voice Slots to set up Moonshine or Groq Whisper."
         AssistantState.error.value = message
         updateStatus("Speech input unavailable")
         if (!speechUnavailableNotified) {
             speechUnavailableNotified = true
-            speak(message, force = true)
-        }
-    }
-
-    private fun startSystemListening() {
-        if (systemAsrRunning) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            startCapture()
-            return
-        }
-        systemAsrRunning = true
-        systemAsrFailures = 0
-        main.post { beginSystemListen() }
-    }
-
-    private fun beginSystemListen() {
-        if (!systemAsrRunning || !running) return
-        if (isSpeaking || SystemClock.elapsedRealtime() < ignoreUntil) {
-            main.postDelayed({ beginSystemListen() }, 250)
-            return
-        }
-        if (micPaused()) {
-            main.postDelayed({ beginSystemListen() }, 1000)
-            return
-        }
-        runCatching {
-            if (systemAsr == null) {
-                systemAsr = createBestRecognizer()
-            }
-            systemAsr?.startListening(buildRecognizerIntent())
-        }.onFailure {
-            Log.e(TAG, "System speech recogniser failed to start", it)
-            fallbackFromSystemSpeech()
         }
     }
 
     /**
-     * Press-and-hold on the pill. It deliberately bypasses the "not while
-     * speaking" and speaker-echo gates: holding the pill is an explicit
-     * instruction to listen right now.
+     * Press-and-hold on the pill. Bypasses speaker-echo gates to listen immediately.
      */
     private fun beginPushToTalk() {
         if (!running || shuttingDown) return
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
         pttActive = true
         pttBypassUntil = SystemClock.elapsedRealtime() + 15_000
         isAwake = true
@@ -1103,7 +981,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         isPausedForCall = false
         isPausedForExternalRecorder = false
         AssistantState.pillState.value = PillState.LIVE
-        runCatching { tts.stop() }
+        runCatching { VoiceOutput.stop() }
         runCatching { live?.interrupt() }
         abandonAudioFocus()
         setActivity("listening")
@@ -1112,80 +990,18 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             startLive()
             return
         }
-        val systemReady = AppSettings.state.value.useSystemSpeech &&
-            SpeechRecognizer.isRecognitionAvailable(this)
-        if (systemReady) {
-            systemAsrRunning = true
-            systemAsrFailures = 0
-            main.post {
-                runCatching {
-                    if (systemAsr == null) systemAsr = createBestRecognizer()
-                    systemAsr?.cancel()
-                    systemAsr?.startListening(buildRecognizerIntent())
-                }.onFailure {
-                    Log.e(TAG, "Push-to-talk recogniser failed", it)
-                    fallbackFromSystemSpeech()
-                }
-            }
-        } else if (!capturing) {
-            startCapture()
-        }
+        startListeningSource()
     }
 
     /** Release of the pill: finalise the current utterance. */
     private fun endPushToTalk() {
         if (!pttActive) return
         pttActive = false
-        // Keep the echo gate open briefly so the result of this utterance is
-        // accepted even while music is playing on the loudspeaker.
         pttBypassUntil = SystemClock.elapsedRealtime() + 3_000
-        if (systemAsrRunning) {
-            main.post { runCatching { systemAsr?.stopListening() } }
-        }
     }
 
     private fun isPushToTalkBypass(): Boolean =
         pttActive || SystemClock.elapsedRealtime() < pttBypassUntil
-
-    /**
-     * Google's recognition service understands Tamil far more reliably than
-     * some OEM defaults (Samsung's, for example, often rejects `ta-IN`). Prefer
-     * it when it is installed, with a safe fallback to the phone default.
-     */
-    private fun createBestRecognizer(): SpeechRecognizer? {
-        val component = findGoogleRecognizer()
-        val recognizer = runCatching {
-            if (component != null) {
-                SpeechRecognizer.createSpeechRecognizer(this, component)
-            } else {
-                SpeechRecognizer.createSpeechRecognizer(this)
-            }
-        }.getOrElse {
-            Log.w(TAG, "Preferred recogniser failed; using the default", it)
-            SpeechRecognizer.createSpeechRecognizer(this)
-        }
-        recognizer.setRecognitionListener(systemListener)
-        Log.d(TAG, "Recogniser service=${component?.flattenToShortString() ?: "phone default"}")
-        return recognizer
-    }
-
-    /** Finds Google's recogniser even if the component name differs by build. */
-    private fun findGoogleRecognizer(): ComponentName? {
-        val known = ComponentName(
-            "com.google.android.googlequicksearchbox",
-            "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
-        )
-        if (runCatching { packageManager.getServiceInfo(known, 0) }.isSuccess) return known
-        val services = runCatching {
-            packageManager.queryIntentServices(
-                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0
-            )
-        }.getOrDefault(emptyList())
-        return services.asSequence()
-            .mapNotNull { it.serviceInfo }
-            .firstOrNull { it.packageName.contains("google", ignoreCase = true) }
-            ?.let { ComponentName(it.packageName, it.name) }
-    }
 
     /**
      * "Listen only while the screen is on" saves a lot of battery: the mic is
@@ -1194,7 +1010,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun micPaused(): Boolean {
         if (AssistantState.pillState.value != PillState.LIVE) return true
         if (isPausedForExternalRecorder) return true
-        // Never listen to (or talk over) a live phone call.
         if (isPausedForCall) return true
         if (!AppSettings.state.value.listenOnlyScreenOn) return false
         val pm = getSystemService(PowerManager::class.java) ?: return false
@@ -1225,148 +1040,21 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         return !external
     }
 
-    /**
-     * While a video or song plays through the speaker, only an explicit media,
-     * volume or stop command (or the wake phrase) may be treated as speech.
-     */
     private fun isPlaybackCommand(text: String): Boolean {
         val lower = text.lowercase(Locale.US)
         if (wakePattern().containsMatchIn(lower)) return true
         return PLAYBACK_COMMAND.containsMatchIn(lower)
     }
 
-    private fun buildRecognizerIntent(): Intent {
-        val language = AppSettings.state.value.speechLanguage
-        val primary = if (language == "auto") "en-IN" else language
-        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, primary)
-            // Some services honour the preference but ignore EXTRA_LANGUAGE.
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, primary)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 800L)
-            .apply {
-                if (language == "auto" && Build.VERSION.SDK_INT >= 33) {
-                    putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true)
-                    putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
-                }
-            }
-    }
-
-    private val systemListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {
-            if (!isSpeaking) updateStatus("Listening…")
-        }
-
-        override fun onBeginningOfSpeech() {
-            AssistantState.hearing.value = true
-        }
-        override fun onRmsChanged(rmsdB: Float) {}
-        override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {
-            AssistantState.hearing.value = false
-        }
-        override fun onPartialResults(partialResults: Bundle?) {}
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-
-        override fun onError(error: Int) {
-            AssistantState.hearing.value = false
-            if (!systemAsrRunning) return
-            // During push-to-talk a cancel/restart can surface as ERROR_CLIENT.
-            // Never switch the recogniser off because of it; just listen again.
-            if (pttActive || SystemClock.elapsedRealtime() < pttBypassUntil) {
-                main.postDelayed({ beginSystemListen() }, 250)
-                return
-            }
-            Log.w(TAG, "Speech error $error (language=${AppSettings.state.value.speechLanguage})")
-            when (error) {
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
-                SpeechRecognizer.ERROR_CLIENT -> {
-                    fallbackFromSystemSpeech()
-                    return
-                }
-                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
-                SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                    // Do not count this as a generic failure: falling back to the
-                    // bundled English-only model would make Tamil impossible.
-                    AssistantState.error.value =
-                        "This phone's speech service does not support the selected language. " +
-                            "Install Speech Services by Google and its Tamil language data."
-                    main.postDelayed({ beginSystemListen() }, 1500)
-                    return
-                }
-                SpeechRecognizer.ERROR_NETWORK,
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                SpeechRecognizer.ERROR_SERVER -> {
-                    AssistantState.error.value =
-                        "Speech recognition needs internet or the offline language pack."
-                    main.postDelayed({ beginSystemListen() }, 1500)
-                    return
-                }
-            }
-            systemAsrFailures++
-            if (systemAsrFailures >= 8) {
-                fallbackFromSystemSpeech()
-                return
-            }
-            main.postDelayed({ beginSystemListen() }, 350)
-        }
-
-        override fun onResults(results: Bundle?) {
-            AssistantState.hearing.value = false
-            systemAsrFailures = 0
-            val text = results
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-                ?.lowercase(Locale.US)
-                .orEmpty()
-            if (text.isNotEmpty() &&
-                !isSpeaking &&
-                SystemClock.elapsedRealtime() >= ignoreUntil
-            ) {
-                handleVoiceInput(text, "android-speech")
-            }
-            main.postDelayed({ beginSystemListen() }, 350)
-        }
-    }
-
-    /** Android's speech service is missing or refused: try Whisper, else say so. */
-    private fun fallbackFromSystemSpeech() {
-        Log.w(TAG, "Phone recogniser unavailable; checking a network recogniser")
-        systemAsrRunning = false
-        runCatching {
-            systemAsr?.cancel()
-            systemAsr?.destroy()
-        }
-        systemAsr = null
-        if (GroqStt.ready(this)) {
-            AssistantState.error.value =
-                "Phone speech service is unavailable. Using a network recogniser."
-            main.postDelayed({
-                if (running && isReady && !capturing) startCapture()
-            }, 500)
-            return
-        }
-        noSpeechInput()
-    }
-
     private fun restartCapture() {
-        systemAsrRunning = false
-        runCatching {
-            systemAsr?.cancel()
-            systemAsr?.destroy()
-        }
-        systemAsr = null
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
+        moonshine.mute(true)
+        moonshine.stop()
         capturing = false
         stopLive()
-        main.postDelayed({
-            if (!running || !isReady) return@postDelayed
-            startListeningSource()
-        }, 700)
+        scheduleListeningRestart(700L)
     }
 
     // ------------------------------------------------------------------ live voice
@@ -1385,12 +1073,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     private fun startLive() {
         if (live != null) return
         capturing = false
-        systemAsrRunning = false
-        runCatching {
-            systemAsr?.cancel()
-            systemAsr?.destroy()
-        }
-        systemAsr = null
+        moonshine.stop()
         AssistantState.hearing.value = false
         val gen = ++liveGeneration
         val client = GeminiLiveClient(
@@ -1641,7 +1324,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 continue
             }
 
-            if (isSpeaking || SystemClock.elapsedRealtime() < ignoreUntil) {
+            if (isSpeaking || voiceTurn == VoiceTurn.PROCESSING || voiceTurn == VoiceTurn.SPEAKING ||
+                voiceTurn == VoiceTurn.COOLDOWN || SystemClock.elapsedRealtime() < ignoreUntil
+            ) {
                 inSpeech = false
                 AssistantState.hearing.value = false
                 AssistantState.audioLevel.value = 0f
@@ -1727,20 +1412,19 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             main.post {
                 busy.set(false)
                 if (running && text.isNotEmpty()) {
-                    handleVoiceInput(text, engine)
+                    if (isSpeaking || voiceTurn != VoiceTurn.LISTENING ||
+                        SystemClock.elapsedRealtime() < ignoreUntil
+                    ) return@post
+                    val normalized = text.trim()
+                    if (!hasSpokenContent(normalized) ||
+                        isDuplicateFinal(normalized.lowercase(Locale.US))
+                    ) return@post
+                    voiceGeneration++
+                    voiceTurn = VoiceTurn.PROCESSING
+                    AssistantState.hearing.value = false
+                    handleVoiceInput(normalized, engine)
                 } else if (running) {
-                    // The network recogniser produced nothing. Fall back to the
-                    // phone's built-in recogniser rather than a bundled model.
-                    if (SpeechRecognizer.isRecognitionAvailable(this)) {
-                        AssistantState.error.value =
-                            "Network speech did not return text; using the phone's recogniser."
-                        speechUnavailableNotified = false
-                        systemAsrRunning = true
-                        systemAsrFailures = 0
-                        main.post { beginSystemListen() }
-                    } else {
-                        noSpeechInput()
-                    }
+                    noSpeechInput("Groq Whisper returned no speech. Check your network or API key in Settings.")
                 }
             }
         }
@@ -1967,6 +1651,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             !isCallListeningWindow()
         ) {
             updateStatus(defaultIdleStatus())
+            resumeListeningAfterTurn()
             return
         }
 
@@ -1993,6 +1678,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 return
             }
             updateStatus(defaultIdleStatus())
+            resumeListeningAfterTurn()
             return
         }
 
@@ -2243,8 +1929,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             if (liveReady) updateStatus(defaultIdleStatus())
             return
         }
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
+        moonshine.mute(true)
+        moonshine.stop()
         VoiceOutput.stop()
-        if (ttsReady) runCatching { tts.stop() }
         isSpeaking = false
         onSpeechDone = null
         abandonAudioFocus()
@@ -2260,6 +1950,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         formSession = null
         setActivity(if (isReady) "listening" else "idle")
         if (isReady) updateStatus(defaultIdleStatus())
+        if (isReady && running && !shuttingDown && !micPaused()) {
+            scheduleListeningRestart(0L)
+        }
     }
 
     /**
@@ -2272,13 +1965,12 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         running = false
         AssistantState.running.value = false
         capturing = false
-        systemAsrRunning = false
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
+        moonshine.mute(true)
+        moonshine.stop()
         AssistantState.hearing.value = false
-        runCatching {
-            systemAsr?.cancel()
-            systemAsr?.destroy()
-        }
-        systemAsr = null
         clearPending()
         clearPendingContact()
         clearPendingDriveChoice()
@@ -2295,7 +1987,6 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         // Cancel whatever July was saying, then give the goodbye a hard
         // 2.5-second ceiling so a stuck TTS engine can never block shutdown.
         runCatching { VoiceOutput.stop() }
-        if (ttsReady) runCatching { tts.stop() }
         if (isReady) {
             speak("Shutting down, sir.", force = true) { finishShutdown() }
             main.postDelayed({ finishShutdown() }, 2_500L)
@@ -2308,12 +1999,15 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (shutdownFinished) return
         shutdownFinished = true
         main.removeCallbacksAndMessages(null)
+        cancelListeningRestart()
+        voiceGeneration++
+        voiceTurn = VoiceTurn.IDLE
         capturing = false
-        systemAsrRunning = false
+        moonshine.mute(true)
+        moonshine.stop()
         AssistantState.hearing.value = false
         AssistantState.running.value = false
         VoiceOutput.stop()
-        if (ttsReady) runCatching { tts.stop() }
         abandonAudioFocus()
         recorderWatchJob?.cancel()
         recorderWatchJob = null
@@ -2893,6 +2587,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         if (isReady) updateStatus(defaultIdleStatus())
         setActivity(if (isReady) "listening" else "idle")
         scheduleSleep()
+        if (!isSpeaking && voiceTurn == VoiceTurn.PROCESSING) {
+            scheduleListeningRestart(0L)
+        }
     }
 
     private fun scheduleSleep() {
@@ -3440,6 +3137,46 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
             "go_home" -> JulyAccessibilityService.instance?.goHome() == true
             "scroll_down" -> JulyAccessibilityService.instance?.scrollDown() == true
             "scroll_up" -> JulyAccessibilityService.instance?.scrollUp() == true
+            "open_voice_library" -> {
+                AssistantState.openVoiceLibraryRequest.value = System.currentTimeMillis()
+                runCatching {
+                    startActivity(
+                        Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    )
+                }
+                speak("Opening Voice Library, sir.", force = true)
+                true
+            }
+            "list_voices" -> {
+                val store = VoiceProfileStore.init(this)
+                val list = store.profiles.value
+                val active = store.activeVoice()?.name
+                val msg = if (list.isEmpty()) {
+                    "No cloned voices saved yet, sir. Say clone voice to record one."
+                } else {
+                    "Active voice: ${active ?: "none"}. Saved voices: ${list.joinToString { it.name }}."
+                }
+                speak(msg, force = true)
+                true
+            }
+            "switch_voice" -> {
+                val target = clean(args.optString("voice_name"))
+                val store = VoiceProfileStore.init(this)
+                val matched = store.switchByName(target)
+                if (matched != null) {
+                    speak("Switched to ${matched.name}, sir.", force = true)
+                } else {
+                    val names = store.profiles.value.joinToString { it.name }
+                    val msg = if (names.isBlank()) {
+                        "No saved voices yet, sir. Say clone voice to add one."
+                    } else {
+                        "I could not find a voice named $target. Available voices: $names."
+                    }
+                    speak(msg, force = true)
+                }
+                true
+            }
             else -> false
             }
         } catch (t: Throwable) {
@@ -6349,7 +6086,7 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     /** Starts listening if the ring caught July idle. */
     private fun ensureListeningForCall() {
         if (!running || !isReady || isPausedForCall) return
-        if (capturing || systemAsrRunning || live != null) return
+        if (capturing || moonshine.isRunning || live != null) return
         startListeningSource()
     }
 
@@ -7834,6 +7571,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
         private const val SAMPLE_RATE = 16000
         private const val FRAME = 320 // 20 ms
+        private const val ECHO_COOLDOWN_MS = 500L
+        private const val POST_SPEECH_RESTART_MS = 700L
+        private const val FINAL_DEDUPE_MS = 2_500L
         private const val AWAKE_MS = 15_000L
         private const val CONFIRM_TIMEOUT_MS = 20_000L
         private const val SIM_CHOICE_TIMEOUT_MS = 15_000L

@@ -118,9 +118,8 @@ object DiagnosticLogger {
     private val KEY_PATTERNS = listOf(
         Regex("""(?i)\b(gsk_|sk-ant-|sk-proj-|sk-or-|sk-|ts_|AIza)[A-Za-z0-9_\-]{10,}"""),
         Regex("""(?i)Bearer\s+[A-Za-z0-9._\-]+"""),
-        Regex(
-            """(?i)["']?(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization)["']?\s*[:=]\s*["']?[^"',\s}]+"""
-        )
+        Regex("""(?i)["']?(api[_-]?key|xi-api-key|x-api-key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization)["']?\s*[:=]\s*["']?[^"',\s}]+"""),
+        Regex("""(?i)(xi-api-key|x-api-key)\s*:\s*[^\s,;]+""")
     )
 
     /** Removes API keys/tokens/passwords from a string. */

@@ -1,10 +1,15 @@
 package com.july.assistant.ui
 
 import android.os.Build
+import android.os.PowerManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,10 +30,22 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -112,6 +129,73 @@ private fun AmbientBackdrop(modifier: Modifier = Modifier) {
 
 private fun Modifier.softBlur(radius: Float): Modifier = blur(radius.dp)
 
+/**
+ * Returns true only while the screen is resumed and the device is not under
+ * moderate-or-higher thermal pressure. Keeps 4 GB RAM phones cool when
+ * backgrounded or throttling.
+ */
+@Composable
+fun rememberAnimationsAllowed(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    var resumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var thermallyOk by remember(context) { mutableStateOf(checkThermalOk(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            val isResumed = event == Lifecycle.Event.ON_RESUME ||
+                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            resumed = isResumed && event != Lifecycle.Event.ON_PAUSE && event != Lifecycle.Event.ON_STOP
+            if (event == Lifecycle.Event.ON_RESUME) {
+                thermallyOk = checkThermalOk(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return resumed && thermallyOk
+}
+
+private fun checkThermalOk(context: android.content.Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+    val pm = context.getSystemService(PowerManager::class.java) ?: return true
+    return runCatching { pm.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE }
+        .getOrDefault(true)
+}
+
+/**
+ * Subtle press-scale (0.97f) with light haptic feedback on tap. Zero extra
+ * allocation when disabled.
+ */
+@Composable
+fun Modifier.glassPressClickable(
+    enabled: Boolean = true,
+    onClick: () -> Unit
+): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 600f),
+        label = "pressScale"
+    )
+    val haptics = LocalHapticFeedback.current
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = androidx.compose.foundation.LocalIndication.current,
+            enabled = enabled
+        ) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }
+}
+
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
@@ -152,7 +236,7 @@ fun GlassRow(
         .fillMaxWidth()
         .clip(RoundedCornerShape(16.dp))
         .then(
-            if (onClick != null) Modifier.clickable(onClick = onClick)
+            if (onClick != null) Modifier.glassPressClickable(onClick = onClick)
             else Modifier
         )
         .padding(horizontal = 10.dp, vertical = 11.dp)
@@ -236,7 +320,7 @@ fun GlassButton(
             .clip(CircleShape)
             .background(fill)
             .border(1.dp, rim, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .glassPressClickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -437,7 +521,7 @@ fun InfoRow(label: String, value: String, mono: Boolean = false) {
         Text(
             value,
             modifier = Modifier.padding(start = 12.dp),
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
             color = TextPrimary,
             maxLines = 2,

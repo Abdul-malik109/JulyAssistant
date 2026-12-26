@@ -15,10 +15,10 @@ data class Settings(
     val naturalVoice: Boolean = true,
     /** Use Android's speech recogniser when Groq Whisper is unavailable. */
     val useSystemSpeech: Boolean = true,
-    /** Use Groq whisper-large-v3-turbo as the primary speech recogniser. */
+    /** Use Groq whisper-large-v3-turbo for multilingual / Tamil / Tanglish STT. */
     val groqWhisperStt: Boolean = true,
-    /** Try the offline Sherpa-ONNX VITS voice before the phone's TTS. */
-    val offlineVoice: Boolean = true,
+    /** Offline English streaming Moonshine arch: "tiny-streaming" or "small-streaming". */
+    val moonshineArch: String = "tiny-streaming",
     /** Use Gemini Live WebSocket for real-time voice; falls back when unavailable. */
     val liveVoice: Boolean = false,
     /** "en-IN", "ta-IN" or "auto" (English+Tamil language detection). */
@@ -59,16 +59,22 @@ data class Settings(
     val brainModel: String = "openai/gpt-oss-120b",
     /** Extra model ids, one per line, tried when the first is unavailable. */
     val brainFallbackModels: String = "",
-    /** "whisper" (OpenAI-compatible) or "system" (Android SpeechRecognizer). */
-    val sttProvider: String = "whisper",
+    /** "moonshine" (offline English) or "groq" (multilingual / Tamil whisper-large-v3-turbo). */
+    val sttProvider: String = "groq",
     val sttUseBrainKey: Boolean = true,
     val sttBaseUrl: String = "",
     val sttModel: String = "whisper-large-v3-turbo",
-    /** "sherpa" (offline), "openai" (/audio/speech) or "system" (Android TTS). */
+    /** "sherpa" (offline Sherpa-ONNX Piper VITS) or "cloud_api" (BYOK HTTPS API). */
     val ttsProvider: String = "sherpa",
     val ttsBaseUrl: String = "",
-    val ttsModel: String = "tts-1",
-    val ttsVoice: String = "nova",
+    val ttsModel: String = "",
+    val ttsVoice: String = "",
+    val ttsApiPreset: String = "openai_compatible",
+    val ttsApiAuthHeader: String = "Authorization",
+    val ttsApiFormat: String = "wav",
+    val ttsApiSpeed: Float = 1.0f,
+    val ttsApiExtraHeaderName: String = "",
+    val ttsApiExtraHeaderValue: String = "",
     /** App used when "play <song>" does not name an app. */
     val defaultMusicApp: String = "Echo Music",
 
@@ -128,7 +134,7 @@ object AppSettings {
             naturalVoice = p.getBoolean("natural_voice", true),
             useSystemSpeech = p.getBoolean("system_speech", true),
             groqWhisperStt = p.getBoolean("groq_whisper_stt", true),
-            offlineVoice = p.getBoolean("offline_voice", true),
+            moonshineArch = p.getString("moonshine_arch", "tiny-streaming") ?: "tiny-streaming",
             liveVoice = p.getBoolean("live_voice", false),
             speechLanguage = speechLanguage,
             voiceNameEnglish = p.getString("voice_name_en", "") ?: "",
@@ -158,15 +164,22 @@ object AppSettings {
             brainModel = p.getString("brain_model", "openai/gpt-oss-120b")
                 ?: "openai/gpt-oss-120b",
             brainFallbackModels = p.getString("brain_fallbacks", "") ?: "",
-            sttProvider = p.getString("stt_provider", "whisper") ?: "whisper",
+            sttProvider = p.getString("stt_provider", "groq") ?: "groq",
             sttUseBrainKey = p.getBoolean("stt_use_brain_key", true),
             sttBaseUrl = p.getString("stt_base_url", "") ?: "",
             sttModel = p.getString("stt_model", "whisper-large-v3-turbo")
                 ?: "whisper-large-v3-turbo",
-            ttsProvider = p.getString("tts_provider", "sherpa") ?: "sherpa",
+            ttsProvider = (p.getString("tts_provider", "sherpa") ?: "sherpa")
+                .let { if (it == "pocket") "sherpa" else it },
             ttsBaseUrl = p.getString("tts_base_url", "") ?: "",
-            ttsModel = p.getString("tts_model", "tts-1") ?: "tts-1",
-            ttsVoice = p.getString("tts_voice", "nova") ?: "nova",
+            ttsModel = p.getString("tts_model", "") ?: "",
+            ttsVoice = p.getString("tts_voice", "") ?: "",
+            ttsApiPreset = p.getString("tts_api_preset", "openai_compatible") ?: "openai_compatible",
+            ttsApiAuthHeader = p.getString("tts_api_auth_header", "Authorization") ?: "Authorization",
+            ttsApiFormat = p.getString("tts_api_format", "wav") ?: "wav",
+            ttsApiSpeed = p.getFloat("tts_api_speed", 1.0f),
+            ttsApiExtraHeaderName = p.getString("tts_api_extra_header_name", "") ?: "",
+            ttsApiExtraHeaderValue = p.getString("tts_api_extra_header_value", "") ?: "",
             defaultMusicApp = p.getString("default_music_app", "Echo Music")
                 ?: "Echo Music",
             pillX = p.getInt("pill_x", -1),
@@ -187,7 +200,7 @@ object AppSettings {
             .putBoolean("natural_voice", next.naturalVoice)
             .putBoolean("system_speech", next.useSystemSpeech)
             .putBoolean("groq_whisper_stt", next.groqWhisperStt)
-            .putBoolean("offline_voice", next.offlineVoice)
+            .putString("moonshine_arch", next.moonshineArch)
             .putBoolean("live_voice", next.liveVoice)
             .putString("speech_language", next.speechLanguage)
             .putString("voice_name_en", next.voiceNameEnglish)
@@ -217,6 +230,12 @@ object AppSettings {
             .putString("tts_base_url", next.ttsBaseUrl)
             .putString("tts_model", next.ttsModel)
             .putString("tts_voice", next.ttsVoice)
+            .putString("tts_api_preset", next.ttsApiPreset)
+            .putString("tts_api_auth_header", next.ttsApiAuthHeader)
+            .putString("tts_api_format", next.ttsApiFormat)
+            .putFloat("tts_api_speed", next.ttsApiSpeed)
+            .putString("tts_api_extra_header_name", next.ttsApiExtraHeaderName)
+            .putString("tts_api_extra_header_value", next.ttsApiExtraHeaderValue)
             .putString("default_music_app", next.defaultMusicApp)
             .putInt("pill_x", next.pillX)
             .putInt("pill_y", next.pillY)

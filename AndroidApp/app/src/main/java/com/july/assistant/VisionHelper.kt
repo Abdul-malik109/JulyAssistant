@@ -50,6 +50,8 @@ object VisionHelper {
         data class Fail(val message: String) : Result()
     }
 
+    private val screenChangeDetector = FrameChangeDetector()
+
     /** Captures the requested frame and asks Gemini. Never throws. */
     suspend fun describe(
         context: Context,
@@ -58,6 +60,12 @@ object VisionHelper {
     ): Result = withContext(Dispatchers.IO) {
         if (Brain.keyFor("gemini").isEmpty()) {
             return@withContext Result.Fail("No Gemini key is saved, so I cannot see that, sir.")
+        }
+        if (source == Source.SCREEN) {
+            val fg = JulyAccessibilityService.instance?.lastForegroundPackage
+            if (ProtectedApps.isProtected(fg) || ActionPolicy.isSensitivePackage(fg)) {
+                return@withContext Result.Fail("Screen capture is blocked on protected apps, sir.")
+            }
         }
         val frame = when (source) {
             Source.SCREEN -> JulyAccessibilityService.instance?.takeScreenshotJpeg()
@@ -71,6 +79,9 @@ object VisionHelper {
                     "I cannot capture the screen right now, sir."
                 }
             )
+        }
+        if (source == Source.SCREEN && !screenChangeDetector.hasChanged(frame)) {
+            return@withContext Result.Fail("The screen hasn't changed since my last check, sir.")
         }
         askGemini(frame, question.ifBlank { "What is in this image?" })
     }

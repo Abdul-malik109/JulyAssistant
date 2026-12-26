@@ -34,16 +34,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.provider.Settings as AndroidSettings
 import com.july.assistant.AppSettings
 import com.july.assistant.AssistantState
 import com.july.assistant.BrainState
+import com.july.assistant.BuildConfig
+import com.july.assistant.JulyAccessibilityService
+import com.july.assistant.PayMode
 import com.july.assistant.PillState
 import com.july.assistant.R
+import com.july.assistant.StageTimings
 import com.july.assistant.ui.theme.BronzeGlow
 import com.july.assistant.ui.theme.CrimsonSoft
 import com.july.assistant.ui.theme.GlassRimBottom
@@ -70,12 +77,17 @@ fun HomeScreen(
 ) {
     val status by AssistantState.status.collectAsState()
     val heard by AssistantState.lastHeard.collectAsState()
+    val lastAction by AssistantState.lastAction.collectAsState()
     val hearing by AssistantState.hearing.collectAsState()
     val activity by AssistantState.activity.collectAsState()
     val error by AssistantState.error.collectAsState()
     val ttsWarning by AssistantState.ttsWarning.collectAsState()
     val pillState by AssistantState.pillState.collectAsState()
     val brainError by BrainState.lastError.collectAsState()
+    val timingSummary by StageTimings.summary.collectAsState()
+    val payModeActive by PayMode.active.collectAsState()
+    val context = LocalContext.current
+    val animationsAllowed = rememberAnimationsAllowed()
     // Observe settings so slot changes refresh the screen if needed.
     val settings by AppSettings.state.collectAsState()
 
@@ -93,7 +105,15 @@ fun HomeScreen(
     }
     val listening = running && (hearing || activity == "listening") &&
         pillState == PillState.LIVE
-    val active = running && pillState == PillState.LIVE && activity != "idle"
+    val hasError = error != null || brainError.isNotBlank()
+    val orbState = when {
+        hasError -> OrbVisualState.ERROR
+        !running || pillState == PillState.PAUSED || pillState == PillState.SLEEP -> OrbVisualState.PAUSED
+        activity == "thinking" || activity == "confirm" -> OrbVisualState.THINKING
+        activity == "speaking" -> OrbVisualState.SPEAKING
+        listening -> OrbVisualState.LISTENING
+        else -> OrbVisualState.IDLE
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -127,6 +147,48 @@ fun HomeScreen(
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary
                 )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (payModeActive || !accessibilityEnabled) {
+                                Sage.copy(alpha = 0.16f)
+                            } else {
+                                Color.White.copy(alpha = 0.055f)
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            if (payModeActive || !accessibilityEnabled) {
+                                Sage.copy(alpha = 0.45f)
+                            } else {
+                                GlassRimTop
+                            },
+                            CircleShape
+                        )
+                        .glassPressClickable(
+                            onClick = {
+                                if (accessibilityEnabled && JulyAccessibilityService.instance != null) {
+                                    JulyAccessibilityService.disableForPayMode()
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LineIcon(
+                        JulyIcon.Shield,
+                        tint = if (payModeActive || !accessibilityEnabled) Sage else TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
                 GlassStatusPill(pillLabel, tone = pillTone)
             }
         }
@@ -134,11 +196,12 @@ fun HomeScreen(
         item {
             HeroCard(
                 running = running,
-                listening = listening,
-                active = active,
+                orbState = orbState,
+                animationsAllowed = animationsAllowed,
                 pillState = pillState,
                 status = status,
                 heard = heard,
+                lastAction = lastAction,
                 error = null,
                 onStart = onStart,
                 onStop = onStop,
@@ -236,6 +299,20 @@ fun HomeScreen(
             }
         }
 
+        if (BuildConfig.DEBUG && timingSummary.isNotBlank()) {
+            item {
+                Text(
+                    timingSummary,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = TextMuted,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
         if (!modelsReady && running) {
             item {
                 Text(
@@ -263,24 +340,32 @@ fun HomeScreen(
     }
 }
 
+private enum class OrbVisualState {
+    IDLE, LISTENING, THINKING, SPEAKING, ERROR, PAUSED
+}
+
 @Composable
 private fun HeroCard(
     running: Boolean,
-    listening: Boolean,
-    active: Boolean,
+    orbState: OrbVisualState,
+    animationsAllowed: Boolean,
     pillState: PillState,
     status: String,
     heard: String,
+    lastAction: String,
     error: String?,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onInterrupt: () -> Unit
 ) {
     val heading = when {
+        orbState == OrbVisualState.ERROR -> "Needs attention"
         !running -> "July is off"
         pillState == PillState.SLEEP -> "July is sleeping"
         pillState == PillState.PAUSED -> "July is paused"
-        listening -> "Listening"
+        orbState == OrbVisualState.LISTENING -> "Listening"
+        orbState == OrbVisualState.THINKING -> "Thinking"
+        orbState == OrbVisualState.SPEAKING -> "Speaking"
         else -> "July is ready"
     }
     val subtitle = when {
@@ -291,8 +376,6 @@ private fun HeroCard(
         status.isNotBlank() && status != "Stopped" -> status
         else -> "Tap to talk, or use the floating pill from any app."
     }
-    val orbActive = running && pillState == PillState.LIVE &&
-        (listening || active)
 
     GlassCard(
         shape = RoundedCornerShape(28.dp),
@@ -303,13 +386,50 @@ private fun HeroCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OrbRing(
-                active = orbActive,
-                listening = listening,
-                paused = !running || pillState == PillState.PAUSED,
-                sleeping = pillState == PillState.SLEEP,
-                modifier = Modifier.size(148.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .glassPressClickable(
+                        onClick = { if (running) onInterrupt() else onStart() }
+                    )
+            ) {
+                OrbRing(
+                    state = orbState,
+                    sleeping = pillState == PillState.SLEEP,
+                    animationsAllowed = animationsAllowed,
+                    modifier = Modifier.size(148.dp)
+                )
+            }
+            if (lastAction.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.055f))
+                        .border(
+                            1.dp,
+                            Brush.verticalGradient(listOf(GlassRimTop, GlassRimBottom)),
+                            CircleShape
+                        )
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Canvas(Modifier.size(5.dp)) {
+                        drawCircle(
+                            color = if (orbState == OrbVisualState.ERROR) CrimsonSoft else Sage,
+                            radius = size.minDimension / 2f
+                        )
+                    }
+                    Text(
+                        lastAction,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
             Text(
                 heading,
                 style = MaterialTheme.typography.headlineSmall,
@@ -356,19 +476,28 @@ private fun HeroCard(
 
 @Composable
 private fun OrbRing(
-    active: Boolean,
-    listening: Boolean,
-    paused: Boolean,
+    state: OrbVisualState,
     sleeping: Boolean,
+    animationsAllowed: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val phase = if (active) {
+    val shouldAnimate = animationsAllowed && (
+        state == OrbVisualState.LISTENING ||
+            state == OrbVisualState.THINKING ||
+            state == OrbVisualState.SPEAKING
+        )
+    val phase = if (shouldAnimate) {
+        val duration = when (state) {
+            OrbVisualState.THINKING -> 1400
+            OrbVisualState.SPEAKING -> 1800
+            else -> 2400
+        }
         val transition = rememberInfiniteTransition(label = "orb")
         val value by transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(2600, easing = LinearEasing),
+                animation = tween(duration, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "orbPhase"
@@ -377,9 +506,16 @@ private fun OrbRing(
     } else {
         0f
     }
-    val core = when {
-        sleeping -> TextMuted.copy(alpha = 0.35f)
-        paused -> TextMuted
+    val accent = when (state) {
+        OrbVisualState.ERROR -> CrimsonSoft
+        OrbVisualState.PAUSED -> if (sleeping) TextMuted.copy(alpha = 0.45f) else TextMuted
+        OrbVisualState.THINKING -> BronzeGlow
+        else -> Sage
+    }
+    val coreColor = when (state) {
+        OrbVisualState.ERROR -> CrimsonSoft
+        OrbVisualState.PAUSED -> if (sleeping) TextMuted.copy(alpha = 0.35f) else TextMuted
+        OrbVisualState.THINKING -> Color(0xFFD0A382) // warm smoked-bronze highlight
         else -> Sage
     }
     Canvas(modifier = modifier) {
@@ -388,11 +524,11 @@ private fun OrbRing(
         val center = Offset(w / 2f, h / 2f)
         val r = size.minDimension / 2f
 
-        // Soft ambient core, calm and low-contrast.
+        // Soft ambient core matching Obsidian Frost.
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    (if (listening) Sage else BronzeGlow).copy(alpha = if (active) 0.30f else 0.16f),
+                    accent.copy(alpha = if (shouldAnimate) 0.30f else 0.16f),
                     Color.Transparent
                 ),
                 center = center,
@@ -404,7 +540,11 @@ private fun OrbRing(
 
         // Outer hairline ring.
         drawCircle(
-            color = Color.White.copy(alpha = 0.10f),
+            color = if (state == OrbVisualState.ERROR) {
+                CrimsonSoft.copy(alpha = 0.35f)
+            } else {
+                Color.White.copy(alpha = 0.10f)
+            },
             radius = r * 0.80f,
             center = center,
             style = Stroke(width = 1.dp.toPx())
@@ -417,45 +557,50 @@ private fun OrbRing(
             style = Stroke(width = 1.dp.toPx())
         )
 
-        if (active) {
-            // Two slow breathing arcs.
-            for (i in 0..1) {
-                val p = (phase + i * 0.5f) % 1f
-                val angle = p * 360f
-                drawArc(
-                    color = (if (listening) Sage else Sage.copy(alpha = 0.75f))
-                        .copy(alpha = (1f - p) * 0.55f + 0.12f),
-                    startAngle = angle,
-                    sweepAngle = 76f,
-                    useCenter = false,
-                    topLeft = Offset(center.x - r * 0.80f, center.y - r * 0.80f),
-                    size = androidx.compose.ui.geometry.Size(r * 1.60f, r * 1.60f),
-                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-            // Small listening pulse ticks.
-            if (listening) {
+        when (state) {
+            OrbVisualState.LISTENING -> {
                 val ticks = 24
                 for (i in 0 until ticks) {
                     val a = (i.toFloat() / ticks) * 2f * PI.toFloat() + phase * 2f * PI.toFloat()
-                    val len = r * (0.05f + 0.04f * sin(a * 2f).toFloat())
-                    val start = Offset(
-                        center.x + cos(a) * r * 0.66f,
-                        center.y + sin(a) * r * 0.66f
-                    )
-                    val end = Offset(
-                        center.x + cos(a) * (r * 0.66f + len),
-                        center.y + sin(a) * (r * 0.66f + len)
-                    )
+                    val len = r * (0.05f + 0.045f * sin(a * 2f).toFloat())
                     drawLine(
-                        color = Sage.copy(alpha = 0.55f),
-                        start = start,
-                        end = end,
-                        strokeWidth = 1.4.dp.toPx(),
+                        color = Sage.copy(alpha = 0.62f),
+                        start = Offset(center.x + cos(a) * r * 0.66f, center.y + sin(a) * r * 0.66f),
+                        end = Offset(
+                            center.x + cos(a) * (r * 0.66f + len),
+                            center.y + sin(a) * (r * 0.66f + len)
+                        ),
+                        strokeWidth = 1.5.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
             }
+            OrbVisualState.THINKING -> {
+                for (i in 0..2) {
+                    val p = (phase + i / 3f) % 1f
+                    drawArc(
+                        color = coreColor.copy(alpha = (1f - p) * 0.65f + 0.18f),
+                        startAngle = p * 360f,
+                        sweepAngle = 52f,
+                        useCenter = false,
+                        topLeft = Offset(center.x - r * 0.80f, center.y - r * 0.80f),
+                        size = androidx.compose.ui.geometry.Size(r * 1.60f, r * 1.60f),
+                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+            }
+            OrbVisualState.SPEAKING -> {
+                for (i in 0..1) {
+                    val wave = ((phase + i * 0.5f) % 1f)
+                    drawCircle(
+                        color = Sage.copy(alpha = (1f - wave) * 0.45f),
+                        radius = r * (0.42f + wave * 0.40f),
+                        center = center,
+                        style = Stroke(width = 1.4.dp.toPx())
+                    )
+                }
+            }
+            else -> Unit
         }
 
         // Inner orb disc.
@@ -469,7 +614,7 @@ private fun OrbRing(
             center = center
         )
         drawCircle(
-            color = core.copy(alpha = if (sleeping) 0.5f else 0.9f),
+            color = coreColor.copy(alpha = if (sleeping) 0.5f else 0.92f),
             radius = r * 0.10f,
             center = center
         )
@@ -493,7 +638,9 @@ private fun CapabilityCard(
     body: String
 ) {
     GlassCard(
-        modifier = modifier,
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .glassPressClickable(onClick = {}),
         shape = RoundedCornerShape(20.dp),
         contentPadding = PaddingValues(15.dp)
     ) {

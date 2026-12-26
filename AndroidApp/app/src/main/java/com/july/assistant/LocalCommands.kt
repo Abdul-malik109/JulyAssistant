@@ -311,6 +311,26 @@ object LocalCommands {
         "^\\s*(?:scroll\\s+down|scroll)\\s*[.!]?$",
         RegexOption.IGNORE_CASE
     )
+    private val REPEAT_AGAIN = Regex(
+        "^\\s*(?:again|do\\s+that\\s+again|repeat\\s+that|one\\s+more\\s+time)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val LITTLE_MORE = Regex(
+        "^\\s*(?:a\\s+little\\s+more|little\\s+more|a\\s+bit\\s+more|more)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val CLONE_VOICE = Regex(
+        "^\\s*(?:please\\s+)?(?:clone\\s+(?:my\\s+)?voice|record\\s+(?:a\\s+)?new\\s+voice|add\\s+(?:a\\s+)?voice)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val LIST_VOICES = Regex(
+        "^\\s*(?:list\\s+(?:my\\s+)?voices|which\\s+voice\\s+is\\s+active|what\\s+voices\\s+do\\s+i\\s+have)\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val SWITCH_VOICE = Regex(
+        "^\\s*(?:please\\s+)?(?:switch\\s+voice\\s+to|use\\s+voice|reply\\s+in)\\s+(.+?)(?:\\s+voice)?\\s*[.!]?$",
+        RegexOption.IGNORE_CASE
+    )
 
     private val NOTIFICATIONS = Regex(
         "\\b(notifications?|messages?)\\b.*\\b(read|any|new|check|show)\\b|" +
@@ -484,6 +504,14 @@ object LocalCommands {
             PRESS_BACK.matches(clean) -> response("press_back", JSONObject())
             SCROLL_DOWN.matches(clean) -> response("scroll_down", JSONObject())
             SCROLL_UP.matches(clean) -> response("scroll_up", JSONObject())
+            REPEAT_AGAIN.matches(clean) -> response("repeat_last", JSONObject())
+            LITTLE_MORE.matches(clean) -> response("continue_more", JSONObject())
+            CLONE_VOICE.matches(clean) -> response("open_voice_library", JSONObject().put("mode", "clone"))
+            LIST_VOICES.matches(clean) -> response("list_voices", JSONObject())
+            SWITCH_VOICE.find(clean) != null -> {
+                val voiceName = SWITCH_VOICE.find(clean)!!.groupValues[1].trim()
+                response("switch_voice", JSONObject().put("voice_name", voiceName))
+            }
             status(clean) != null -> status(clean)
             NOTIFICATIONS.containsMatchIn(clean) -> response(
                 "read_notifications", JSONObject().put("count", 3)

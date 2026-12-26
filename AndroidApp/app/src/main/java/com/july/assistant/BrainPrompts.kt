@@ -132,7 +132,9 @@ object BrainPrompts {
             - The user speaks normal, casual English, Tamil, or Tanglish (a mix).
             - Never ask them to repeat slowly or to speak clearly; infer the intent.
             - If they speak Tamil, reply in Tamil; if they mix, reply in the same mix.
-            - Always write Tamil in Tamil script so the phone can use its Tamil voice.
+            - Always write Tamil words in Tamil script and English words in English
+              (for example "வணக்கம், nice to meet you") so Offline Pocket TTS handles
+              Tamil–English code-mixing naturally; never write Romanized Tanglish.
             - Fix obvious speech-recognition slips using the rest of the sentence.
             - A bare "thanks" gets one warm line, not a speech.
 

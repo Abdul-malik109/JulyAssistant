@@ -1486,4 +1486,32 @@ class RealDeviceFixesTest {
         assertEquals(1, recentMatches.size)
         assertTrue(recentMatches[0].container === recent)
     }
+
+    @Test
+    fun deviceContextSpeaksNumbersAndClockInWords() {
+        assertEquals("zero", DeviceContext.numberToWords(0))
+        assertEquals("seventeen", DeviceContext.numberToWords(17))
+        assertEquals("forty", DeviceContext.numberToWords(40))
+        assertEquals("one hundred five", DeviceContext.numberToWords(105))
+        assertEquals("two thousand twenty-six", DeviceContext.numberToWords(2026))
+
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 26, 17, 40, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val spoken = DeviceContext.formatSpokenTime(cal.timeInMillis)
+        assertFalse("clock reply must not contain digits: $spoken", spoken.any { it.isDigit() })
+        assertTrue(spoken, spoken.contains("Saturday"))
+        assertTrue(spoken, spoken.contains("twenty-sixth"))
+        assertTrue(spoken, spoken.contains("December"))
+        assertTrue(spoken, spoken.contains("twenty twenty-six"))
+        assertTrue(spoken, spoken.contains("five forty in the evening"))
+        assertTrue(spoken.endsWith("sir."))
+        // Regression for the "26 december of 26 december" repeat report:
+        // the month must appear exactly once and must not use "day of Month".
+        assertEquals(1, Regex("December").findAll(spoken).count())
+        assertFalse(spoken, spoken.contains("twenty-sixth of December"))
+        assertEquals(spoken, spoken.trim(), spoken)
+        assertEquals(1, Regex("twenty-sixth").findAll(spoken).count())
+    }
 }

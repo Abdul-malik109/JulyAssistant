@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,6 +36,7 @@ enum class SettingsPage {
     AI_SLOTS,
     VISION_SAFETY,
     VOICE_SPEECH,
+    VOICE_LIBRARY,
     BEHAVIOUR,
     APPS_DEFAULTS,
     PERMISSIONS,
@@ -55,6 +57,12 @@ fun SettingsScreen(
 ) {
     var pageName by rememberSaveable { mutableStateOf(SettingsPage.HUB.name) }
     val page = runCatching { SettingsPage.valueOf(pageName) }.getOrDefault(SettingsPage.HUB)
+    val openVoiceReq by com.july.assistant.AssistantState.openVoiceLibraryRequest.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(openVoiceReq) {
+        if (openVoiceReq > 0L) {
+            pageName = SettingsPage.VOICE_LIBRARY.name
+        }
+    }
 
     BackHandler(enabled = page != SettingsPage.HUB) {
         pageName = SettingsPage.HUB.name
@@ -98,6 +106,11 @@ fun SettingsScreen(
             onBack = { pageName = SettingsPage.HUB.name }
         )
         SettingsPage.VOICE_SPEECH -> VoiceSpeechPage(
+            modifier = modifier,
+            onBack = { pageName = SettingsPage.HUB.name },
+            onOpenVoiceLibrary = { pageName = SettingsPage.VOICE_LIBRARY.name }
+        )
+        SettingsPage.VOICE_LIBRARY -> VoiceLibraryScreen(
             modifier = modifier,
             onBack = { pageName = SettingsPage.HUB.name }
         )
@@ -164,7 +177,7 @@ private fun SettingsHub(
                 HubRow(
                     icon = JulyIcon.Voice,
                     title = "Voice & Speech",
-                    subtitle = "STT, TTS, Sherpa-ONNX and live voice",
+                    subtitle = "Moonshine, Groq Whisper, Sherpa-ONNX Piper TTS & Voice Library",
                     onClick = { onOpen(SettingsPage.VOICE_SPEECH) }
                 )
                 SoftDivider()
